@@ -368,17 +368,47 @@ export class LootManager {
       const d = this.drops[i];
       d.age += dt;
 
-      // Ballistic pop-out physics until resting on floor
+      // Ballistic pop-out physics with obstacle bounce & elevated deck landing
       if (!d.grounded) {
         d.vel.y -= 18.0 * dt;
-        d.root.position.addScaledVector(d.vel, dt);
-        const halfArena = 20.5;
-        d.root.position.x = THREE.MathUtils.clamp(d.root.position.x, -halfArena, halfArena);
-        d.root.position.z = THREE.MathUtils.clamp(d.root.position.z, -halfArena, halfArena);
+        const halfArena = 20.2;
+        const nextX = THREE.MathUtils.clamp(d.root.position.x + d.vel.x * dt, -halfArena, halfArena);
+        const nextZ = THREE.MathUtils.clamp(d.root.position.z + d.vel.z * dt, -halfArena, halfArena);
+        const nextY = d.root.position.y + d.vel.y * dt;
 
-        const floorRestY = d.type === 'GEAR' ? 0.44 : 0.34;
-        if (d.root.position.y <= floorRestY) {
-          d.root.position.y = floorRestY;
+        const floorOffset = d.type === 'GEAR' ? 0.44 : 0.34;
+        let supportSurfaceY = 0;
+        let blockedHorizontal = false;
+
+        for (const c of this.world.colliders) {
+          if (c.max.y <= 0.05) continue;
+          const insideXZ =
+            nextX + 0.25 > c.min.x &&
+            nextX - 0.25 < c.max.x &&
+            nextZ + 0.25 > c.min.z &&
+            nextZ - 0.25 < c.max.z;
+          if (!insideXZ) continue;
+
+          // If falling from above onto a walkable deck/ramp/cover (<= 2.6m), land cleanly on top of it
+          if (c.max.y <= 2.65 && d.root.position.y >= c.max.y - 0.15) {
+            supportSurfaceY = Math.max(supportSurfaceY, c.max.y);
+          } else if (nextY < c.max.y + floorOffset) {
+            blockedHorizontal = true;
+          }
+        }
+
+        if (blockedHorizontal) {
+          d.vel.x *= -0.5;
+          d.vel.z *= -0.5;
+        } else {
+          d.root.position.x = nextX;
+          d.root.position.z = nextZ;
+        }
+
+        d.root.position.y = nextY;
+        const restY = supportSurfaceY + floorOffset;
+        if (d.root.position.y <= restY && d.vel.y <= 0) {
+          d.root.position.y = restY;
           d.vel.set(0, 0, 0);
           d.grounded = true;
         }

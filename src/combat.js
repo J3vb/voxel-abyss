@@ -679,12 +679,63 @@ export class CombatController {
     });
   }
 
+  clearActiveEffects() {
+    this.damageFlashTimer = 0;
+    this.muzzleFlashTimer = 0;
+    if (this.muzzleFlashGroup) this.muzzleFlashGroup.visible = false;
+    if (this.muzzleLight) this.muzzleLight.intensity = 0;
+
+    for (const t of this.activeTracers) {
+      this.fxGroup.remove(t.mesh);
+      t.geom.dispose();
+      t.mat.dispose();
+    }
+    this.activeTracers.length = 0;
+
+    for (const s of this.activeSparks) {
+      this.fxGroup.remove(s.mesh);
+      s.mat.dispose();
+    }
+    this.activeSparks.length = 0;
+
+    for (const fn of this.floatingNumbers) {
+      this.fxGroup.remove(fn.sprite);
+      fn.tex.dispose();
+      fn.mat.dispose();
+    }
+    this.floatingNumbers.length = 0;
+
+    for (const p of this.activeProjectiles) {
+      this.fxGroup.remove(p.mesh);
+      p.geom.dispose();
+      p.mat.dispose();
+    }
+    this.activeProjectiles.length = 0;
+
+    for (const nv of this.activeNovas) {
+      this.fxGroup.remove(nv.mesh);
+      nv.geom.dispose();
+      nv.mat.dispose();
+    }
+    this.activeNovas.length = 0;
+
+    for (const tur of this.activeTurrets) {
+      this.fxGroup.remove(tur.group);
+      tur.geoms.forEach((g) => g.dispose());
+      tur.mats.forEach((m) => m.dispose());
+    }
+    this.activeTurrets.length = 0;
+  }
+
   restoreFullVitals() {
     this.isDead = false;
+    this.isReloading = false;
+    this.reloadTimer = 0;
     this.hp = this.stats.maxHp;
     this.shield = this.stats.maxShield;
     this.shieldRegenDelayTimer = 0;
     this.damageFlashTimer = 0;
+    this.clearActiveEffects();
     if (this.weapon) {
       this.ammoByItemId[this.weapon.id] = this.weapon.magSize;
     }
