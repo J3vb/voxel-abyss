@@ -51,7 +51,7 @@ export class VoxelWorld {
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
 
-    // Post-Processing Pipeline: HDR HalfFloat RenderTarget -> RenderPass -> Subtle UnrealBloomPass -> OutputPass
+    // Post-Processing Pipeline: HDR HalfFloat RenderTarget -> RenderPass -> Calibrated UnrealBloomPass -> OutputPass
     const rt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
       type: THREE.HalfFloatType,
     });
@@ -62,9 +62,9 @@ export class VoxelWorld {
     this.renderPass = new RenderPass(this.scene, this.camera);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.38, // subtle neon bloom strength (~0.45)
-      0.38, // radius (~0.4)
-      0.86  // HDR threshold (~0.85 so slate blocks & starfields stay crisp, only bright neon cores glow)
+      0.28, // calibrated strength: only intense focal points glow
+      0.35, // tight radius
+      1.05  // HDR threshold: walls/bricks/trims (<1.0) stay razor-crisp; portals/holograms/muzzle flashes (1.6+) bloom
     );
     this.outputPass = new OutputPass();
 
@@ -72,10 +72,10 @@ export class VoxelWorld {
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(this.outputPass);
 
-    // Persistent dynamic lights (re-parameterized per biome)
-    this.ambientLight = new THREE.AmbientLight(0xdce8ff, 1.15);
-    this.hemiLight = new THREE.HemisphereLight(0x9be8ff, 0x1c2434, 1.05);
-    this.dirLight = new THREE.DirectionalLight(0xffffff, 2.15);
+    // Persistent dynamic lights: strong sculptural 3D fill on dark charcoal/slate masonry
+    this.ambientLight = new THREE.AmbientLight(0x2a3548, 1.55);
+    this.hemiLight = new THREE.HemisphereLight(0x2a3548, 0x0d1017, 2.1);
+    this.dirLight = new THREE.DirectionalLight(0xdce8ff, 2.75);
     this.dirLight.position.set(14, 32, 16);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(2048, 2048);
@@ -89,8 +89,13 @@ export class VoxelWorld {
     this.dirLight.shadow.bias = -0.0005;
     this.dirLight.shadow.normalBias = 0.02;
 
+    // Secondary counter-angle fill light so opposite stepped pillar faces show 3D voxel bevel depth
+    this.fillDirLight = new THREE.DirectionalLight(0x6e85ad, 1.05);
+    this.fillDirLight.position.set(-18, 20, -14);
+    this.scene.add(this.fillDirLight);
+
     // Tactical camera fill light so the multi-part 3D voxel weapon & gloved hand read clearly
-    this.viewmodelLight = new THREE.PointLight(0xe4f1ff, 1.25, 3.5, 1.4);
+    this.viewmodelLight = new THREE.PointLight(0xd8e6ff, 1.35, 3.6, 1.4);
     this.viewmodelLight.position.set(0.32, 0.3, 0.18);
     this.camera.add(this.viewmodelLight);
 
@@ -467,15 +472,15 @@ export class VoxelWorld {
           material: mats.slateMat,
         });
 
-        // Vertical neon conduit inlaid in pilaster face
+        // Subtle thin vertical accent conduit inlaid in pilaster face (non-blooming architectural trim)
         this._addBox({
           x: px + wl.nx * 0.44,
           y: wallHeight * 0.52,
           z: pz + wl.nz * 0.44,
-          w: wl.nx !== 0 ? 0.08 : 0.22,
-          h: wallHeight - 2.4,
-          d: wl.nz !== 0 ? 0.08 : 0.22,
-          material: mats.neonPureMat,
+          w: wl.nx !== 0 ? 0.06 : 0.1,
+          h: wallHeight - 3.4,
+          d: wl.nz !== 0 ? 0.06 : 0.1,
+          material: mats.trimShortMat,
           collide: false,
           raycast: false,
           castShadow: false,
@@ -501,7 +506,7 @@ export class VoxelWorld {
         collide: false,
       });
 
-      // Catwalk safety handrail bar + neon trim strip
+      // Catwalk safety handrail bar + subtle trim strip
       const rx = wl.nx !== 0 ? (cx + wl.nx * (catDepth * 0.46)) : 0;
       const rz = wl.nz !== 0 ? (cz + wl.nz * (catDepth * 0.46)) : 0;
       const rw = wl.nx !== 0 ? 0.12 : arenaSize - 3.6;
@@ -523,7 +528,7 @@ export class VoxelWorld {
         y: catY + 0.05,
         z: rz,
         w: rw,
-        h: 0.18,
+        h: 0.14,
         d: rd,
         material: mats.trimLongMat,
         collide: false,
@@ -544,7 +549,7 @@ export class VoxelWorld {
         map: floorTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: floorTex.emissiveMap,
-        emissiveIntensity: 0.75,
+        emissiveIntensity: 0.5,
         roughness: 0.78,
         metalness: 0.32,
       })
@@ -558,9 +563,9 @@ export class VoxelWorld {
         map: platTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: platTex.emissiveMap,
-        emissiveIntensity: 0.85,
-        roughness: 0.7,
-        metalness: 0.38,
+        emissiveIntensity: 0.55,
+        roughness: 0.72,
+        metalness: 0.36,
       })
     );
 
@@ -572,9 +577,9 @@ export class VoxelWorld {
         map: perimeterWallTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: perimeterWallTex.emissiveMap,
-        emissiveIntensity: 1.35,
-        roughness: 0.66,
-        metalness: 0.34,
+        emissiveIntensity: 0.65,
+        roughness: 0.68,
+        metalness: 0.3,
       })
     );
 
@@ -586,17 +591,17 @@ export class VoxelWorld {
         map: pillarTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: pillarTex.emissiveMap,
-        emissiveIntensity: 1.45,
-        roughness: 0.6,
-        metalness: 0.38,
+        emissiveIntensity: 0.65,
+        roughness: 0.64,
+        metalness: 0.34,
       })
     );
 
     const slateMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#232b3a').lerp(new THREE.Color(biome.wallColor), 0.25),
-        roughness: 0.64,
-        metalness: 0.42,
+        color: new THREE.Color('#1c2230').lerp(new THREE.Color(biome.wallColor), 0.18),
+        roughness: 0.66,
+        metalness: 0.36,
       })
     );
 
@@ -608,9 +613,9 @@ export class VoxelWorld {
         map: trimLongTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: trimLongTex.emissiveMap,
-        emissiveIntensity: 1.65,
-        roughness: 0.32,
-        metalness: 0.28,
+        emissiveIntensity: 0.82,
+        roughness: 0.4,
+        metalness: 0.3,
       })
     );
 
@@ -622,17 +627,18 @@ export class VoxelWorld {
         map: trimShortTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: trimShortTex.emissiveMap,
-        emissiveIntensity: 1.75,
-        roughness: 0.32,
-        metalness: 0.28,
+        emissiveIntensity: 0.85,
+        roughness: 0.4,
+        metalness: 0.3,
       })
     );
 
+    // High-emissive focal material (1.75 > 1.05 bloom threshold) reserved for portals/beacons
     const neonPureMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         color: accentColor,
         emissive: accentColor,
-        emissiveIntensity: 2.1, // Exceeds 0.85 bloom threshold for subtle UnrealBloom glow
+        emissiveIntensity: 1.75,
         roughness: 0.22,
         metalness: 0.1,
       })
@@ -646,8 +652,8 @@ export class VoxelWorld {
         map: skylightTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: skylightTex.emissiveMap,
-        emissiveIntensity: 1.05,
-        roughness: 0.2,
+        emissiveIntensity: 0.82,
+        roughness: 0.25,
         metalness: 0.1,
       })
     );
@@ -667,16 +673,18 @@ export class VoxelWorld {
   }
 
   _applyBiomeAtmosphere(biome) {
-    const fogColor = new THREE.Color(biome.fogColor).lerp(new THREE.Color('#141b28'), 0.28);
+    const fogColor = new THREE.Color(biome.fogColor).lerp(new THREE.Color('#0d1017'), 0.45);
     const lightColor = new THREE.Color(biome.lightColor);
 
     this.scene.background = fogColor;
-    this.scene.fog = new THREE.FogExp2(fogColor, biome.fogDensity * 0.72);
+    this.scene.fog = new THREE.FogExp2(fogColor, biome.fogDensity * 0.65);
 
-    this.ambientLight.color.copy(lightColor).lerp(new THREE.Color(0xffffff), 0.55);
-    this.hemiLight.color.copy(lightColor).lerp(new THREE.Color(0xffffff), 0.35);
-    this.hemiLight.groundColor.set('#1a2232');
-    this.dirLight.color.copy(lightColor).lerp(new THREE.Color(0xffffff), 0.45);
+    // Maintain strong 0x2a3548 sky / 0x0d1017 ground sculptural 3D fill subtly tinted by biome light
+    this.ambientLight.color.setHex(0x2a3548).lerp(lightColor, 0.22);
+    this.hemiLight.color.setHex(0x2a3548).lerp(lightColor, 0.25);
+    this.hemiLight.groundColor.setHex(0x0d1017);
+    this.dirLight.color.setHex(0xd8e4f8).lerp(lightColor, 0.28);
+    this.fillDirLight.color.setHex(0x526585).lerp(lightColor, 0.18);
   }
 
   /**

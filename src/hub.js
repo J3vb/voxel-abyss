@@ -321,15 +321,17 @@ export function buildNexusHub(world, mats) {
       })
     );
 
-  const cyanNeon = mkMat(0x00f2ff, 0x00e5ff, 1.8);
-  const goldNeon = mkMat(0xffb800, 0xffa000, 1.85);
-  const violetNeon = mkMat(0xd500f9, 0xc400ff, 1.85);
-  const emeraldNeon = mkMat(0x00ff88, 0x00e676, 1.8);
+  const cyanNeon = mkMat(0x00f2ff, 0x00e5ff, 1.75);
+  const goldNeon = mkMat(0xffb800, 0xffa000, 1.8);
+  const violetNeon = mkMat(0xd500f9, 0xc400ff, 1.8);
+  const emeraldNeon = mkMat(0x00ff88, 0x00e676, 1.75);
+  const goldTrimLow = mkMat(0xffb800, 0xffa000, 0.85, 0.4);
+  const violetTrimLow = mkMat(0xd500f9, 0xc400ff, 0.85, 0.4);
   const darkSlate = world._trackMaterial(
     new THREE.MeshStandardMaterial({
-      color: 0x202838,
-      roughness: 0.65,
-      metalness: 0.42,
+      color: 0x1c2230,
+      roughness: 0.66,
+      metalness: 0.38,
     })
   );
 
@@ -339,17 +341,17 @@ export function buildNexusHub(world, mats) {
   const armX = -12.5;
   const armZ = -2.0;
 
-  // Stepped Forge Dais
+  // Stepped Forge Dais (dark slate top + subtle perimeter rim, no giant glowing floor slab)
   world._addBox({ x: armX, y: 0.2, z: armZ, w: 4.4, h: 0.4, d: 4.4, material: mats.platMat });
   world._addBox({ x: armX, y: 0.52, z: armZ, w: 3.0, h: 0.26, d: 3.0, material: darkSlate });
   world._addBox({
     x: armX,
-    y: 0.68,
-    z: armZ,
-    w: 3.08,
+    y: 0.52,
+    z: armZ + 1.52,
+    w: 3.04,
     h: 0.08,
-    d: 3.08,
-    material: goldNeon,
+    d: 0.06,
+    material: goldTrimLow,
     collide: false,
     raycast: false,
     castShadow: false,
@@ -387,7 +389,7 @@ export function buildNexusHub(world, mats) {
   world._disposableMaterials.add(armSign.mat);
   world.envGroup.add(armSign.sprite);
 
-  const armLight = new THREE.PointLight(0xffb800, 5.2, 13, 1.6);
+  const armLight = new THREE.PointLight(0xffb800, 4.2, 12, 1.6);
   armLight.position.set(armX, 3.1, armZ);
   world.envGroup.add(armLight);
 
@@ -408,12 +410,12 @@ export function buildNexusHub(world, mats) {
   world._addBox({ x: shrX, y: 0.52, z: shrZ, w: 3.0, h: 0.26, d: 3.0, material: darkSlate });
   world._addBox({
     x: shrX,
-    y: 0.68,
-    z: shrZ,
-    w: 3.08,
+    y: 0.52,
+    z: shrZ + 1.52,
+    w: 3.04,
     h: 0.08,
-    d: 3.08,
-    material: violetNeon,
+    d: 0.06,
+    material: violetTrimLow,
     collide: false,
     raycast: false,
     castShadow: false,
@@ -488,12 +490,12 @@ export function buildNexusHub(world, mats) {
   // Firing line floor strip & low range divider rail
   world._addBox({
     x: rngX,
-    y: 0.06,
+    y: 0.03,
     z: rngZ - 4.8,
     w: 7.4,
-    h: 0.12,
-    d: 0.35,
-    material: goldNeon,
+    h: 0.06,
+    d: 0.16,
+    material: goldTrimLow,
     collide: false,
     raycast: false,
     castShadow: false,
@@ -511,12 +513,12 @@ export function buildNexusHub(world, mats) {
   });
   world._addBox({
     x: rngX,
-    y: 3.68,
+    y: 3.66,
     z: rngZ + 2.4,
-    w: 8.3,
-    h: 0.14,
-    d: 0.9,
-    material: cyanNeon,
+    w: 8.26,
+    h: 0.12,
+    d: 0.86,
+    material: mats.trimShortMat,
     collide: false,
     raycast: false,
     castShadow: false,

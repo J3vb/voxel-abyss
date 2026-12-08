@@ -182,15 +182,15 @@ export class CombatController {
     this.matElementVent = new THREE.MeshStandardMaterial({
       color: 0x00f2ff,
       emissive: 0x00f2ff,
-      emissiveIntensity: 1.45,
-      roughness: 0.25,
+      emissiveIntensity: 0.9,
+      roughness: 0.28,
       metalness: 0.15,
     });
     this.matSightGlow = new THREE.MeshStandardMaterial({
       color: 0xffaa00,
       emissive: 0xff9900,
-      emissiveIntensity: 1.5,
-      roughness: 0.25,
+      emissiveIntensity: 0.92,
+      roughness: 0.28,
     });
 
     const addVoxel = (parent, w, h, d, x, y, z, mat) => {
