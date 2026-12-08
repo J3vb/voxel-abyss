@@ -675,7 +675,36 @@ export class GearManager {
   }
 
   addItemToStash(item) {
-    this.profile.inventory.unshift(item);
+    if (!this.profile.inventory.some((it) => it.id === item.id)) {
+      this.profile.inventory.unshift(item);
+      this._emit();
+    }
+  }
+
+  /**
+   * Immediately inserts a dropped gear item into the player's persistent inventory and equips it.
+   */
+  addAndEquipItem(item) {
+    if (!item) return false;
+    if (!this.profile.inventory.some((it) => it.id === item.id)) {
+      this.profile.inventory.unshift(item);
+    }
+    this.profile.equipped[item.slot] = item.id;
+    this._emit();
+    return true;
+  }
+
+  /**
+   * Permanently banks all Scrap, Data Cores, and Stashed Gear collected during a dungeon run.
+   */
+  bankRunLoot({ scrap = 0, dataCores = 0, items = [] } = {}) {
+    this.profile.scrap += Math.max(0, Math.round(scrap));
+    this.profile.dataCores += Math.max(0, Math.round(dataCores));
+    for (const item of items) {
+      if (item && !this.profile.inventory.some((it) => it.id === item.id)) {
+        this.profile.inventory.unshift(item);
+      }
+    }
     this._emit();
   }
 

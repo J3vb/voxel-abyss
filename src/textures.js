@@ -1,9 +1,10 @@
 /**
  * src/textures.js
  * Procedural HTML5 <canvas> pixel-art texture generator producing crisp
- * repeating CanvasTextures (NearestFilter) for dark charcoal/slate voxel bricks
- * (#141923 / #1c2230) with subtle pixel bevels, sparse hairline circuit veins,
- * dark metallic floor grates, restrained trim strips, and starfield skylights.
+ * repeating CanvasTextures (NearestFilter) calibrated to the sweet spot:
+ * dark charcoal/slate beveled voxel masonry (#161c27 / #1f2737) with medium-density
+ * crisp vertical circuit conduit traces, metallic floor grates, glowing trims,
+ * molten lava hazard strips, and starfield skylights.
  */
 
 import * as THREE from 'three';
@@ -56,13 +57,13 @@ function configurePixelTexture(canvas, repeatX = 1, repeatY = 1, isColor = true)
 }
 
 /**
- * Draws a sculpted dark charcoal/slate voxel masonry block with crisp mortar and subtle pixel bevels.
+ * Draws a sculpted dark charcoal/slate voxel masonry block with crisp mortar and 3D pixel bevels.
  */
 function drawVoxelBrick(ctx, x, y, w, h, baseHex) {
   const mortar = adjustHex(baseHex, 0.48, -3);
   const shadow = adjustHex(baseHex, 0.74, -2);
-  const highlight = adjustHex(baseHex, 1.32, 9);
-  const cornerSpec = adjustHex(baseHex, 1.48, 14);
+  const highlight = adjustHex(baseHex, 1.35, 11);
+  const cornerSpec = adjustHex(baseHex, 1.52, 17);
 
   // Outer mortar groove (2px)
   ctx.fillStyle = mortar;
@@ -72,12 +73,12 @@ function drawVoxelBrick(ctx, x, y, w, h, baseHex) {
   ctx.fillStyle = baseHex;
   ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
 
-  // Top & left subtle 2px pixel bevel highlight so 3D directional lighting reads cleanly
+  // Top & left 2px pixel bevel highlight so skylight & directional lighting pop
   ctx.fillStyle = highlight;
   ctx.fillRect(x + 2, y + 2, w - 5, 2);
   ctx.fillRect(x + 2, y + 2, 2, h - 5);
   ctx.fillStyle = cornerSpec;
-  ctx.fillRect(x + 2, y + 2, 2, 2);
+  ctx.fillRect(x + 2, y + 2, 3, 2);
 
   // Bottom & right bevel shadow
   ctx.fillStyle = shadow;
@@ -88,10 +89,10 @@ function drawVoxelBrick(ctx, x, y, w, h, baseHex) {
   for (let py = y + 5; py < y + h - 5; py += 3) {
     for (let px = x + 5; px < x + w - 5; px += 3) {
       const hsh = ((px * 73 + py * 139) ^ (px * 19)) & 31;
-      if (hsh < 3) {
-        ctx.fillStyle = adjustHex(baseHex, 1.14, 4);
+      if (hsh < 4) {
+        ctx.fillStyle = adjustHex(baseHex, 1.15, 5);
         ctx.fillRect(px, py, 2, 2);
-      } else if (hsh > 28) {
+      } else if (hsh > 27) {
         ctx.fillStyle = adjustHex(baseHex, 0.84, -2);
         ctx.fillRect(px, py, 2, 2);
       }
@@ -100,9 +101,8 @@ function drawVoxelBrick(ctx, x, y, w, h, baseHex) {
 }
 
 /**
- * Generates diffuse + emissive pixel-art textures for dark charcoal/slate cyber-voxel walls
- * (#141923 / #1c2230) at 128x128 resolution so circuit veins are 60%+ thinner (1px hairlines)
- * and sparse—leaving ~94% solid sculpted slate masonry with only an occasional subtle circuit trace.
+ * Generates diffuse + emissive pixel-art textures for dark charcoal/slate cyber-voxel walls & pillars
+ * with medium-density crisp vertical circuit conduit lines running up pillar centers and wall trim bands.
  */
 export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY = 1) {
   const size = 128;
@@ -116,19 +116,19 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
   emCanvas.height = size;
   const ectx = emCanvas.getContext('2d');
 
-  // Deep charcoal/slate stone-carbon palette (#141923 .. #1c2230) subtly tinted by biome
-  const charcoalDark = mixHex('#141923', wallHex, 0.22);
-  const slateMid = mixHex('#1c2230', wallHex, 0.22);
-  const slateLight = mixHex('#232b3b', wallHex, 0.2);
+  // Rich readable dark slate/charcoal palette (#171d29 .. #273145) tinted by biome
+  const charcoalDark = mixHex('#171d29', wallHex, 0.25);
+  const slateMid = mixHex('#202838', wallHex, 0.25);
+  const slateLight = mixHex('#293347', wallHex, 0.22);
 
   ctx.fillStyle = adjustHex(charcoalDark, 0.5, 0);
   ctx.fillRect(0, 0, size, size);
 
-  // Pure black emissive base so slate bricks never self-glow
+  // Pure black emissive base so slate bricks catch 3D lights without glowing
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, size, size);
 
-  // 4 staggered masonry courses across 128x128 (32px tall bricks)
+  // 4 staggered masonry courses across 128x128
   const rows = [
     { y: 0, h: 32, bricks: [[0, 64, slateMid], [64, 64, charcoalDark]] },
     { y: 32, h: 32, bricks: [[0, 32, charcoalDark], [32, 64, slateLight], [96, 32, charcoalDark]] },
@@ -142,12 +142,12 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
     }
   }
 
-  // Subtle recessed corner bolts on heavy armor bricks (non-emissive)
-  const boltColor = adjustHex(slateLight, 1.32, 12);
+  // Recessed metallic bolts on select masonry blocks
+  const boltColor = adjustHex(slateLight, 1.35, 14);
   const boltShadow = adjustHex(charcoalDark, 0.45, 0);
   const bolts = [
     [7, 7], [56, 7], [71, 7], [120, 7],
-    [39, 39], [88, 39],
+    [38, 39], [89, 39],
     [7, 71], [56, 71], [71, 71], [120, 71],
   ];
   for (const [rx, ry] of bolts) {
@@ -157,42 +157,53 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
     ctx.fillRect(rx, ry, 2, 2);
   }
 
-  // Sparse, ultra-thin 1px hairline circuit vein (only 1 delicate stepped trace per 128x128 tile!)
-  const veinGroove = adjustHex(charcoalDark, 0.42, 0);
-  const diffuseVein = mixHex(slateMid, accentHex, 0.52);
-  const emissiveVein = adjustHex(accentHex, 0.72, 0);
-  const emissiveNode = adjustHex(accentHex, 0.95, 18);
+  // Medium-density vertical circuit conduit traces (2px crisp inlaid conduits running vertically + side branches)
+  const veinGroove = adjustHex(charcoalDark, 0.4, 0);
+  const diffuseVein = mixHex(slateMid, accentHex, 0.72);
+  const emissiveVein = adjustHex(accentHex, 0.92, 0);
+  const emissiveNode = adjustHex(accentHex, 1.0, 40);
 
-  const drawHairlineVein = (x, y, w, h, isNode = false) => {
+  const drawConduit = (x, y, w, h, isNode = false) => {
     ctx.fillStyle = veinGroove;
     ctx.fillRect(x - 1, y - 1, w + 2, h + 2);
 
-    ctx.fillStyle = isNode ? accentHex : diffuseVein;
+    ctx.fillStyle = isNode ? emissiveNode : diffuseVein;
     ctx.fillRect(x, y, w, h);
 
     ectx.fillStyle = isNode ? emissiveNode : emissiveVein;
     ctx.fillRect(x, y, w, h);
   };
 
-  // Single sparse stepped hairline conduit on upper-left/mid brick
-  drawHairlineVein(24, 10, 1, 14, false);
-  drawHairlineVein(24, 24, 19, 1, false);
-  drawHairlineVein(43, 24, 1, 22, false);
-  drawHairlineVein(43, 46, 15, 1, false);
+  // Primary central vertical conduit spine (aligns vertically down pillar/wall centers!)
+  drawConduit(63, 0, 2, 42, false);
+  drawConduit(53, 40, 12, 2, false);
+  drawConduit(53, 40, 2, 34, false);
+  drawConduit(53, 72, 12, 2, false);
+  drawConduit(63, 72, 2, 56, false);
 
-  // Tiny secondary lower-right accent tick so repeats don't look empty, still super sparse
-  drawHairlineVein(88, 80, 18, 1, false);
-  drawHairlineVein(106, 80, 1, 16, false);
+  // Balanced secondary vertical circuit branches flanking the spine (like the concept art pillars/walls)
+  drawConduit(46, 12, 17, 1, false);
+  drawConduit(46, 12, 1, 16, false);
 
-  // Tiny 2x2 terminal nodes at trace endpoints only
+  drawConduit(65, 22, 18, 1, false);
+  drawConduit(82, 22, 1, 20, false);
+
+  drawConduit(22, 64, 18, 1, false);
+  drawConduit(22, 64, 1, 26, false);
+  drawConduit(22, 89, 12, 1, false);
+
+  drawConduit(65, 96, 22, 1, false);
+  drawConduit(86, 80, 1, 17, false);
+  drawConduit(86, 80, 14, 1, false);
+
+  // Crisp glowing circuit junction nodes
   const nodes = [
-    [24, 9],
-    [58, 46],
-    [87, 80],
-    [106, 96],
+    [62, 18], [45, 27], [81, 41],
+    [52, 55], [62, 86],
+    [33, 88], [99, 79],
   ];
   for (const [nx, ny] of nodes) {
-    drawHairlineVein(nx, ny, 2, 2, true);
+    drawConduit(nx, ny, 3, 3, true);
   }
 
   return {
@@ -203,7 +214,7 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
 
 /**
  * Generates diffuse + emissive pixel-art textures for dark metallic slate floor grates
- * with sculpted bevels and only tiny, subtle corner node LEDs.
+ * with readable 3D bevels and crisp subtle sub-grate node accents.
  */
 export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repeatY = 1) {
   const size = 128;
@@ -217,16 +228,20 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
   emCanvas.height = size;
   const ectx = emCanvas.getContext('2d');
 
-  const plateBase = mixHex('#151a24', floorHex, 0.25);
-  const plateFrame = mixHex('#1e2533', floorHex, 0.22);
+  const plateBase = mixHex('#181f2c', floorHex, 0.25);
+  const plateFrame = mixHex('#232c3e', floorHex, 0.22);
   const cavityDark = adjustHex(plateBase, 0.42, -2);
 
-  // Deep non-glowing sub-floor cavity
   ctx.fillStyle = cavityDark;
   ctx.fillRect(0, 0, size, size);
 
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, size, size);
+
+  // Faint thin under-grate conduit ticks so floor reads with depth without washing out
+  ectx.fillStyle = adjustHex(accentHex, 0.34, 0);
+  ectx.fillRect(63, 18, 2, 24);
+  ectx.fillRect(63, 86, 2, 24);
 
   // Heavy beveled dark metallic slate outer border & central cross-frame
   drawVoxelBrick(ctx, 0, 0, size, 10, plateFrame);
@@ -237,8 +252,8 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
   drawVoxelBrick(ctx, 10, 58, size - 20, 12, plateFrame);
 
   // Industrial metallic grate slats inside the 4 quadrants
-  const ribTop = adjustHex(plateFrame, 1.25, 9);
-  const ribBase = adjustHex(plateBase, 1.06, 4);
+  const ribTop = adjustHex(plateFrame, 1.3, 11);
+  const ribBase = adjustHex(plateBase, 1.08, 5);
   const ribShadow = adjustHex(plateBase, 0.58, 0);
 
   const quadrants = [
@@ -255,14 +270,13 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
       ctx.fillStyle = ribTop;
       ctx.fillRect(qx, sy, qw, 1);
     }
-    // Vertical cross-ribs
     ctx.fillStyle = ribShadow;
     ctx.fillRect(qx + 13, qy, 3, qh);
     ctx.fillRect(qx + 28, qy, 3, qh);
   }
 
   // Subtle metallic rivets
-  const boltHi = adjustHex(plateFrame, 1.38, 16);
+  const boltHi = adjustHex(plateFrame, 1.42, 18);
   const bolts = [
     [4, 4], [122, 4], [4, 122], [122, 122],
     [63, 4], [63, 122], [4, 63], [122, 63],
@@ -272,14 +286,11 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
     ctx.fillRect(bx, by, 2, 2);
   }
 
-  // Tiny subtle 2x2 corner/center status node (restrained glow, no floor grid wash)
-  const subtleNodeDiff = mixHex(plateFrame, accentHex, 0.65);
-  const subtleNodeEm = adjustHex(accentHex, 0.55, 0);
-  ctx.fillStyle = subtleNodeDiff;
-  ctx.fillRect(63, 63, 2, 2);
-  ectx.fillStyle = subtleNodeEm;
-  ctx.fillRect(63, 63, 2, 2);
-  ectx.fillRect(63, 63, 2, 2);
+  // Subtle 3x3 intersection status node
+  ctx.fillStyle = mixHex(plateFrame, accentHex, 0.78);
+  ctx.fillRect(63, 63, 3, 3);
+  ectx.fillStyle = adjustHex(accentHex, 0.75, 0);
+  ectx.fillRect(63, 63, 3, 3);
 
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
@@ -288,10 +299,10 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
 }
 
 /**
- * Generates diffuse + emissive pixel-art textures for architectural trim strips:
- * dark beveled slate housing with a thin, restrained 2px inner neon filament.
+ * Generates diffuse + emissive pixel-art textures for glowing architectural trim bands:
+ * dark beveled slate housing with a crisp 4px segmented neon core bar.
  */
-export function createEmissiveTrimTextures(accentHex, darkHex = '#141923', repeatX = 1, repeatY = 1) {
+export function createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repeatX = 1, repeatY = 1) {
   const width = 64;
   const height = 16;
 
@@ -305,7 +316,7 @@ export function createEmissiveTrimTextures(accentHex, darkHex = '#141923', repea
   emCanvas.height = height;
   const ectx = emCanvas.getContext('2d');
 
-  const railColor = mixHex('#161c27', darkHex, 0.3);
+  const railColor = mixHex('#18202e', darkHex, 0.3);
 
   ctx.fillStyle = railColor;
   ctx.fillRect(0, 0, width, height);
@@ -313,26 +324,78 @@ export function createEmissiveTrimTextures(accentHex, darkHex = '#141923', repea
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, width, height);
 
-  // Heavy dark slate-metal top & bottom housing rails
-  ctx.fillStyle = adjustHex(railColor, 1.38, 14);
-  ctx.fillRect(0, 0, width, 5);
-  ctx.fillRect(0, height - 5, width, 5);
+  // Beveled dark slate-metal top & bottom housing rails
+  ctx.fillStyle = adjustHex(railColor, 1.42, 16);
+  ctx.fillRect(0, 0, width, 4);
+  ctx.fillRect(0, height - 4, width, 4);
   ctx.fillStyle = adjustHex(railColor, 0.58, 0);
-  ctx.fillRect(0, 4, width, 1);
-  ctx.fillRect(0, height - 5, width, 1);
+  ctx.fillRect(0, 3, width, 1);
+  ctx.fillRect(0, height - 4, width, 1);
 
-  // Thin 2px segmented inner filament (crisp accent line rather than thick white bar)
-  const filamentEm = adjustHex(accentHex, 0.85, 0);
+  // Crisp 4px segmented neon filament
+  const filamentHot = adjustHex(accentHex, 1.0, 45);
   for (let x = 0; x < width; x += 16) {
-    ctx.fillStyle = mixHex(railColor, accentHex, 0.78);
-    ctx.fillRect(x + 3, 7, 10, 2);
+    ctx.fillStyle = accentHex;
+    ctx.fillRect(x + 2, 6, 11, 4);
+    ctx.fillStyle = filamentHot;
+    ctx.fillRect(x + 3, 7, 9, 2);
 
-    ectx.fillStyle = filamentEm;
-    ectx.fillRect(x + 3, 7, 10, 2);
+    ectx.fillStyle = accentHex;
+    ectx.fillRect(x + 2, 6, 11, 4);
+    ectx.fillStyle = filamentHot;
+    ectx.fillRect(x + 3, 7, 9, 2);
 
-    // Wide dark metal bracket divider
-    ctx.fillStyle = adjustHex(railColor, 1.15, 6);
-    ctx.fillRect(x + 13, 5, 3, 6);
+    ctx.fillStyle = adjustHex(railColor, 1.18, 8);
+    ctx.fillRect(x + 13, 4, 3, 8);
+  }
+
+  return {
+    map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
+    emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+  };
+}
+
+/**
+ * Generates molten slag / lava crust pixel-art hazard textures for SLAG_FOUNDRY floor channels.
+ */
+export function createMoltenLavaTextures(repeatX = 4, repeatY = 1) {
+  const size = 64;
+  const diffCanvas = document.createElement('canvas');
+  diffCanvas.width = size;
+  diffCanvas.height = size;
+  const ctx = diffCanvas.getContext('2d');
+
+  const emCanvas = document.createElement('canvas');
+  emCanvas.width = size;
+  emCanvas.height = size;
+  const ectx = emCanvas.getContext('2d');
+
+  ctx.fillStyle = '#ff4d00';
+  ctx.fillRect(0, 0, size, size);
+  ectx.fillStyle = '#ff4d00';
+  ectx.fillRect(0, 0, size, size);
+
+  // Hot yellow-orange magma veins + dark cooled basalt crust islands
+  for (let y = 0; y < size; y += 4) {
+    for (let x = 0; x < size; x += 4) {
+      const h = ((x * 53 + y * 97) ^ (x * 13 + y * 7)) & 31;
+      if (h < 8) {
+        ctx.fillStyle = '#ffb300';
+        ctx.fillRect(x, y, 4, 4);
+        ectx.fillStyle = '#ffb300';
+        ectx.fillRect(x, y, 4, 4);
+      } else if (h > 22) {
+        ctx.fillStyle = '#24140e';
+        ctx.fillRect(x, y, 4, 4);
+        ectx.fillStyle = '#180804';
+        ectx.fillRect(x, y, 4, 4);
+      } else if (h < 13) {
+        ctx.fillStyle = '#ff7700';
+        ctx.fillRect(x, y, 4, 4);
+        ectx.fillStyle = '#ff7700';
+        ectx.fillRect(x, y, 4, 4);
+      }
+    }
   }
 
   return {
@@ -356,36 +419,33 @@ export function createStarfieldSkylightTextures(accentHex = '#00f2ff', repeatX =
   emCanvas.height = size;
   const ectx = emCanvas.getContext('2d');
 
-  // Deep obsidian night sky gradient
   const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 86);
-  grad.addColorStop(0, mixHex('#0a101d', accentHex, 0.1));
-  grad.addColorStop(0.6, '#060a13');
-  grad.addColorStop(1, '#03060b');
+  grad.addColorStop(0, mixHex('#0e172a', accentHex, 0.14));
+  grad.addColorStop(0.6, '#080e1a');
+  grad.addColorStop(1, '#040810');
   ctx.fillStyle = grad;
   ctx.fillRect(0, 0, size, size);
 
   ectx.fillStyle = grad;
   ectx.fillRect(0, 0, size, size);
 
-  // Subtle faint pixel nebula wisps
-  const nebColor = mixHex('#0c1424', accentHex, 0.16);
-  for (let i = 0; i < 18; i++) {
+  const nebColor = mixHex('#101c33', accentHex, 0.22);
+  for (let i = 0; i < 22; i++) {
     const nx = ((i * 47 + 19) % 108) + 10;
     const ny = ((i * 71 + 31) % 108) + 10;
-    const nw = 5 + (i % 3) * 3;
+    const nw = 5 + (i % 4) * 3;
     ctx.fillStyle = nebColor;
     ctx.fillRect(nx, ny, nw, 3);
     ectx.fillStyle = nebColor;
     ectx.fillRect(nx, ny, nw, 3);
   }
 
-  // Crisp pinpoint pixel stars
-  for (let i = 0; i < 64; i++) {
+  for (let i = 0; i < 68; i++) {
     const sx = ((i * 97 + 13) % (size - 8)) + 4;
     const sy = ((i * 53 + 29) % (size - 8)) + 4;
-    const bright = i % 11 === 0;
-    const tinted = i % 6 === 0;
-    const starCol = bright ? '#d8e8ff' : tinted ? mixHex('#7f9bc0', accentHex, 0.5) : '#6d84a6';
+    const bright = i % 10 === 0;
+    const tinted = i % 5 === 0;
+    const starCol = bright ? '#e6f2ff' : tinted ? mixHex('#8fb0d8', accentHex, 0.55) : '#7b95ba';
     const dim = bright ? 2 : 1;
 
     ctx.fillStyle = starCol;
@@ -394,8 +454,8 @@ export function createStarfieldSkylightTextures(accentHex = '#00f2ff', repeatX =
     ectx.fillRect(sx, sy, dim, dim);
   }
 
-  // Reinforced skylight mullion cross-bars (non-emissive dark steel frame)
-  ctx.fillStyle = '#141923';
+  // Skylight frame cross-mullions
+  ctx.fillStyle = '#171d29';
   ctx.fillRect(0, 0, size, 5);
   ctx.fillRect(0, size - 5, size, 5);
   ctx.fillRect(0, 0, 5, size);
@@ -404,7 +464,6 @@ export function createStarfieldSkylightTextures(accentHex = '#00f2ff', repeatX =
   ctx.fillRect(0, 62, size, 4);
 
   ectx.fillStyle = '#000000';
-  ctx.fillRect(0, 0, 0, 0);
   ectx.fillRect(0, 0, size, 5);
   ectx.fillRect(0, size - 5, size, 5);
   ectx.fillRect(0, 0, 5, size);

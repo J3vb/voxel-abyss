@@ -1,31 +1,35 @@
 /**
  * src/main.js
- * Phase 2 Orchestrator: Starts in `GAME_STATES.HUB` inside Nexus Station,
- * coordinates PointerLock & modal unlocking/re-locking for the Armory & Cyber-Augment Shrine,
- * wires Rift Launch Portal transitions (`HUB` <-> `COMBAT` Depth 1),
- * and keeps live `B` biome theme cycling.
+ * Phase 3 Orchestrator:
+ * - Coordinates Nexus Station Hub (`GAME_STATES.HUB`), 4-Biome Dungeon Delve (`GAME_STATES.COMBAT`),
+ *   and Run Summary / Extraction Screen (`GAME_STATES.SUMMARY`).
+ * - Wires procedural voxel enemies (`EnemyManager`), Diablo-style loot beams & auto-magnetism (`LootManager`),
+ *   Depth & Hostiles Remaining HUD counters, Gear Comparison card (`[E] Equip` / `[F] Send to Hub Stash`),
+ *   Room Clear Exit Rift / Safe Extraction portals, and permanent `localStorage` banking.
  */
 
 import {
   GAME_STATES,
-  BIOMES,
   BIOME_ORDER,
 } from './config.js';
 import { ProceduralAudio } from './audio.js';
 import { GearManager, CYBER_AUGMENT_TREE } from './gear.js';
-import { VoxelWorld } from './world.js';
+import { VoxelWorld, getBiomeKeyForDepth } from './world.js';
 import { CombatController } from './combat.js';
+import { EnemyManager } from './enemies.js';
+import { LootManager } from './loot.js';
 
 class VoxelAbyssApp {
   constructor() {
     this.canvas = document.getElementById('game-canvas');
 
     this.ui = {
+      damageVignette: document.getElementById('damage-vignette'),
       overlay: document.getElementById('pointer-overlay'),
       btnDeploy: document.getElementById('btn-deploy'),
       overlayStatus: document.getElementById('overlay-status-text'),
 
-      // Modals
+      // Armory Modal
       armoryModal: document.getElementById('armory-modal'),
       armoryScrapVal: document.getElementById('armory-scrap-val'),
       armoryCoresVal: document.getElementById('armory-cores-val'),
@@ -37,19 +41,44 @@ class VoxelAbyssApp {
       btnTestLoot: document.getElementById('btn-test-loot'),
       btnCloseArmory: document.getElementById('btn-close-armory'),
 
+      // Cyber-Augment Modal
       augmentModal: document.getElementById('augment-modal'),
       augmentCoresVal: document.getElementById('augment-cores-val'),
       augmentScrapVal: document.getElementById('augment-scrap-val'),
       augmentBranchesGrid: document.getElementById('augment-branches-grid'),
       btnCloseAugment: document.getElementById('btn-close-augment'),
 
+      // Run Summary / Extraction Modal
+      summaryModal: document.getElementById('summary-modal'),
+      summaryKicker: document.getElementById('summary-kicker'),
+      summaryTitle: document.getElementById('summary-title'),
+      summaryDepth: document.getElementById('summary-depth'),
+      summaryKills: document.getElementById('summary-kills'),
+      summaryScrap: document.getElementById('summary-scrap'),
+      summaryCores: document.getElementById('summary-cores'),
+      summaryLootList: document.getElementById('summary-loot-list'),
+      btnReturnHub: document.getElementById('btn-return-hub'),
+
       // HUD
       stateBadge: document.getElementById('hud-state-badge'),
       biomeName: document.getElementById('hud-biome-name'),
       biomeSubtitle: document.getElementById('hud-biome-subtitle'),
+      combatBanner: document.getElementById('hud-combat-banner'),
+      depthLabel: document.getElementById('hud-depth-label'),
+      enemiesRemaining: document.getElementById('hud-enemies-remaining'),
       scrapCount: document.getElementById('hud-scrap-count'),
       coreCount: document.getElementById('hud-core-count'),
       crosshair: document.getElementById('hud-crosshair'),
+
+      // Floating Ground Gear Comparison Card
+      lootCard: document.getElementById('hud-loot-card'),
+      lootCardSlot: document.getElementById('loot-card-slot'),
+      lootCardRarity: document.getElementById('loot-card-rarity'),
+      lootCardName: document.getElementById('loot-card-name'),
+      lootCardStats: document.getElementById('loot-card-stats'),
+      lootCardAffixes: document.getElementById('loot-card-affixes'),
+      lootCardDelta: document.getElementById('loot-card-delta'),
+
       interactPrompt: document.getElementById('hud-interact-prompt'),
       interactLabel: document.getElementById('hud-interact-label'),
       toast: document.getElementById('hud-toast'),
@@ -74,26 +103,43 @@ class VoxelAbyssApp {
     this.gear = new GearManager();
     this.world = new VoxelWorld(this.canvas);
     this.combat = new CombatController(this.world, this.audio, this.gear);
+    this.loot = new LootManager(this.world, this.audio, this.gear);
+    this.enemies = new EnemyManager(this.world, this.audio, (killInfo) => {
+      this.loot.spawnDropsForKill(killInfo);
+      this._checkRoomClear();
+    });
 
-    // State machine: Start directly in GAME_STATES.HUB inside Nexus Station
+    // Player defeat handler -> bank all Run Inventory loot & show Run Summary screen
+    this.combat.onPlayerDefeated = () => {
+      this.finishDungeonRun('HULL BREACHED // EMERGENCY TELEPORT');
+    };
+
+    // State machine
     this.gameState = GAME_STATES.HUB;
     this.currentDepth = 0;
+    this.roomCleared = false;
     this.biomeIndex = 0;
     this.isPointerLocked = false;
-    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | null
+    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | 'SUMMARY' | null
     this.stashFilter = 'ALL';
     this.activeInteractable = null;
+    this._lastRenderedLootId = null;
     this._toastTimer = 0;
     this._lastTime = performance.now();
 
-    // Load Nexus Station Hub
-    this.enterHub(false);
+    // Start in Nexus Station Hub by default (supports optional ?depth=N query param for testing)
+    const urlDepth = parseInt(new URLSearchParams(window.location.search).get('depth') || '0', 10);
+    if (Number.isFinite(urlDepth) && urlDepth >= 1) {
+      this.startOrAdvanceDungeon(urlDepth, true);
+    } else {
+      this.enterHub(false);
+    }
 
-    // Re-render open modals & currency counters whenever profile mutates
     this.gear.onChange(() => {
       this._refreshCurrencyHud();
       if (this.activeModal === 'ARMORY') this.renderArmoryModal();
       if (this.activeModal === 'AUGMENT') this.renderAugmentModal();
+      this._lastRenderedLootId = null; // Force comparison card refresh if weapon changed
     });
 
     this._refreshCurrencyHud();
@@ -110,14 +156,20 @@ class VoxelAbyssApp {
       nextState === GAME_STATES.COMBAT && this.currentDepth > 0
         ? `COMBAT // DEPTH ${this.currentDepth}`
         : nextState;
+
+    this.ui.combatBanner.classList.toggle('hidden', nextState !== GAME_STATES.COMBAT);
   }
 
   /**
-   * Loads Nexus Station Hub and spawns player facing the stations & Rift Portal.
+   * Loads Nexus Station Hub, clears combat entities, and restores full player Hull & Shield.
    */
   enterHub(announce = true) {
+    this.enemies.clearAll();
+    this.loot.clearGroundDrops();
     this.currentDepth = 0;
+    this.roomCleared = false;
     this.biomeIndex = 0;
+
     const biome = this.world.loadHub('NEXUS_HUB');
     this.setGameState(GAME_STATES.HUB);
 
@@ -125,56 +177,153 @@ class VoxelAbyssApp {
     this.ui.biomeName.textContent = 'NEXUS STATION // OBSERVATORY';
     this.ui.biomeSubtitle.textContent = biome.subtitle;
 
+    this.combat.syncFromGear(true);
+    this.combat.restoreFullVitals();
     this.combat.resetSpawn(0, 0.05, 13.5, 0);
+    this._refreshCurrencyHud();
+
     if (announce) {
-      this.showToast('DOCKED AT NEXUS STATION');
+      this.showToast('DOCKED AT NEXUS STATION // VITALS RESTORED');
     }
   }
 
   /**
-   * Transitions through the Rift Launch Portal into Combat Dungeon Room at `depth`.
+   * Starts a fresh dungeon run at Depth 1 (or advances to `depth` during an active run).
    */
-  enterCombatDepth(depth = 1) {
+  startOrAdvanceDungeon(depth = 1, isNewRun = false) {
+    if (isNewRun) {
+      this.loot.resetRunInventory(depth);
+      this.combat.restoreFullVitals();
+    } else {
+      this.loot.clearGroundDrops();
+      this.loot.runInventory.maxDepthReached = Math.max(
+        this.loot.runInventory.maxDepthReached,
+        depth
+      );
+    }
+
     this.currentDepth = depth;
-    const combatBiomes = BIOME_ORDER.filter((k) => k !== 'NEXUS_HUB');
-    const biomeKey = combatBiomes[(depth - 1) % combatBiomes.length];
-    this.biomeIndex = BIOME_ORDER.indexOf(biomeKey);
+    this.roomCleared = false;
+
+    const biomeKey = getBiomeKeyForDepth(depth);
+    this.biomeIndex = Math.max(0, BIOME_ORDER.indexOf(biomeKey));
 
     const biome = this.world.loadDungeonRoom(depth, biomeKey);
     this.setGameState(GAME_STATES.COMBAT);
 
     document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
-    this.ui.biomeName.textContent = `${biome.name} // DEPTH ${depth}`;
-    this.ui.biomeSubtitle.textContent = biome.subtitle;
+    this.ui.biomeName.textContent = `${biome.name}`;
+    this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} // ${biome.subtitle}`;
 
-    this.combat.resetSpawn(0, 0.05, 14.5, 0);
-    this.showToast(`RIFT TRANSIT COMPLETE // DEPTH ${depth}: ${biome.name}`, 2.6);
+    this.combat.resetSpawn(0, 0.05, 15.5, 0);
+
+    const spawnedCount = this.enemies.spawnWaveForDepth(depth, biome.accentColor);
+    this._refreshCurrencyHud();
+    this.showToast(
+      `DEPTH ${depth} // ${biome.id.replace('_', ' ')} — ${spawnedCount} HOSTILES DETECTED`,
+      2.6
+    );
+  }
+
+  _checkRoomClear() {
+    if (this.gameState !== GAME_STATES.COMBAT || this.roomCleared) return;
+    if (this.enemies.getAliveCount() === 0) {
+      this.roomCleared = true;
+      this.world.spawnRoomClearPortals(this.currentDepth);
+      this.audio.playHit(true);
+      const extractHint =
+        this.currentDepth % 3 === 0 ? ' (SAFE EXTRACTION AVAILABLE!)' : '';
+      this.showToast(`SECTOR CLEARED // EXIT RIFT OPENED${extractHint}`, 3.2);
+    }
   }
 
   /**
-   * Debug key 'B' cycles through all 5 biome visual themes live while preserving current HUB or COMBAT layout.
+   * Finalizes a dungeon run (either via Safe Extraction Portal or Hull Depletion),
+   * permanently banks all collected Scrap, Data Cores, and Stashed Gear into `localStorage`,
+   * and opens the Run Summary modal before returning to Nexus Station.
+   */
+  finishDungeonRun(outcomeTitle = 'EXTRACTION COMPLETE') {
+    this.enemies.clearAll();
+    const summary = this.loot.bankAndFinalizeRun(outcomeTitle);
+
+    this.setGameState(GAME_STATES.SUMMARY);
+    this.activeModal = 'SUMMARY';
+    this.combat.clearInputs();
+    this.ui.overlay.classList.remove('visible');
+
+    if (document.pointerLockElement) {
+      document.exitPointerLock();
+    }
+
+    const isDefeat = outcomeTitle.includes('BREACHED');
+    this.ui.summaryKicker.textContent = isDefeat
+      ? 'EMERGENCY TELEPORT // LOOT TELEMETRY SECURED'
+      : 'SAFE EXTRACTION // NEXUS VAULT UPDATED';
+    this.ui.summaryTitle.textContent = outcomeTitle;
+    this.ui.summaryTitle.style.color = isDefeat ? '#ff6b81' : '#00ff88';
+
+    this.ui.summaryDepth.textContent = String(summary.maxDepthReached);
+    this.ui.summaryKills.textContent = `${summary.enemiesDefeated} (${summary.elitesDefeated} ELITE)`;
+    this.ui.summaryScrap.textContent = `+${summary.scrapBanked}`;
+    this.ui.summaryCores.textContent = `+${summary.dataCoresBanked}`;
+
+    this.ui.summaryLootList.innerHTML = '';
+    if (summary.stashedItems.length === 0 && summary.equippedInRunCount === 0) {
+      this.ui.summaryLootList.innerHTML = `<div class="summary-empty">No additional Encrypted Gear Cores stashed this delve.</div>`;
+    } else {
+      if (summary.equippedInRunCount > 0) {
+        const eqNote = document.createElement('div');
+        eqNote.className = 'summary-loot-item';
+        eqNote.innerHTML = `<span>FIELD-EQUIPPED MODULES</span><strong style="color:#00ff88">${summary.equippedInRunCount} ACTIVE</strong>`;
+        this.ui.summaryLootList.appendChild(eqNote);
+      }
+      for (const it of summary.stashedItems) {
+        const row = document.createElement('div');
+        row.className = 'summary-loot-item';
+        row.style.borderLeft = `3px solid ${it.rarityColor}`;
+        row.innerHTML = `
+          <span>[${it.slot.toUpperCase()}] <strong>${it.name}</strong></span>
+          <span style="color:${it.rarityColor}">${it.rarity} · LVL ${it.level}</span>
+        `;
+        this.ui.summaryLootList.appendChild(row);
+      }
+    }
+
+    this.ui.armoryModal.classList.add('hidden');
+    this.ui.augmentModal.classList.add('hidden');
+    this.ui.summaryModal.classList.remove('hidden');
+    this._refreshCurrencyHud();
+  }
+
+  /**
+   * Debug key 'B' cycles through all 5 biome themes live.
    */
   cycleBiome() {
     this.audio.playInteract();
     this.biomeIndex = (this.biomeIndex + 1) % BIOME_ORDER.length;
     const biomeKey = BIOME_ORDER[this.biomeIndex];
 
-    const biome =
-      this.gameState === GAME_STATES.HUB
-        ? this.world.loadHub(biomeKey)
-        : this.world.loadDungeonRoom(Math.max(1, this.currentDepth), biomeKey);
-
-    document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
-    this.ui.biomeName.textContent =
-      this.gameState === GAME_STATES.HUB
-        ? `NEXUS STATION // ${biomeKey}`
-        : `${biome.name} // DEPTH ${Math.max(1, this.currentDepth)}`;
-    this.ui.biomeSubtitle.textContent = biome.subtitle;
-
-    this.showToast(`BIOME THEME // ${biome.name}`);
+    if (this.gameState === GAME_STATES.HUB) {
+      const biome = this.world.loadHub(biomeKey);
+      document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
+      this.ui.biomeName.textContent = `NEXUS STATION // ${biomeKey}`;
+      this.ui.biomeSubtitle.textContent = biome.subtitle;
+      this.showToast(`BIOME THEME // ${biome.name}`);
+    } else if (this.gameState === GAME_STATES.COMBAT) {
+      this.enemies.clearAll();
+      this.loot.clearGroundDrops();
+      this.roomCleared = false;
+      const depth = Math.max(1, this.currentDepth);
+      const biome = this.world.loadDungeonRoom(depth, biomeKey);
+      document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
+      this.ui.biomeName.textContent = biome.name;
+      this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} // ${biome.subtitle}`;
+      this.enemies.spawnWaveForDepth(depth, biome.accentColor);
+      this.showToast(`BIOME PREVIEW // ${biome.name}`);
+    }
   }
 
-  showToast(message, duration = 2.1) {
+  showToast(message, duration = 2.2) {
     this.ui.toast.textContent = message;
     this.ui.toast.classList.remove('hidden');
     this._toastTimer = duration;
@@ -191,14 +340,11 @@ class VoxelAbyssApp {
           lockPromise.catch(() => {});
         }
       } catch (_) {
-        // Ignore rapid ESC pointerlock cooldown errors
+        // Ignore rapid ESC pointerlock cooldown rejections
       }
     }
   }
 
-  /**
-   * Smoothly unlocks PointerLock and opens either the Armory or Cyber-Augment modal.
-   */
   openModal(modalType) {
     this.activeModal = modalType;
     this.combat.clearInputs();
@@ -221,19 +367,23 @@ class VoxelAbyssApp {
     this.audio.playInteract();
   }
 
-  /**
-   * Closes the active modal and smoothly re-locks PointerLock (with overlay fallback if browser blocks lock on ESC).
-   */
   closeModal(reLockPointer = true) {
     if (!this.activeModal) return;
+    const wasSummary = this.activeModal === 'SUMMARY';
     this.activeModal = null;
+
     this.ui.armoryModal.classList.add('hidden');
     this.ui.augmentModal.classList.add('hidden');
-    this.audio.playInteract();
+    this.ui.summaryModal.classList.add('hidden');
+
+    if (wasSummary) {
+      this.enterHub(true);
+    } else {
+      this.audio.playInteract();
+    }
 
     if (reLockPointer) {
       this.requestPlay();
-      // If browser denied lock (e.g. ESC key gesture), show resume overlay smoothly
       setTimeout(() => {
         if (!this.isPointerLocked && !this.activeModal) {
           this.ui.overlayStatus.textContent = 'CLICK TO RESUME POINTER LOCK';
@@ -247,9 +397,15 @@ class VoxelAbyssApp {
   }
 
   _refreshCurrencyHud() {
-    const { scrap, dataCores } = this.gear.profile;
-    this.ui.scrapCount.textContent = String(scrap);
-    this.ui.coreCount.textContent = String(dataCores);
+    const baseScrap = this.gear.profile.scrap;
+    const baseCores = this.gear.profile.dataCores;
+    const runScrap = this.gameState === GAME_STATES.COMBAT ? this.loot.runInventory.scrap : 0;
+    const runCores = this.gameState === GAME_STATES.COMBAT ? this.loot.runInventory.dataCores : 0;
+
+    this.ui.scrapCount.textContent =
+      runScrap > 0 ? `${baseScrap} (+${runScrap})` : String(baseScrap);
+    this.ui.coreCount.textContent =
+      runCores > 0 ? `${baseCores} (+${runCores})` : String(baseCores);
   }
 
   _formatItemPrimaryStats(item) {
@@ -264,17 +420,9 @@ class VoxelAbyssApp {
       ];
     }
     if (item.slot === 'ability') {
-      return [
-        `PWR ${bs.abilityDamage}`,
-        `CD ${bs.cooldown}s`,
-        `ELEM ${item.element}`,
-      ];
+      return [`PWR ${bs.abilityDamage}`, `CD ${bs.cooldown}s`, `ELEM ${item.element}`];
     }
-    return [
-      `+${bs.bonusHp} HP`,
-      `+${bs.bonusShield} SHIELD`,
-      `+${bs.shieldRegen}/s REGEN`,
-    ];
+    return [`+${bs.bonusHp} HP`, `+${bs.bonusShield} SHIELD`, `+${bs.shieldRegen}/s REGEN`];
   }
 
   _createGearCardElement(item, isEquippedView = false) {
@@ -361,7 +509,6 @@ class VoxelAbyssApp {
     this.ui.armoryCoresVal.textContent = String(dataCores);
     this.ui.stashCount.textContent = String(inventory.length);
 
-    // 1. Equipped 3-slot column
     this.ui.armoryEquippedSlots.innerHTML = '';
     for (const slot of ['weapon', 'ability', 'armor']) {
       const item = this.gear.getEquippedItem(slot);
@@ -370,7 +517,6 @@ class VoxelAbyssApp {
       }
     }
 
-    // 2. Computed Stats Telemetry
     const st = this.gear.getComputedPlayerStats();
     const cells = [
       ['WEAPON DMG', `${st.weapon.damage}${st.weapon.pellets > 1 ? ` ×${st.weapon.pellets}` : ''}`],
@@ -392,7 +538,6 @@ class VoxelAbyssApp {
       )
       .join('');
 
-    // 3. Filtered Stash Grid
     this.ui.armoryStashList.innerHTML = '';
     const filtered =
       this.stashFilter === 'ALL'
@@ -460,17 +605,14 @@ class VoxelAbyssApp {
   }
 
   _bindEvents() {
-    // Overlay click-to-play engagement
     this.ui.btnDeploy.addEventListener('click', () => this.requestPlay());
     this.ui.overlay.addEventListener('click', (e) => {
-      if (e.target === this.ui.overlay) {
-        this.requestPlay();
-      }
+      if (e.target === this.ui.overlay) this.requestPlay();
     });
 
-    // Armory & Augment Modal buttons
     this.ui.btnCloseArmory.addEventListener('click', () => this.closeModal(true));
     this.ui.btnCloseAugment.addEventListener('click', () => this.closeModal(true));
+    this.ui.btnReturnHub.addEventListener('click', () => this.closeModal(true));
 
     this.ui.armoryModal.addEventListener('click', (e) => {
       if (e.target === this.ui.armoryModal) this.closeModal(true);
@@ -495,11 +637,12 @@ class VoxelAbyssApp {
       this.renderArmoryModal();
     });
 
-    // PointerLock state transitions
+    this._pointerLockEngageTime = 0;
+
     document.addEventListener('pointerlockchange', () => {
       this.isPointerLocked = document.pointerLockElement === this.canvas;
-
       if (this.isPointerLocked) {
+        this._pointerLockEngageTime = performance.now();
         this.ui.overlay.classList.remove('visible');
       } else {
         this.combat.clearInputs();
@@ -510,10 +653,14 @@ class VoxelAbyssApp {
       }
     });
 
-    // Mouse look & primary fire
     document.addEventListener('mousemove', (e) => {
       if (!this.isPointerLocked || this.activeModal) return;
-      this.combat.onMouseMove(e.movementX || 0, e.movementY || 0);
+      // Ignore initial synthetic recentering spike emitted by browsers right on pointerlock engagement
+      if (performance.now() - this._pointerLockEngageTime < 90) return;
+      const mx = e.movementX || 0;
+      const my = e.movementY || 0;
+      if (Math.abs(mx) > 220 || Math.abs(my) > 220) return;
+      this.combat.onMouseMove(mx, my);
     });
 
     window.addEventListener('mousedown', (e) => {
@@ -534,14 +681,10 @@ class VoxelAbyssApp {
     window.addEventListener('wheel', (e) => {
       if (!this.isPointerLocked || this.activeModal) return;
       const delta = Math.sign(e.deltaY);
-      if (delta !== 0) {
-        this.combat.cycleStashWeapon(delta);
-      }
+      if (delta !== 0) this.combat.cycleStashWeapon(delta);
     });
 
-    // Keyboard routing
     window.addEventListener('keydown', (e) => {
-      // Allow closing modals with Escape or E
       if (this.activeModal) {
         if (e.code === 'Escape') {
           e.preventDefault();
@@ -550,18 +693,33 @@ class VoxelAbyssApp {
         return;
       }
 
-      if (e.repeat && (e.code === 'KeyB' || e.code === 'KeyE' || e.code === 'Space' || e.code === 'KeyQ')) {
+      if (
+        e.repeat &&
+        (e.code === 'KeyB' ||
+          e.code === 'KeyE' ||
+          e.code === 'KeyF' ||
+          e.code === 'Space' ||
+          e.code === 'KeyQ')
+      ) {
         return;
       }
 
-      // Debug key 'B' cycles through all 5 biome themes live
       if (e.code === 'KeyB') {
         this.cycleBiome();
         return;
       }
 
-      // Allow [E] station interaction whenever in range (works both in PointerLock & automated testing)
-      if (e.code === 'KeyE' && this.activeInteractable) {
+      // [F] Send nearest Encrypted Gear Core to Hub Stash
+      if (e.code === 'KeyF' && this.loot.nearestGearDrop) {
+        const stashed = this.loot.stashNearestGearDrop();
+        if (stashed) {
+          this.showToast(`SENT TO HUB STASH // [${stashed.rarity}] ${stashed.name}`);
+        }
+        return;
+      }
+
+      // [E] Equip nearest Encrypted Gear Core OR interact with Hub/Exit Portal
+      if (e.code === 'KeyE' && (this.loot.nearestGearDrop || this.activeInteractable)) {
         this._handleInteract();
         return;
       }
@@ -590,9 +748,18 @@ class VoxelAbyssApp {
   }
 
   _handleInteract() {
+    // Priority 1: Ground Encrypted Gear Core `[E] Equip Now`
+    if (this.loot.nearestGearDrop) {
+      const equipped = this.loot.equipNearestGearDrop();
+      if (equipped) {
+        this.showToast(`EQUIPPED [${equipped.rarity}] ${equipped.name}!`);
+      }
+      return;
+    }
+
     if (!this.activeInteractable) {
       this.audio.playInteract();
-      this.showToast('NO STATION IN RANGE', 1.2);
+      this.showToast('NO INTERACTABLE IN RANGE', 1.2);
       return;
     }
 
@@ -605,11 +772,15 @@ class VoxelAbyssApp {
         break;
       case 'RIFT_PORTAL':
         this.audio.playDash();
-        this.enterCombatDepth(1);
+        this.startOrAdvanceDungeon(1, true);
+        break;
+      case 'NEXT_DEPTH_PORTAL':
+        this.audio.playDash();
+        this.startOrAdvanceDungeon(this.currentDepth + 1, false);
         break;
       case 'EXTRACT_HUB_PORTAL':
-        this.audio.playInteract();
-        this.enterHub(true);
+        this.audio.playHit(true);
+        this.finishDungeonRun('SAFE EXTRACTION COMPLETE');
         break;
       default:
         this.audio.playInteract();
@@ -617,8 +788,40 @@ class VoxelAbyssApp {
     }
   }
 
+  _updateLootComparisonHud() {
+    const comp = this.loot.getNearestGearComparison();
+    if (!comp || this.activeModal) {
+      this.ui.lootCard.classList.add('hidden');
+      this._lastRenderedLootId = null;
+      return;
+    }
+
+    const { item, beamHex, deltaText, deltaColor } = comp;
+    if (this._lastRenderedLootId !== item.id) {
+      this._lastRenderedLootId = item.id;
+      this.ui.lootCard.style.borderLeftColor = beamHex;
+      this.ui.lootCardSlot.textContent = `ENCRYPTED ${item.slot.toUpperCase()} CORE`;
+      this.ui.lootCardRarity.textContent = `${item.rarity} · LVL ${item.level}`;
+      this.ui.lootCardRarity.style.color = item.rarityColor;
+      this.ui.lootCardName.textContent = item.name;
+      this.ui.lootCardStats.innerHTML = this._formatItemPrimaryStats(item)
+        .map((s) => `<span>${s}</span>`)
+        .join('');
+      this.ui.lootCardAffixes.innerHTML = (item.affixes || [])
+        .map((af) => `<li>◈ ${af.text}</li>`)
+        .join('');
+      this.ui.lootCardDelta.textContent = deltaText;
+      this.ui.lootCardDelta.style.color = deltaColor;
+    }
+
+    this.ui.lootCard.classList.remove('hidden');
+  }
+
   _updateHud() {
     const hud = this.combat.getHudState();
+
+    // Hit vignette feedback
+    this.ui.damageVignette.style.opacity = String((hud.damageFlashRatio * 0.9).toFixed(2));
 
     // Shield & HP bars
     const shieldPct = hud.maxShield > 0 ? (hud.shield / hud.maxShield) * 100 : 0;
@@ -628,9 +831,21 @@ class VoxelAbyssApp {
     this.ui.hpFill.style.width = `${hpPct.toFixed(1)}%`;
     this.ui.hpText.textContent = `${Math.ceil(hud.hp)} / ${hud.maxHp}`;
 
-    // Dash cooldown bar
-    const dashPct = hud.dashReadyRatio * 100;
-    this.ui.dashFill.style.width = `${dashPct.toFixed(1)}%`;
+    // Combat Depth & Enemies Remaining Banner
+    if (this.gameState === GAME_STATES.COMBAT) {
+      this.ui.depthLabel.textContent = `DEPTH ${String(this.currentDepth).padStart(2, '0')}`;
+      const alive = this.enemies.getAliveCount();
+      if (alive > 0) {
+        this.ui.enemiesRemaining.textContent = `HOSTILES: ${alive}`;
+        this.ui.enemiesRemaining.classList.remove('cleared');
+      } else {
+        this.ui.enemiesRemaining.textContent = 'SECTOR CLEARED — ENTER EXIT RIFT';
+        this.ui.enemiesRemaining.classList.add('cleared');
+      }
+    }
+
+    // Dash cooldown
+    this.ui.dashFill.style.width = `${(hud.dashReadyRatio * 100).toFixed(1)}%`;
     const isDashReady = hud.dashCooldownRemaining <= 0.001;
     this.ui.dashFill.classList.toggle('ready', isDashReady);
     this.ui.dashStatus.classList.toggle('ready', isDashReady);
@@ -638,7 +853,7 @@ class VoxelAbyssApp {
       ? 'READY [SHIFT]'
       : `${hud.dashCooldownRemaining.toFixed(1)}s`;
 
-    // Tactical Ability [Q] cooldown bar
+    // Tactical Ability [Q] cooldown
     if (hud.ability) {
       this.ui.abilityName.textContent = hud.ability.name.toUpperCase();
       this.ui.abilityFill.style.width = `${(hud.abilityReadyRatio * 100).toFixed(1)}%`;
@@ -667,9 +882,11 @@ class VoxelAbyssApp {
       this.ui.crosshair.classList.remove('recoil');
     }
 
-    // [E] Interact station proximity check
+    // Ground Gear Comparison Card takes visual priority over station `[E]` prompt when standing over loot
+    this._updateLootComparisonHud();
+
     this.activeInteractable = this.world.getNearestInteractable(this.combat.position);
-    if (this.activeInteractable && !this.activeModal) {
+    if (this.activeInteractable && !this.activeModal && !this.loot.nearestGearDrop) {
       this.ui.interactLabel.textContent = this.activeInteractable.label;
       this.ui.interactPrompt.classList.remove('hidden');
     } else {
@@ -691,6 +908,20 @@ class VoxelAbyssApp {
 
     const canControl = this.isPointerLocked && !this.activeModal;
     this.combat.update(dt, canControl);
+
+    if (this.gameState === GAME_STATES.COMBAT && !this.activeModal) {
+      // Only tick enemy AI & projectiles when pointer is locked (pauses cleanly when ESC paused!)
+      if (this.isPointerLocked) {
+        this.enemies.update(dt, this.world.elapsed, this.combat);
+        this._checkRoomClear();
+      }
+      this.loot.update(dt, this.world.elapsed, this.combat.position, (kind, amount) => {
+        this._refreshCurrencyHud();
+        const label = kind === 'DATA_CORE' ? `+${amount} DATA CORE` : `+${amount} SCRAP`;
+        this.showToast(label, 1.1);
+      });
+    }
+
     this.world.update(dt);
     this._updateHud();
     this.world.render();
