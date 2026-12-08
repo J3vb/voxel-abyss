@@ -35,36 +35,43 @@ export function getBiomeKeyForDepth(depth = 1) {
 
 function createPortalSignSprite(lines, borderColor = '#00f2ff') {
   const canvas = document.createElement('canvas');
-  canvas.width = 420;
-  canvas.height = 104;
+  canvas.width = 460;
+  canvas.height = 108;
   const ctx = canvas.getContext('2d');
-
-  ctx.fillStyle = 'rgba(8, 13, 22, 0.86)';
-  ctx.fillRect(6, 6, 408, 92);
-  ctx.strokeStyle = borderColor;
-  ctx.lineWidth = 3;
-  ctx.strokeRect(6, 6, 408, 92);
-
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.font = '700 23px "Chakra Petch", sans-serif';
-  ctx.fillStyle = '#eef6ff';
-  ctx.fillText(lines[0] || '', 210, 36);
-
-  ctx.font = '600 17px "JetBrains Mono", monospace';
-  ctx.fillStyle = borderColor;
-  ctx.fillText(lines[1] || '', 210, 72);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
+
+  const draw = (nextLines, nextColor) => {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = 'rgba(8, 13, 22, 0.88)';
+    ctx.fillRect(6, 6, 448, 96);
+    ctx.strokeStyle = nextColor;
+    ctx.lineWidth = 3;
+    ctx.strokeRect(6, 6, 448, 96);
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 22px "Chakra Petch", sans-serif';
+    ctx.fillStyle = '#eef6ff';
+    ctx.fillText(nextLines[0] || '', 230, 36);
+
+    ctx.font = '600 16px "JetBrains Mono", monospace';
+    ctx.fillStyle = nextColor;
+    ctx.fillText(nextLines[1] || '', 230, 74);
+    tex.needsUpdate = true;
+  };
+
+  draw(lines, borderColor);
+
   const mat = new THREE.SpriteMaterial({
     map: tex,
     transparent: true,
     depthWrite: false,
   });
   const sprite = new THREE.Sprite(mat);
-  sprite.scale.set(3.5, 0.86, 1);
-  return { sprite, tex, mat };
+  sprite.scale.set(3.75, 0.88, 1);
+  return { sprite, tex, mat, updateLines: draw };
 }
 
 export class VoxelWorld {
@@ -162,6 +169,15 @@ export class VoxelWorld {
     this.hubController = null;
     this._roomExitSpawned = false;
 
+    // Phase 4: Cyber-Forge Pedestal & Optional Overclock Pylon state
+    this.isCyberForgeActive = false;
+    this.isCyberForgeClaimed = false;
+    this._cyberForgeController = null;
+    this._exitPortalsController = [];
+    this.hasOverclockPylon = false;
+    this.isOverclockActive = false;
+    this._overclockController = null;
+
     this.currentBiomeKey = 'NEXUS_HUB';
     this.currentLayoutType = 'HUB';
     this.currentDepth = 0;
@@ -206,6 +222,13 @@ export class VoxelWorld {
     this._pointLights.length = 0;
     this.hubController = null;
     this._roomExitSpawned = false;
+    this.isCyberForgeActive = false;
+    this.isCyberForgeClaimed = false;
+    this._cyberForgeController = null;
+    this._exitPortalsController = [];
+    this.hasOverclockPylon = false;
+    this.isOverclockActive = false;
+    this._overclockController = null;
   }
 
   _trackTexturePair(pair) {
@@ -1045,12 +1068,14 @@ export class VoxelWorld {
       });
     }
 
-    // Tactical voxel cover barricades
+    const isBossRoom = cleanDepth % 5 === 0;
+
+    // Tactical voxel cover barricades (central lane kept wide open in Boss Chambers!)
     const covers = [
       { x: -4.8, z: 3.2, w: 3.4, h: 1.15, d: 1.0 },
       { x: 4.8, z: 3.2, w: 3.4, h: 1.15, d: 1.0 },
     ];
-    if (biome.id !== 'REACTOR_CORE') {
+    if (biome.id !== 'REACTOR_CORE' && !isBossRoom) {
       covers.push({ x: 0, z: -2.2, w: 3.6, h: 1.2, d: 1.1 });
     }
     for (const cv of covers) {
@@ -1081,7 +1106,15 @@ export class VoxelWorld {
     if (biome.id === 'SLAG_FOUNDRY') {
       this._buildSlagFoundryLavaStrips(mats);
     } else if (biome.id === 'REACTOR_CORE') {
-      this._buildCentralReactorPillar(wallHeight, mats);
+      this._buildCentralReactorPillar(wallHeight, mats, isBossRoom);
+    }
+
+    // --- Phase 4: Optional Overclock Pylon (50% of non-boss rooms, near player entrance) ---
+    const forceOverclock =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('overclock') === '1';
+    if (!isBossRoom && (forceOverclock || Math.random() < 0.5)) {
+      this._buildOverclockPylon(mats);
     }
 
     // Colored PointLight Pools
@@ -1099,6 +1132,209 @@ export class VoxelWorld {
     }
 
     return biome;
+  }
+
+  /**
+   * Optional Overclock Pylon (Risk/Reward Shrine near the entrance):
+   * Pulsing crimson voxel obelisk; activating (`E`) before or during combat grants
+   * enemies +35% speed & damage while doubling Scrap & Gear Core drop rates for the room.
+   */
+  _buildOverclockPylon(mats) {
+    this.hasOverclockPylon = true;
+    this.isOverclockActive = false;
+
+    const px = 3.8;
+    const pz = 12.0;
+
+    const crimsonCol = new THREE.Color('#ff1744');
+    const amberCol = new THREE.Color('#ff6d00');
+
+    const crimsonMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: crimsonCol,
+        emissive: crimsonCol,
+        emissiveIntensity: 1.55,
+        roughness: 0.22,
+      })
+    );
+    const darkShrineMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0x1a131c,
+        roughness: 0.55,
+        metalness: 0.52,
+      })
+    );
+
+    // Stepped voxel shrine plinth + solid obelisk collider so player/enemies route cleanly around it
+    this._addBox({
+      x: px,
+      y: 1.25,
+      z: pz,
+      w: 1.35,
+      h: 2.5,
+      d: 1.35,
+      material: darkShrineMat,
+    });
+    this._addBox({
+      x: px,
+      y: 0.16,
+      z: pz,
+      w: 1.9,
+      h: 0.32,
+      d: 1.9,
+      material: mats.slateMat,
+      collide: false,
+    });
+
+    // Glowing vertical crimson hazard ribs on all 4 obelisk faces
+    for (const [ox, oz, ow, od] of [
+      [0, 0.7, 0.24, 0.08],
+      [0, -0.7, 0.24, 0.08],
+      [0.7, 0, 0.08, 0.24],
+      [-0.7, 0, 0.08, 0.24],
+    ]) {
+      this._addBox({
+        x: px + ox,
+        y: 1.35,
+        z: pz + oz,
+        w: ow,
+        h: 1.95,
+        d: od,
+        material: crimsonMat,
+        collide: false,
+        raycast: false,
+        castShadow: false,
+      });
+    }
+
+    // Hovering crimson crystal core & twin rotating hazard rings above the obelisk
+    const holoRoot = new THREE.Group();
+    holoRoot.position.set(px, 3.05, pz);
+    this.envGroup.add(holoRoot);
+
+    const coreGeom = new THREE.OctahedronGeometry(0.42, 0);
+    this._disposableGeometries.add(coreGeom);
+    const coreMesh = new THREE.Mesh(coreGeom, crimsonMat);
+    holoRoot.add(coreMesh);
+
+    const ringGeom = new THREE.BoxGeometry(1.15, 0.1, 1.15);
+    this._disposableGeometries.add(ringGeom);
+    const ringMat = this._trackMaterial(
+      new THREE.MeshBasicMaterial({
+        color: crimsonCol,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.85,
+      })
+    );
+    const ringA = new THREE.Mesh(ringGeom, ringMat);
+    const ringB = new THREE.Mesh(ringGeom, ringMat);
+    ringB.rotation.y = Math.PI * 0.25;
+    holoRoot.add(ringA);
+    holoRoot.add(ringB);
+
+    // Tall overdrive energy spire (hidden until player activates Overclock!)
+    const beamGeom = new THREE.CylinderGeometry(0.12, 0.36, 7.2, 8, 1, true);
+    this._disposableGeometries.add(beamGeom);
+    const beamMat = this._trackMaterial(
+      new THREE.MeshBasicMaterial({
+        color: crimsonCol,
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      })
+    );
+    const overdriveBeam = new THREE.Mesh(beamGeom, beamMat);
+    overdriveBeam.position.set(px, 6.2, pz);
+    overdriveBeam.visible = false;
+    this.envGroup.add(overdriveBeam);
+
+    const sign = createPortalSignSprite(
+      ['OVERCLOCK PYLON [OPTIONAL]', '[E] +35% FOE SPD/DMG // 2X LOOT'],
+      '#ff2a55'
+    );
+    sign.sprite.position.set(px, 4.35, pz);
+    this._disposableTextures.add(sign.tex);
+    this._disposableMaterials.add(sign.mat);
+    this.envGroup.add(sign.sprite);
+
+    const pylonLight = new THREE.PointLight(crimsonCol, 5.2, 11, 1.5);
+    pylonLight.position.set(px, 2.8, pz);
+    this.envGroup.add(pylonLight);
+
+    const interactEntry = {
+      id: 'OVERCLOCK_PYLON',
+      label: 'ACTIVATE OVERCLOCK (+35% HOSTILE SPD & DMG // 2X LOOT DROPS)',
+      position: new THREE.Vector3(px, 1.25, pz),
+      radius: 3.4,
+    };
+    this.interactables.push(interactEntry);
+
+    this._overclockController = {
+      crimsonMat,
+      amberCol,
+      crimsonCol,
+      coreMesh,
+      ringA,
+      ringB,
+      overdriveBeam,
+      sign,
+      pylonLight,
+      interactEntry,
+    };
+
+    this._animatedCallbacks.push((dt, elapsed) => {
+      const fast = this.isOverclockActive ? 3.4 : 1.0;
+      coreMesh.rotation.y += dt * 1.9 * fast;
+      coreMesh.position.y = Math.sin(elapsed * 3.5) * 0.1;
+      ringA.rotation.y -= dt * 1.4 * fast;
+      ringA.rotation.x = Math.sin(elapsed * 2.2) * 0.25;
+      ringB.rotation.y += dt * 1.8 * fast;
+      ringB.rotation.z = Math.cos(elapsed * 2.2) * 0.25;
+
+      const pulse = this.isOverclockActive
+        ? 8.5 + Math.sin(elapsed * 10.0) * 2.2
+        : 4.5 + Math.sin(elapsed * 4.2) * 1.4;
+      pylonLight.intensity = pulse;
+    });
+  }
+
+  /**
+   * Engages the room's Overclock Pylon (`+35%` enemy speed/damage, `2x` Scrap & Gear Core drops).
+   */
+  activateOverclockPylon() {
+    if (!this.hasOverclockPylon || this.isOverclockActive || !this._overclockController) {
+      return false;
+    }
+    this.isOverclockActive = true;
+    const ctrl = this._overclockController;
+
+    const idx = this.interactables.indexOf(ctrl.interactEntry);
+    if (idx !== -1) this.interactables.splice(idx, 1);
+
+    ctrl.crimsonMat.emissiveIntensity = 2.45;
+    ctrl.overdriveBeam.visible = true;
+    ctrl.sign.updateLines(
+      ['OVERCLOCK PROTOCOL ENGAGED', '+35% HOSTILES // 2X LOOT ACTIVE'],
+      '#ff6d00'
+    );
+    return true;
+  }
+
+  /**
+   * Removes unused Overclock Pylon prompt once all enemies in the room are already defeated.
+   */
+  disableOverclockPylonIfUnused() {
+    if (!this.hasOverclockPylon || this.isOverclockActive || !this._overclockController) {
+      return;
+    }
+    const ctrl = this._overclockController;
+    const idx = this.interactables.indexOf(ctrl.interactEntry);
+    if (idx !== -1) this.interactables.splice(idx, 1);
+    ctrl.crimsonMat.emissiveIntensity = 0.4;
+    ctrl.pylonLight.intensity = 1.2;
+    ctrl.sign.updateLines(['OVERCLOCK PYLON [BYPASSED]', 'SECTOR ALREADY CLEARED'], '#849ab8');
   }
 
   /**
@@ -1165,12 +1401,15 @@ export class VoxelWorld {
   }
 
   /**
-   * REACTOR_CORE (Depth 10+): Central towering quantum reactor column with counter-rotating voxel containment rings!
+   * REACTOR_CORE (Depth 10+): Central quantum reactor column with counter-rotating voxel containment rings!
+   * In Sector Boss chambers (Depth 10, 20...), the reactor core suspends overhead from the ceiling skylight
+   * so the Boss & rotating Shield Crystal Pylons command a grand unobstructed central arena.
    */
-  _buildCentralReactorPillar(wallHeight, mats) {
-    // Stepped Containment Base & Upper Crown (inspired by Core Reactor Chamber reference art)
-    this._addBox({ x: 0, y: 0.35, z: -1.0, w: 4.8, h: 0.7, d: 4.8, material: mats.slateMat });
-    this._addBox({ x: 0, y: 0.9, z: -1.0, w: 3.4, h: 0.5, d: 3.4, material: mats.pillarMat });
+  _buildCentralReactorPillar(wallHeight, mats, suspendedForBoss = false) {
+    if (!suspendedForBoss) {
+      this._addBox({ x: 0, y: 0.35, z: -1.0, w: 4.8, h: 0.7, d: 4.8, material: mats.slateMat });
+      this._addBox({ x: 0, y: 0.9, z: -1.0, w: 3.4, h: 0.5, d: 3.4, material: mats.pillarMat });
+    }
     this._addBox({
       x: 0,
       y: wallHeight - 0.8,
@@ -1182,20 +1421,24 @@ export class VoxelWorld {
       collide: false,
     });
 
+    const coreMinY = suspendedForBoss ? 5.6 : 0.8;
+    const coreH = wallHeight - 0.8 - coreMinY;
+
     // Glowing plasma energy column core
     this._addBox({
       x: 0,
-      y: wallHeight * 0.5,
+      y: coreMinY + coreH * 0.5,
       z: -1.0,
       w: 1.35,
-      h: wallHeight - 1.6,
+      h: coreH,
       d: 1.35,
       material: mats.neonPureMat,
+      collide: !suspendedForBoss,
     });
 
     // 3 Counter-Rotating Segmented Voxel Containment Rings
     const rings = [];
-    const ringHeights = [3.0, 5.2, 7.4];
+    const ringHeights = suspendedForBoss ? [6.0, 7.3, 8.6] : [3.0, 5.2, 7.4];
     ringHeights.forEach((ry, idx) => {
       const grp = new THREE.Group();
       grp.position.set(0, ry, -1.0);
@@ -1215,7 +1458,7 @@ export class VoxelWorld {
     });
 
     const coreLight = new THREE.PointLight(0xe100ff, 10.0, 24, 1.4);
-    coreLight.position.set(0, 4.5, -1.0);
+    coreLight.position.set(0, suspendedForBoss ? 6.5 : 4.5, -1.0);
     this.envGroup.add(coreLight);
 
     this._animatedCallbacks.push((dt, elapsed) => {
@@ -1227,34 +1470,58 @@ export class VoxelWorld {
   }
 
   /**
-   * Spawns the Exit Rift Portal (Next Depth) when all enemies in a combat room are cleared,
-   * plus an optional Extract to Hub Portal every 3 rooms (`depth % 3 === 0`).
+   * Phase 4 Room Clear Sequence:
+   * 1) Disables any unused Overclock Pylon.
+   * 2) Spawns the glowing End-of-Room **Cyber-Forge Anvil/Pedestal** right beside the Exit Rift Portal!
+   * 3) Spawns the Exit Rift Portal (plus Safe Extraction Beacon every 3rd room or Boss room) in STANDBY mode.
+   * 4) Once the player interacts (`E`) with the Cyber-Forge and picks 1 of 3 Blessings,
+   *    `powerDownCyberForgeAndActivatePortals()` powers down the Forge and activates the Exit Portal!
    */
   spawnRoomClearPortals(depth) {
     if (this._roomExitSpawned) return;
     this._roomExitSpawned = true;
 
+    this.disableOverclockPylonIfUnused();
+
     const mats = this._activeMats;
     const northY = 2.4;
-    const hasExtractOption = depth % 3 === 0;
+    const hasExtractOption = depth % 3 === 0 || depth % 5 === 0;
 
-    const buildPortalUnit = ({ x, y, z, primaryHex, secondaryHex, id, promptLabel, signLines }) => {
+    // 1. Build Glowing Cyber-Forge Anvil / Pedestal right beside the Exit Rift Portal
+    const forgeX = hasExtractOption ? 0.0 : -3.1;
+    const forgeZ = hasExtractOption ? -14.1 : -15.2;
+    this._buildCyberForgePedestal(forgeX, northY, forgeZ, mats);
+
+    // 2. Build Exit Rift Portal(s) initially in STANDBY until the Forge Blessing is imprinted
+    this._exitPortalsController = [];
+
+    const buildPortalUnit = ({
+      x,
+      y,
+      z,
+      primaryHex,
+      secondaryHex,
+      id,
+      promptLabel,
+      activeSignLines,
+      standbySignLines,
+    }) => {
       const colA = new THREE.Color(primaryHex);
       const colB = new THREE.Color(secondaryHex);
       const matA = this._trackMaterial(
         new THREE.MeshStandardMaterial({
           color: colA,
           emissive: colA,
-          emissiveIntensity: 1.9,
-          roughness: 0.2,
+          emissiveIntensity: 0.35, // Standby until Cyber-Forge blessing is picked
+          roughness: 0.25,
         })
       );
       const matB = this._trackMaterial(
         new THREE.MeshStandardMaterial({
           color: colB,
           emissive: colB,
-          emissiveIntensity: 1.85,
-          roughness: 0.2,
+          emissiveIntensity: 0.3,
+          roughness: 0.25,
         })
       );
 
@@ -1289,61 +1556,243 @@ export class VoxelWorld {
         new THREE.MeshBasicMaterial({
           color: colA,
           transparent: true,
-          opacity: 0.3,
+          opacity: 0.07, // Dim standby aperture
         })
       );
       const disc = new THREE.Mesh(discGeom, discMat);
       disc.rotation.x = Math.PI * 0.5;
       portalGrp.add(disc);
 
-      const sign = createPortalSignSprite(signLines, primaryHex);
+      const sign = createPortalSignSprite(standbySignLines, '#6e85ad');
       sign.sprite.position.set(x, y + 4.1, z + 0.2);
       this._disposableTextures.add(sign.tex);
       this._disposableMaterials.add(sign.mat);
       this.envGroup.add(sign.sprite);
 
-      const pl = new THREE.PointLight(colA, 6.5, 14, 1.5);
+      const pl = new THREE.PointLight(colA, 1.4, 14, 1.5);
       pl.position.set(x, y + 2.1, z + 0.6);
       this.envGroup.add(pl);
 
-      this.interactables.push({
-        id,
-        label: promptLabel,
-        position: new THREE.Vector3(x, y + 1.3, z + 0.9),
-        radius: 3.5,
-      });
+      const portalCtrl = {
+        active: false,
+        matA,
+        matB,
+        discMat,
+        sign,
+        pl,
+        primaryHex,
+        activeSignLines,
+        interactEntry: {
+          id,
+          label: promptLabel,
+          position: new THREE.Vector3(x, y + 1.3, z + 0.9),
+          radius: 3.5,
+        },
+      };
+      this._exitPortalsController.push(portalCtrl);
 
       this._animatedCallbacks.push((dt) => {
-        outerR.rotation.z += dt * 0.95;
-        innerR.rotation.z -= dt * 1.55;
+        const spin = portalCtrl.active ? 1.0 : 0.22;
+        outerR.rotation.z += dt * 0.95 * spin;
+        innerR.rotation.z -= dt * 1.55 * spin;
       });
     };
 
     const nextDepth = depth + 1;
     const nextBiome = BIOMES[getBiomeKeyForDepth(nextDepth)];
+    const isNextBoss = nextDepth % 5 === 0;
+    const nextTitle = isNextBoss
+      ? `SECTOR BOSS // DEPTH ${nextDepth}`
+      : `EXIT RIFT // DEPTH ${nextDepth}`;
 
     buildPortalUnit({
-      x: hasExtractOption ? -3.8 : 0,
+      x: hasExtractOption ? -4.4 : 2.2,
       y: northY,
-      z: -16.6,
-      primaryHex: nextBiome.accentColor,
+      z: hasExtractOption ? -17.1 : -16.6,
+      primaryHex: isNextBoss ? '#ff3d57' : nextBiome.accentColor,
       secondaryHex: '#ffffff',
       id: 'NEXT_DEPTH_PORTAL',
-      promptLabel: `DESCEND TO DEPTH ${nextDepth} // ${nextBiome.id}`,
-      signLines: [`EXIT RIFT // DEPTH ${nextDepth}`, `[E] ${nextBiome.name}`],
+      promptLabel: isNextBoss
+        ? `CONFRONT SECTOR BOSS AT DEPTH ${nextDepth} // ${nextBiome.id}`
+        : `DESCEND TO DEPTH ${nextDepth} // ${nextBiome.id}`,
+      activeSignLines: [nextTitle, `[E] ${nextBiome.name}`],
+      standbySignLines: [`${nextTitle} [LOCKED]`, 'IMPRINT CYBER-FORGE BLESSING FIRST'],
     });
 
     if (hasExtractOption) {
       buildPortalUnit({
-        x: 3.8,
+        x: 4.4,
         y: northY,
-        z: -16.6,
+        z: -17.1,
         primaryHex: '#ffb800',
         secondaryHex: '#00f2ff',
         id: 'EXTRACT_HUB_PORTAL',
         promptLabel: 'EXTRACT & BANK LOOT TO NEXUS STATION',
-        signLines: ['SAFE EXTRACTION BEACON', '[E] BANK LOOT & RETURN TO HUB'],
+        activeSignLines: ['SAFE EXTRACTION BEACON', '[E] BANK LOOT & RETURN TO HUB'],
+        standbySignLines: ['EXTRACTION BEACON [STANDBY]', 'IMPRINT CYBER-FORGE BLESSING FIRST'],
       });
+    }
+  }
+
+  /**
+   * Builds the 3D Voxel Cyber-Forge Anvil/Pedestal with floating holographic crystal prism & golden/cyan glow.
+   */
+  _buildCyberForgePedestal(x, y, z, mats) {
+    this.isCyberForgeActive = true;
+    this.isCyberForgeClaimed = false;
+
+    const forgeGold = new THREE.Color('#ffb800');
+    const forgeCyan = new THREE.Color('#00f2ff');
+
+    const anvilDarkMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: 0x1b2333,
+        roughness: 0.45,
+        metalness: 0.68,
+      })
+    );
+    const forgeGlowMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: forgeGold,
+        emissive: forgeGold,
+        emissiveIntensity: 1.95,
+        roughness: 0.2,
+      })
+    );
+    const holoCrystalMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        color: forgeCyan,
+        emissive: forgeCyan,
+        emissiveIntensity: 2.1,
+        roughness: 0.15,
+      })
+    );
+
+    // Stepped Voxel Cyber-Anvil Base + Horned Anvil Top Table
+    this._addBox({ x, y: y + 0.18, z, w: 2.1, h: 0.36, d: 1.5, material: mats.slateMat });
+    this._addBox({ x, y: y + 0.56, z, w: 1.35, h: 0.44, d: 0.95, material: anvilDarkMat });
+    this._addBox({ x, y: y + 0.94, z, w: 1.95, h: 0.34, d: 1.15, material: anvilDarkMat });
+    // Glowing molten-gold rune channel inlaid across the anvil waist & top face
+    this._addBox({
+      x,
+      y: y + 0.78,
+      z,
+      w: 1.46,
+      h: 0.09,
+      d: 1.04,
+      material: forgeGlowMat,
+      collide: false,
+      raycast: false,
+      castShadow: false,
+    });
+    this._addBox({
+      x,
+      y: y + 1.12,
+      z,
+      w: 1.45,
+      h: 0.05,
+      d: 0.42,
+      material: forgeGlowMat,
+      collide: false,
+      raycast: false,
+      castShadow: false,
+    });
+
+    // Floating Holographic Blessing Prism + Orbiting Voxel Runes
+    const holoGroup = new THREE.Group();
+    holoGroup.position.set(x, y + 1.85, z);
+    this.envGroup.add(holoGroup);
+
+    const prismGeom = new THREE.OctahedronGeometry(0.38, 0);
+    this._disposableGeometries.add(prismGeom);
+    const prismMesh = new THREE.Mesh(prismGeom, holoCrystalMat);
+    holoGroup.add(prismMesh);
+
+    const haloRingGeom = new THREE.BoxGeometry(0.95, 0.08, 0.95);
+    this._disposableGeometries.add(haloRingGeom);
+    const haloMat = this._trackMaterial(
+      new THREE.MeshBasicMaterial({
+        color: forgeGold,
+        wireframe: true,
+        transparent: true,
+        opacity: 0.9,
+      })
+    );
+    const haloMesh = new THREE.Mesh(haloRingGeom, haloMat);
+    holoGroup.add(haloMesh);
+
+    const forgeLight = new THREE.PointLight(forgeGold, 7.5, 13, 1.45);
+    forgeLight.position.set(x, y + 2.1, z + 0.4);
+    this.envGroup.add(forgeLight);
+
+    const sign = createPortalSignSprite(
+      ['CYBER-FORGE ANVIL // READY', '[E] DRAFT 1 OF 3 BLESSINGS'],
+      '#ffb800'
+    );
+    sign.sprite.position.set(x, y + 3.15, z);
+    this._disposableTextures.add(sign.tex);
+    this._disposableMaterials.add(sign.mat);
+    this.envGroup.add(sign.sprite);
+
+    const interactEntry = {
+      id: 'CYBER_FORGE_PEDESTAL',
+      label: 'OPEN CYBER-FORGE // DRAFT BLESSING [1 OF 3]',
+      position: new THREE.Vector3(x, y + 1.1, z + 0.65),
+      radius: 3.6,
+    };
+    this.interactables.push(interactEntry);
+
+    this._cyberForgeController = {
+      forgeGlowMat,
+      holoGroup,
+      prismMesh,
+      haloMesh,
+      forgeLight,
+      sign,
+      interactEntry,
+    };
+
+    this._animatedCallbacks.push((dt, elapsed) => {
+      if (!this.isCyberForgeActive) return;
+      prismMesh.rotation.y += dt * 2.2;
+      prismMesh.rotation.x = Math.sin(elapsed * 2.4) * 0.25;
+      haloMesh.rotation.y -= dt * 1.5;
+      haloMesh.rotation.z = Math.cos(elapsed * 2.0) * 0.22;
+      holoGroup.position.y = y + 1.85 + Math.sin(elapsed * 3.4) * 0.1;
+    });
+  }
+
+  /**
+   * Powers down the End-of-Room Cyber-Forge once a Blessing card is selected
+   * and activates the Exit Rift Portal (plus Safe Extraction Beacon if present).
+   */
+  powerDownCyberForgeAndActivatePortals() {
+    if (this.isCyberForgeClaimed) return;
+    this.isCyberForgeActive = false;
+    this.isCyberForgeClaimed = true;
+
+    if (this._cyberForgeController) {
+      const fc = this._cyberForgeController;
+      const idx = this.interactables.indexOf(fc.interactEntry);
+      if (idx !== -1) this.interactables.splice(idx, 1);
+
+      fc.holoGroup.visible = false;
+      fc.forgeGlowMat.emissiveIntensity = 0.28;
+      fc.forgeLight.intensity = 1.1;
+      fc.sign.updateLines(
+        ['CYBER-FORGE DEPLETED', 'BLESSING IMPRINTED — EXIT RIFT ACTIVE'],
+        '#00ff88'
+      );
+    }
+
+    for (const pc of this._exitPortalsController) {
+      pc.active = true;
+      pc.matA.emissiveIntensity = 1.95;
+      pc.matB.emissiveIntensity = 1.88;
+      pc.discMat.opacity = 0.34;
+      pc.pl.intensity = 7.2;
+      pc.sign.updateLines(pc.activeSignLines, pc.primaryHex);
+      this.interactables.push(pc.interactEntry);
     }
   }
 

@@ -1,11 +1,11 @@
 /**
  * src/main.js
- * Phase 3 Orchestrator:
+ * Phase 4 Orchestrator:
  * - Coordinates Nexus Station Hub (`GAME_STATES.HUB`), 4-Biome Dungeon Delve (`GAME_STATES.COMBAT`),
- *   and Run Summary / Extraction Screen (`GAME_STATES.SUMMARY`).
- * - Wires procedural voxel enemies (`EnemyManager`), Diablo-style loot beams & auto-magnetism (`LootManager`),
- *   Depth & Hostiles Remaining HUD counters, Gear Comparison card (`[E] Equip` / `[F] Send to Hub Stash`),
- *   Room Clear Exit Rift / Safe Extraction portals, and permanent `localStorage` banking.
+ *   3-Card Cyber-Forge Blessing Draft (`GAME_STATES.DRAFT`), and Run Summary (`GAME_STATES.SUMMARY`).
+ * - Wires procedural voxel enemies & Sector Bosses every 5 Depths (`EnemyManager`),
+ *   stackable in-run Cyber-Forge Blessings (`BlessingManager`), Optional Overclock Pylons,
+ *   Diablo-style loot beams (`LootManager`), and permanent `localStorage` banking.
  */
 
 import {
@@ -14,6 +14,11 @@ import {
 } from './config.js';
 import { ProceduralAudio } from './audio.js';
 import { GearManager, CYBER_AUGMENT_TREE } from './gear.js';
+import {
+  activeBlessingManager,
+  rollBlessingChoices,
+  applyBlessing,
+} from './blessings.js';
 import { VoxelWorld, getBiomeKeyForDepth } from './world.js';
 import { CombatController } from './combat.js';
 import { EnemyManager } from './enemies.js';
@@ -48,6 +53,12 @@ class VoxelAbyssApp {
       augmentBranchesGrid: document.getElementById('augment-branches-grid'),
       btnCloseAugment: document.getElementById('btn-close-augment'),
 
+      // 3-Card Cyber-Forge Blessing Draft Modal
+      blessingModal: document.getElementById('blessing-modal'),
+      blessingCardsGrid: document.getElementById('blessing-cards-grid'),
+      blessingActiveCount: document.getElementById('blessing-active-count'),
+      btnCloseBlessing: document.getElementById('btn-close-blessing'),
+
       // Run Summary / Extraction Modal
       summaryModal: document.getElementById('summary-modal'),
       summaryKicker: document.getElementById('summary-kicker'),
@@ -66,6 +77,17 @@ class VoxelAbyssApp {
       combatBanner: document.getElementById('hud-combat-banner'),
       depthLabel: document.getElementById('hud-depth-label'),
       enemiesRemaining: document.getElementById('hud-enemies-remaining'),
+      overclockChip: document.getElementById('hud-overclock-chip'),
+
+      // Top-of-Screen Sector Boss Health Bar
+      bossBar: document.getElementById('hud-boss-bar'),
+      bossName: document.getElementById('hud-boss-name'),
+      bossSubtitle: document.getElementById('hud-boss-subtitle'),
+      bossShieldBadge: document.getElementById('hud-boss-shield-badge'),
+      bossHpText: document.getElementById('hud-boss-hp-text'),
+      bossHpFill: document.getElementById('hud-boss-hp-fill'),
+      bossShieldOverlay: document.getElementById('hud-boss-shield-overlay'),
+
       scrapCount: document.getElementById('hud-scrap-count'),
       coreCount: document.getElementById('hud-core-count'),
       crosshair: document.getElementById('hud-crosshair'),
@@ -82,6 +104,7 @@ class VoxelAbyssApp {
       interactPrompt: document.getElementById('hud-interact-prompt'),
       interactLabel: document.getElementById('hud-interact-label'),
       toast: document.getElementById('hud-toast'),
+      activeBlessings: document.getElementById('hud-active-blessings'),
       shieldText: document.getElementById('hud-shield-text'),
       shieldFill: document.getElementById('hud-shield-fill'),
       hpText: document.getElementById('hud-hp-text'),
@@ -101,13 +124,26 @@ class VoxelAbyssApp {
     // Core subsystems
     this.audio = new ProceduralAudio();
     this.gear = new GearManager();
+    this.blessings = activeBlessingManager;
     this.world = new VoxelWorld(this.canvas);
-    this.combat = new CombatController(this.world, this.audio, this.gear);
+    this.combat = new CombatController(this.world, this.audio, this.gear, this.blessings);
     this.loot = new LootManager(this.world, this.audio, this.gear);
-    this.enemies = new EnemyManager(this.world, this.audio, (killInfo) => {
-      this.loot.spawnDropsForKill(killInfo);
-      this._checkRoomClear();
-    });
+    this.enemies = new EnemyManager(
+      this.world,
+      this.audio,
+      (killInfo) => {
+        this.combat.notifyEnemyKilled(killInfo);
+        const dropMultiplier = this.world.isOverclockActive ? 2 : 1;
+        this.loot.spawnDropsForKill({
+          ...killInfo,
+          dropMultiplier,
+        });
+        this._checkRoomClear();
+      },
+      (bossMessage) => {
+        this.showToast(bossMessage, 3.0);
+      }
+    );
 
     // Player defeat handler -> queue Run Summary transition cleanly outside enemy tick loops
     this._pendingPlayerDefeat = false;
@@ -119,19 +155,33 @@ class VoxelAbyssApp {
     this.gameState = GAME_STATES.HUB;
     this.currentDepth = 0;
     this.roomCleared = false;
+    this._currentRoomDraftChoices = null;
     this.biomeIndex = 0;
     this.isPointerLocked = false;
-    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | 'SUMMARY' | null
+    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | null
     this.stashFilter = 'ALL';
     this.activeInteractable = null;
     this._lastRenderedLootId = null;
     this._toastTimer = 0;
     this._lastTime = performance.now();
 
-    // Start in Nexus Station Hub by default (supports optional ?depth=N query param for testing)
-    const urlDepth = parseInt(new URLSearchParams(window.location.search).get('depth') || '0', 10);
+    this.blessings.onChange(() => {
+      this._renderActiveBlessingsHud();
+    });
+
+    // Start in Nexus Station Hub by default (supports optional ?depth=N & ?forge=1 query params for QA)
+    const params = new URLSearchParams(window.location.search);
+    const urlDepth = parseInt(params.get('depth') || '0', 10);
     if (Number.isFinite(urlDepth) && urlDepth >= 1) {
       this.startOrAdvanceDungeon(urlDepth, true);
+      if (params.get('forge') === '1') {
+        this.enemies.clearAll();
+        this._checkRoomClear();
+        const forge = this.world.interactables.find((i) => i.id === 'CYBER_FORGE_PEDESTAL');
+        if (forge) {
+          this.combat.resetSpawn(forge.position.x, 2.45, forge.position.z + 1.8, 0);
+        }
+      }
     } else {
       this.enterHub(false);
     }
@@ -144,6 +194,7 @@ class VoxelAbyssApp {
     });
 
     this._refreshCurrencyHud();
+    this._renderActiveBlessingsHud();
     this._bindEvents();
     this._updateHud();
 
@@ -154,20 +205,25 @@ class VoxelAbyssApp {
     if (!GAME_STATES[nextState]) return;
     this.gameState = nextState;
     this.ui.stateBadge.textContent =
-      nextState === GAME_STATES.COMBAT && this.currentDepth > 0
-        ? `COMBAT // DEPTH ${this.currentDepth}`
+      (nextState === GAME_STATES.COMBAT || nextState === GAME_STATES.DRAFT) &&
+      this.currentDepth > 0
+        ? `${nextState} // DEPTH ${this.currentDepth}`
         : nextState;
 
-    this.ui.combatBanner.classList.toggle('hidden', nextState !== GAME_STATES.COMBAT);
+    const showCombatBanner =
+      nextState === GAME_STATES.COMBAT || nextState === GAME_STATES.DRAFT;
+    this.ui.combatBanner.classList.toggle('hidden', !showCombatBanner);
   }
 
   /**
-   * Loads Nexus Station Hub, clears combat entities, and restores full player Hull & Shield.
+   * Loads Nexus Station Hub, clears combat entities & temporary run blessings, and restores full vitals.
    */
   enterHub(announce = true) {
     this._pendingPlayerDefeat = false;
     this.enemies.clearAll();
     this.loot.clearGroundDrops();
+    this.blessings.resetRun();
+    this._currentRoomDraftChoices = null;
     this.currentDepth = 0;
     this.roomCleared = false;
     this.biomeIndex = 0;
@@ -179,11 +235,14 @@ class VoxelAbyssApp {
     this.ui.biomeName.textContent = 'NEXUS STATION // OBSERVATORY';
     this.ui.biomeSubtitle.textContent = biome.subtitle;
     this.ui.damageVignette.style.opacity = '0';
+    this.ui.bossBar.classList.add('hidden');
+    this.ui.overclockChip.classList.add('hidden');
 
     this.combat.syncFromGear(true);
     this.combat.restoreFullVitals();
     this.combat.resetSpawn(0, 0.05, 13.5, 0);
     this._refreshCurrencyHud();
+    this._renderActiveBlessingsHud();
     this._updateHud();
     this.world.render();
 
@@ -197,7 +256,10 @@ class VoxelAbyssApp {
    */
   startOrAdvanceDungeon(depth = 1, isNewRun = false) {
     this._pendingPlayerDefeat = false;
+    this._currentRoomDraftChoices = null;
+
     if (isNewRun) {
+      this.blessings.resetRun();
       this.loot.resetRunInventory(depth);
       this.combat.restoreFullVitals();
     } else {
@@ -230,21 +292,33 @@ class VoxelAbyssApp {
       this.combat.position
     );
     this._refreshCurrencyHud();
-    this.showToast(
-      `DEPTH ${depth} // ${biome.id.replace('_', ' ')} — ${spawnedCount} HOSTILES DETECTED`,
-      2.6
-    );
+
+    const activeBoss = this.enemies.getActiveBoss();
+    if (activeBoss) {
+      this.showToast(
+        `WARNING: SECTOR BOSS // ${activeBoss.name} — DESTROY SHIELD PYLONS!`,
+        3.6
+      );
+    } else {
+      const shrineNote = this.world.hasOverclockPylon ? ' · OVERCLOCK PYLON DETECTED' : '';
+      this.showToast(
+        `DEPTH ${depth} // ${biome.id.replace('_', ' ')} — ${spawnedCount} HOSTILES${shrineNote}`,
+        2.8
+      );
+    }
   }
 
   _checkRoomClear() {
     if (this.gameState !== GAME_STATES.COMBAT || this.roomCleared) return;
     if (this.enemies.getAliveCount() === 0) {
       this.roomCleared = true;
+      this._currentRoomDraftChoices = rollBlessingChoices(3);
       this.world.spawnRoomClearPortals(this.currentDepth);
       this.audio.playHit(true);
-      const extractHint =
-        this.currentDepth % 3 === 0 ? ' (SAFE EXTRACTION AVAILABLE!)' : '';
-      this.showToast(`SECTOR CLEARED // EXIT RIFT OPENED${extractHint}`, 3.2);
+      this.showToast(
+        'SECTOR CLEARED // APPROACH CYBER-FORGE ANVIL TO DRAFT BLESSING!',
+        3.5
+      );
     }
   }
 
@@ -258,6 +332,7 @@ class VoxelAbyssApp {
     this.enemies.clearAll();
     this.combat.clearActiveEffects();
     this.ui.damageVignette.style.opacity = '0';
+    this.ui.bossBar.classList.add('hidden');
     const summary = this.loot.bankAndFinalizeRun(outcomeTitle);
 
     this.setGameState(GAME_STATES.SUMMARY);
@@ -277,13 +352,30 @@ class VoxelAbyssApp {
     this.ui.summaryTitle.style.color = isDefeat ? '#ff6b81' : '#00ff88';
 
     this.ui.summaryDepth.textContent = String(summary.maxDepthReached);
-    this.ui.summaryKills.textContent = `${summary.enemiesDefeated} (${summary.elitesDefeated} ELITE)`;
+    const bossTag =
+      summary.bossesDefeated > 0 ? ` · ${summary.bossesDefeated} BOSS` : '';
+    this.ui.summaryKills.textContent = `${summary.enemiesDefeated} (${summary.elitesDefeated} ELITE${bossTag})`;
     this.ui.summaryScrap.textContent = `+${summary.scrapBanked}`;
     this.ui.summaryCores.textContent = `+${summary.dataCoresBanked}`;
 
     this.ui.summaryLootList.innerHTML = '';
+    const activeBlessings = this.blessings.getActiveBlessingsList();
+    if (activeBlessings.length > 0) {
+      const bRow = document.createElement('div');
+      bRow.className = 'summary-loot-item';
+      bRow.style.borderLeft = '3px solid #00f2ff';
+      const bSummary = activeBlessings
+        .map((b) => `${b.name} (LVL ${b.stacks})`)
+        .join(' · ');
+      bRow.innerHTML = `<span>RUN BLESSINGS</span><strong style="color:#00f2ff">${bSummary}</strong>`;
+      this.ui.summaryLootList.appendChild(bRow);
+    }
+
     if (summary.stashedItems.length === 0 && summary.equippedInRunCount === 0) {
-      this.ui.summaryLootList.innerHTML = `<div class="summary-empty">No additional Encrypted Gear Cores stashed this delve.</div>`;
+      const emptyEl = document.createElement('div');
+      emptyEl.className = 'summary-empty';
+      emptyEl.textContent = 'No additional Encrypted Gear Cores stashed this delve.';
+      this.ui.summaryLootList.appendChild(emptyEl);
     } else {
       if (summary.equippedInRunCount > 0) {
         const eqNote = document.createElement('div');
@@ -305,6 +397,7 @@ class VoxelAbyssApp {
 
     this.ui.armoryModal.classList.add('hidden');
     this.ui.augmentModal.classList.add('hidden');
+    this.ui.blessingModal.classList.add('hidden');
     this.ui.summaryModal.classList.remove('hidden');
     this._refreshCurrencyHud();
   }
@@ -368,14 +461,20 @@ class VoxelAbyssApp {
       document.exitPointerLock();
     }
 
+    this.ui.armoryModal.classList.add('hidden');
+    this.ui.augmentModal.classList.add('hidden');
+    this.ui.blessingModal.classList.add('hidden');
+
     if (modalType === 'ARMORY') {
       this.renderArmoryModal();
       this.ui.armoryModal.classList.remove('hidden');
-      this.ui.augmentModal.classList.add('hidden');
     } else if (modalType === 'AUGMENT') {
       this.renderAugmentModal();
       this.ui.augmentModal.classList.remove('hidden');
-      this.ui.armoryModal.classList.add('hidden');
+    } else if (modalType === 'DRAFT') {
+      this.setGameState(GAME_STATES.DRAFT);
+      this.renderBlessingDraftModal();
+      this.ui.blessingModal.classList.remove('hidden');
     }
 
     this.audio.playInteract();
@@ -384,14 +483,18 @@ class VoxelAbyssApp {
   closeModal(reLockPointer = true) {
     if (!this.activeModal) return;
     const wasSummary = this.activeModal === 'SUMMARY';
+    const wasDraft = this.activeModal === 'DRAFT';
     this.activeModal = null;
 
     this.ui.armoryModal.classList.add('hidden');
     this.ui.augmentModal.classList.add('hidden');
+    this.ui.blessingModal.classList.add('hidden');
     this.ui.summaryModal.classList.add('hidden');
 
     if (wasSummary) {
       this.enterHub(true);
+    } else if (wasDraft && this.gameState === GAME_STATES.DRAFT) {
+      this.setGameState(GAME_STATES.COMBAT);
     } else {
       this.audio.playInteract();
     }
@@ -410,11 +513,143 @@ class VoxelAbyssApp {
     }
   }
 
+  /**
+   * Renders the 3-Card Cyber-Forge Blessing Draft Modal (`GAME_STATES.DRAFT`).
+   */
+  renderBlessingDraftModal() {
+    if (!this._currentRoomDraftChoices || this._currentRoomDraftChoices.length === 0) {
+      this._currentRoomDraftChoices = rollBlessingChoices(3);
+    }
+
+    this.ui.blessingActiveCount.textContent = String(
+      this.blessings.getTotalBlessingCount()
+    );
+    this.ui.blessingCardsGrid.innerHTML = '';
+
+    this._currentRoomDraftChoices.forEach((choice, idx) => {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'blessing-card';
+      card.style.setProperty('--card-accent', choice.schoolColor);
+
+      const stackLabel =
+        choice.currentStacks > 0
+          ? `LVL ${choice.currentStacks} → LVL ${choice.nextLevel}`
+          : `LVL 1 // NEW`;
+
+      card.innerHTML = `
+        <div class="blessing-card-top">
+          <span class="blessing-school-tag" style="color:${choice.schoolColor};background:${choice.schoolBg}">
+            ${choice.schoolLabel}
+          </span>
+          <span class="blessing-stack-tag" style="color:${choice.rarityColor}">
+            ${stackLabel}
+          </span>
+        </div>
+
+        <div class="blessing-icon-row">
+          <div class="blessing-icon-box" aria-hidden="true">${choice.iconSvg}</div>
+          <div>
+            <div class="blessing-card-title">${choice.name}</div>
+            <div class="blessing-card-rarity-sub" style="color:${choice.rarityColor}">
+              ${choice.rarity} BLESSING
+            </div>
+          </div>
+        </div>
+
+        <p class="blessing-card-desc">${choice.descriptionHtml}</p>
+
+        <div class="blessing-imprint-cta">[${idx + 1}] IMPRINT ${choice.name.toUpperCase()}</div>
+      `;
+
+      card.addEventListener('click', () => {
+        this.selectBlessingChoice(idx, true);
+      });
+
+      this.ui.blessingCardsGrid.appendChild(card);
+    });
+  }
+
+  /**
+   * Imprints the chosen Blessing card, powers down the Cyber-Forge Anvil,
+   * activates the Exit Rift Portal, and smoothly re-locks PointerLock!
+   */
+  selectBlessingChoice(index, fromClick = false) {
+    if (
+      this.activeModal !== 'DRAFT' ||
+      !this._currentRoomDraftChoices ||
+      !this._currentRoomDraftChoices[index]
+    ) {
+      return;
+    }
+
+    const picked = this._currentRoomDraftChoices[index];
+    const applied = applyBlessing(picked.id);
+    this._currentRoomDraftChoices = null;
+
+    this.world.powerDownCyberForgeAndActivatePortals();
+    this.audio.playBlessingPick();
+
+    this.activeModal = null;
+    this.ui.blessingModal.classList.add('hidden');
+    this.setGameState(GAME_STATES.COMBAT);
+
+    if (applied) {
+      this.showToast(
+        `BLESSING IMPRINTED // ${applied.name.toUpperCase()} (LVL ${applied.stacks}) — EXIT RIFT ACTIVE!`,
+        3.4
+      );
+    }
+
+    // Re-lock PointerLock smoothly on card selection
+    this.requestPlay();
+    if (!fromClick) {
+      setTimeout(() => {
+        if (!this.isPointerLocked && !this.activeModal) {
+          this.ui.overlayStatus.textContent = 'CLICK TO RESUME POINTER LOCK';
+          this.ui.overlay.classList.add('visible');
+        }
+      }, 90);
+    } else {
+      setTimeout(() => {
+        if (!this.isPointerLocked && !this.activeModal) {
+          this.ui.overlayStatus.textContent = 'CLICK TO RESUME POINTER LOCK';
+          this.ui.overlay.classList.add('visible');
+        }
+      }, 90);
+    }
+  }
+
+  /**
+   * Updates the compact row of tiny active blessing icons above the bottom-left HP/Shield bars.
+   */
+  _renderActiveBlessingsHud() {
+    if (!this.ui.activeBlessings) return;
+    const list = this.blessings.getActiveBlessingsList();
+    if (list.length === 0) {
+      this.ui.activeBlessings.innerHTML = '';
+      return;
+    }
+
+    this.ui.activeBlessings.innerHTML = list
+      .map(
+        (b) => `
+        <div class="blessing-hud-chip" style="--chip-color:${b.schoolColor}" title="${b.name} (LVL ${b.stacks})">
+          <span class="blessing-hud-icon">${b.iconSvg}</span>
+          <span class="blessing-hud-code">${b.shortCode}</span>
+          <span class="blessing-hud-lvl">L${b.stacks}</span>
+        </div>`
+      )
+      .join('');
+  }
+
   _refreshCurrencyHud() {
     const baseScrap = this.gear.profile.scrap;
     const baseCores = this.gear.profile.dataCores;
-    const runScrap = this.gameState === GAME_STATES.COMBAT ? this.loot.runInventory.scrap : 0;
-    const runCores = this.gameState === GAME_STATES.COMBAT ? this.loot.runInventory.dataCores : 0;
+    const inRun =
+      this.gameState === GAME_STATES.COMBAT || this.gameState === GAME_STATES.DRAFT;
+    const runScrap = inRun ? this.loot.runInventory.scrap : 0;
+    const runCores = inRun ? this.loot.runInventory.dataCores : 0;
 
     this.ui.scrapCount.textContent =
       runScrap > 0 ? `${baseScrap} (+${runScrap})` : String(baseScrap);
@@ -626,6 +861,7 @@ class VoxelAbyssApp {
 
     this.ui.btnCloseArmory.addEventListener('click', () => this.closeModal(true));
     this.ui.btnCloseAugment.addEventListener('click', () => this.closeModal(true));
+    this.ui.btnCloseBlessing.addEventListener('click', () => this.closeModal(true));
     this.ui.btnReturnHub.addEventListener('click', () => this.closeModal(true));
 
     this.ui.armoryModal.addEventListener('click', (e) => {
@@ -633,6 +869,9 @@ class VoxelAbyssApp {
     });
     this.ui.augmentModal.addEventListener('click', (e) => {
       if (e.target === this.ui.augmentModal) this.closeModal(true);
+    });
+    this.ui.blessingModal.addEventListener('click', (e) => {
+      if (e.target === this.ui.blessingModal) this.closeModal(true);
     });
     this.ui.summaryModal.addEventListener('click', (e) => {
       if (e.target === this.ui.summaryModal) this.closeModal(true);
@@ -702,6 +941,24 @@ class VoxelAbyssApp {
 
     window.addEventListener('keydown', (e) => {
       if (this.activeModal) {
+        if (this.activeModal === 'DRAFT') {
+          if (e.code === 'Digit1') {
+            e.preventDefault();
+            this.selectBlessingChoice(0, false);
+            return;
+          }
+          if (e.code === 'Digit2') {
+            e.preventDefault();
+            this.selectBlessingChoice(1, false);
+            return;
+          }
+          if (e.code === 'Digit3') {
+            e.preventDefault();
+            this.selectBlessingChoice(2, false);
+            return;
+          }
+        }
+
         if (
           e.code === 'Escape' ||
           (this.activeModal === 'SUMMARY' && (e.code === 'Enter' || e.code === 'Space'))
@@ -737,7 +994,7 @@ class VoxelAbyssApp {
         return;
       }
 
-      // [E] Equip nearest Encrypted Gear Core OR interact with Hub/Exit Portal
+      // [E] Equip nearest Encrypted Gear Core OR interact with Hub/Forge/Overclock/Exit Portal
       if (e.code === 'KeyE' && (this.loot.nearestGearDrop || this.activeInteractable)) {
         this._handleInteract();
         return;
@@ -787,6 +1044,19 @@ class VoxelAbyssApp {
         break;
       case 'AUGMENT_SHRINE':
         this.openModal('AUGMENT');
+        break;
+      case 'CYBER_FORGE_PEDESTAL':
+        this.openModal('DRAFT');
+        break;
+      case 'OVERCLOCK_PYLON':
+        if (this.world.activateOverclockPylon()) {
+          this.enemies.applyOverclockModifiers();
+          this.audio.playOverclock();
+          this.showToast(
+            'OVERCLOCK ENGAGED // HOSTILES +35% SPD & DMG — 2X LOOT DROPS!',
+            3.4
+          );
+        }
         break;
       case 'RIFT_PORTAL':
         this.audio.playDash();
@@ -847,17 +1117,65 @@ class VoxelAbyssApp {
     this.ui.hpFill.style.width = `${hpPct.toFixed(1)}%`;
     this.ui.hpText.textContent = `${Math.ceil(hud.hp)} / ${hud.maxHp}`;
 
-    if (this.gameState === GAME_STATES.COMBAT) {
+    const inDelve =
+      this.gameState === GAME_STATES.COMBAT || this.gameState === GAME_STATES.DRAFT;
+
+    if (inDelve) {
       this.ui.depthLabel.textContent = `DEPTH ${String(this.currentDepth).padStart(2, '0')}`;
+      this.ui.overclockChip.classList.toggle('hidden', !this.world.isOverclockActive);
+
       const alive = this.enemies.getAliveCount();
+      const activeBoss = this.enemies.getActiveBoss();
+
       if (alive > 0) {
-        this.ui.enemiesRemaining.textContent = `HOSTILES: ${alive}`;
+        this.ui.enemiesRemaining.textContent = activeBoss
+          ? `SECTOR BOSS // ${activeBoss.name}`
+          : `HOSTILES: ${alive}`;
         this.ui.enemiesRemaining.classList.remove('cleared');
+      } else if (!this.world.isCyberForgeClaimed) {
+        this.ui.enemiesRemaining.textContent = 'SECTOR CLEARED — IMPRINT FORGE BLESSING';
+        this.ui.enemiesRemaining.classList.add('cleared');
       } else {
-        this.ui.enemiesRemaining.textContent = 'SECTOR CLEARED — ENTER EXIT RIFT';
+        this.ui.enemiesRemaining.textContent = 'BLESSING IMPRINTED — ENTER EXIT RIFT';
         this.ui.enemiesRemaining.classList.add('cleared');
       }
+
+      // Dedicated Top-of-Screen Sector Boss Health Bar
+      if (activeBoss) {
+        this.ui.bossBar.classList.remove('hidden');
+        this.ui.bossName.textContent = activeBoss.name;
+        this.ui.bossSubtitle.textContent = activeBoss.subtitle;
+        const bossPct =
+          activeBoss.maxHp > 0 ? (activeBoss.hp / activeBoss.maxHp) * 100 : 0;
+        this.ui.bossHpFill.style.width = `${bossPct.toFixed(1)}%`;
+        this.ui.bossHpText.textContent = `${Math.ceil(activeBoss.hp)} / ${activeBoss.maxHp}`;
+
+        if (activeBoss.isShielded) {
+          const pCount = activeBoss.activePylons;
+          this.ui.bossShieldBadge.textContent = `AEGIS SHIELD: ${pCount} PYLON${pCount === 1 ? '' : 'S'}`;
+          this.ui.bossShieldBadge.classList.add('shielded');
+          this.ui.bossShieldBadge.classList.remove('exposed');
+          this.ui.bossShieldOverlay.style.opacity = '1';
+        } else {
+          this.ui.bossShieldBadge.textContent = 'CORE EXPOSED // VULNERABLE';
+          this.ui.bossShieldBadge.classList.remove('shielded');
+          this.ui.bossShieldBadge.classList.add('exposed');
+          this.ui.bossShieldOverlay.style.opacity = '0';
+        }
+      } else {
+        this.ui.bossBar.classList.add('hidden');
+      }
+    } else {
+      this.ui.bossBar.classList.add('hidden');
+      this.ui.overclockChip.classList.add('hidden');
     }
+
+    const dominantSchool = this.blessings.getDominantSchool();
+    const weaponAccent = dominantSchool
+      ? dominantSchool.color
+      : hud.weapon
+      ? hud.weapon.color
+      : '#00f2ff';
 
     this.ui.dashFill.style.width = `${(hud.dashReadyRatio * 100).toFixed(1)}%`;
     const isDashReady = hud.dashCooldownRemaining <= 0.001;
@@ -883,7 +1201,7 @@ class VoxelAbyssApp {
       this.ui.weaponRarity.style.color = hud.weapon.rarityColor || '#ffb800';
       this.ui.weaponName.textContent = hud.weapon.name;
       this.ui.ammoCurrent.textContent = String(hud.ammo);
-      this.ui.ammoCurrent.style.color = hud.weapon.color;
+      this.ui.ammoCurrent.style.color = weaponAccent;
       this.ui.ammoMax.textContent = String(hud.magSize);
       this.ui.reloadTag.classList.toggle('hidden', !hud.isReloading);
     }
