@@ -1,16 +1,13 @@
 /**
  * src/combat.js
  * Responsive FPS player controller (WASD, Sprint, Jump, Directional Dash, PointerLock),
- * smooth sliding AABB collision with step-up, detailed 3D procedural voxel weapon viewmodel,
- * and hitscan tracer rays with voxel impact sparks.
+ * smooth sliding AABB collision with step-up, chunky multi-part 3D voxel firearm + gloved hand
+ * viewmodel, live stat binding to `gear.getComputedPlayerStats()`, hitscan raycasting against
+ * Target Dummies & world geometry, floating 3D damage numbers (with gold CRITs), and `Q` Tactical Ability.
  */
 
 import * as THREE from 'three';
-import {
-  DEFAULT_PLAYER_STATS,
-  STARTER_WEAPONS,
-  STARTER_WEAPON_ORDER,
-} from './config.js';
+import { DEFAULT_PLAYER_STATS } from './config.js';
 
 const GRAVITY = 28.0;
 const JUMP_VELOCITY = 10.4;
@@ -21,19 +18,22 @@ const STEP_HEIGHT = 0.42;
 const DASH_DURATION = 0.16;
 
 export class CombatController {
-  constructor(world, audio) {
+  constructor(world, audio, gearManager) {
     this.world = world;
     this.audio = audio;
+    this.gear = gearManager;
     this.camera = world.camera;
     this.scene = world.scene;
 
-    // Player stats & live resources
+    // Live computed stats & player vitals
     this.stats = { ...DEFAULT_PLAYER_STATS };
+    this.weapon = null;
+    this.ability = null;
     this.hp = this.stats.maxHp;
     this.shield = this.stats.maxShield;
 
     // Spatial kinematics (feet position)
-    this.position = new THREE.Vector3(0, 0.05, 14.5);
+    this.position = new THREE.Vector3(0, 0.05, 13.5);
     this.velocity = new THREE.Vector3(0, 0, 0);
     this.yaw = 0;
     this.pitch = 0;
@@ -45,6 +45,12 @@ export class CombatController {
     this.dashDirection = new THREE.Vector3(0, 0, -1);
     this.dashTiltTarget = 0;
     this.dashTiltCurrent = 0;
+
+    // Tactical Ability (Q) cooldown & active deployed turrets
+    this.abilityCooldownTimer = 0;
+    this.activeProjectiles = [];
+    this.activeTurrets = [];
+    this.activeNovas = [];
 
     // Input state
     this.keys = {
@@ -62,13 +68,8 @@ export class CombatController {
     this.bobAmount = 0;
     this.stepAccumulator = 0;
 
-    // Weapon state
-    this.currentWeaponIndex = 0;
-    this.weapon = { ...STARTER_WEAPONS[STARTER_WEAPON_ORDER[0]] };
-    this.ammo = {};
-    for (const key of STARTER_WEAPON_ORDER) {
-      this.ammo[key] = STARTER_WEAPONS[key].magSize;
-    }
+    // Weapon ammo & firing state
+    this.ammoByItemId = {};
     this.fireCooldown = 0;
     this.reloadTimer = 0;
     this.isReloading = false;
@@ -80,51 +81,116 @@ export class CombatController {
     this.swayY = 0;
     this.muzzleFlashTimer = 0;
 
-    // Visual FX containers (tracers & voxel sparks)
+    // Visual FX containers (tracers, sparks, floating 3D damage numbers, ability FX)
     this.fxGroup = new THREE.Group();
     this.scene.add(this.fxGroup);
     this.activeTracers = [];
     this.activeSparks = [];
+    this.floatingNumbers = [];
     this._sparkGeometry = new THREE.BoxGeometry(0.075, 0.075, 0.075);
 
     this.raycaster = new THREE.Raycaster();
     this._playerBox = new THREE.Box3();
 
-    // Build detailed 3D procedural voxel weapon viewmodel attached to camera
-    this._buildViewmodel();
+    // Build chunky multi-part 3D voxel weapon + gloved hand viewmodel
+    this._buildChunkyVoxelViewmodel();
+
+    // Initial sync with GearManager + subscribe to equipment/augment updates
+    this.syncFromGear(true);
+    if (this.gear) {
+      this.gear.onChange(() => this.syncFromGear(false));
+    }
   }
 
-  _buildViewmodel() {
+  /**
+   * Pulls fresh computed stats, weapon, ability, and armor values from GearManager.
+   */
+  syncFromGear(fillVitals = false) {
+    const computed = this.gear.getComputedPlayerStats();
+    const prevMaxHp = this.stats.maxHp || 100;
+    const prevMaxShield = this.stats.maxShield || 75;
+
+    this.stats = computed;
+    const prevWeaponId = this.weapon ? this.weapon.id : null;
+    this.weapon = computed.weapon;
+    this.ability = computed.ability;
+
+    if (this.ammoByItemId[this.weapon.id] === undefined) {
+      this.ammoByItemId[this.weapon.id] = this.weapon.magSize;
+    } else {
+      this.ammoByItemId[this.weapon.id] = Math.min(
+        this.weapon.magSize,
+        this.ammoByItemId[this.weapon.id]
+      );
+    }
+
+    if (fillVitals) {
+      this.hp = this.stats.maxHp;
+      this.shield = this.stats.maxShield;
+    } else {
+      if (this.stats.maxHp > prevMaxHp) {
+        this.hp += this.stats.maxHp - prevMaxHp;
+      }
+      if (this.stats.maxShield > prevMaxShield) {
+        this.shield += this.stats.maxShield - prevMaxShield;
+      }
+      this.hp = Math.min(this.stats.maxHp, this.hp);
+      this.shield = Math.min(this.stats.maxShield, this.shield);
+    }
+
+    this._applyViewmodelTheme(prevWeaponId !== this.weapon.id);
+  }
+
+  /**
+   * Builds a chunky, multi-part 3D voxel firearm (25+ voxel sub-blocks) + voxel gloved hand/forearm
+   * inspired by the dark carbon, gold trim, glowing elemental vent cells, and stepped voxel silhouette.
+   */
+  _buildChunkyVoxelViewmodel() {
     this.weaponAnchor = new THREE.Group();
-    // Base ergonomic FPS hip/shoulder anchor in camera space
-    this.weaponAnchor.position.set(0.27, -0.24, -0.46);
+    this.weaponAnchor.position.set(0.28, -0.25, -0.45);
     this.camera.add(this.weaponAnchor);
 
     this.weaponModelGroup = new THREE.Group();
     this.weaponAnchor.add(this.weaponModelGroup);
 
-    // Shared voxel materials for the cyber weapon chassis
-    this.matDarkChassis = new THREE.MeshStandardMaterial({
-      color: 0x151b26,
+    // Core Viewmodel Voxel Materials
+    this.matCarbonDark = new THREE.MeshStandardMaterial({
+      color: 0x1c222e,
+      roughness: 0.55,
+      metalness: 0.58,
+    });
+    this.matSlateSteel = new THREE.MeshStandardMaterial({
+      color: 0x323d52,
       roughness: 0.42,
+      metalness: 0.72,
+    });
+    this.matBronzeTrim = new THREE.MeshStandardMaterial({
+      color: 0xc9933b,
+      roughness: 0.36,
       metalness: 0.78,
     });
-    this.matGunmetal = new THREE.MeshStandardMaterial({
-      color: 0x2b3547,
-      roughness: 0.35,
-      metalness: 0.85,
-    });
-    this.matGrip = new THREE.MeshStandardMaterial({
-      color: 0x0b0e14,
-      roughness: 0.78,
-      metalness: 0.25,
-    });
-    this.matAccent = new THREE.MeshStandardMaterial({
-      color: new THREE.Color(this.weapon.color),
-      emissive: new THREE.Color(this.weapon.color),
-      emissiveIntensity: 2.4,
-      roughness: 0.2,
+    this.matGloveDark = new THREE.MeshStandardMaterial({
+      color: 0x171b24,
+      roughness: 0.82,
       metalness: 0.2,
+    });
+    this.matSkinVoxel = new THREE.MeshStandardMaterial({
+      color: 0xd9a17c,
+      roughness: 0.75,
+      metalness: 0.05,
+    });
+    this.matElementVent = new THREE.MeshStandardMaterial({
+      color: 0x00f2ff,
+      emissive: 0x00f2ff,
+      emissiveIntensity: 0.9,
+      roughness: 0.28,
+      metalness: 0.15,
+    });
+    this.matSightGlow = new THREE.MeshStandardMaterial({
+      color: 0xffaa00,
+      emissive: 0xff9900,
+      emissiveIntensity: 0.92,
+      roughness: 0.28,
     });
 
     const addVoxel = (parent, w, h, d, x, y, z, mat) => {
@@ -134,87 +200,186 @@ export class CombatController {
       return mesh;
     };
 
-    // Upper & lower cyber-voxel receiver blocks
-    addVoxel(this.weaponModelGroup, 0.085, 0.09, 0.44, 0, 0.015, 0.02, this.matDarkChassis);
-    addVoxel(this.weaponModelGroup, 0.096, 0.045, 0.32, 0, -0.04, 0.05, this.matGunmetal);
+    // --- 1. Chunky Carbon Upper & Lower Receiver Chassis ---
+    // Stepped rear stock / buffer block
+    addVoxel(this.weaponModelGroup, 0.088, 0.095, 0.16, 0, -0.008, 0.22, this.matCarbonDark);
+    addVoxel(this.weaponModelGroup, 0.104, 0.112, 0.26, 0, 0.012, 0.03, this.matCarbonDark);
+    addVoxel(this.weaponModelGroup, 0.116, 0.052, 0.28, 0, -0.044, 0.02, this.matSlateSteel);
 
-    // Top picatinny voxel rail teeth
-    for (let i = 0; i < 6; i++) {
+    // Top glowing plasma spine core visible between stepped receiver ribs
+    addVoxel(this.weaponModelGroup, 0.044, 0.024, 0.22, 0, 0.068, 0.03, this.matElementVent);
+    for (let i = 0; i < 4; i++) {
       addVoxel(
         this.weaponModelGroup,
-        0.052,
-        0.014,
+        0.096,
+        0.018,
         0.026,
         0,
-        0.066,
-        -0.1 + i * 0.048,
-        this.matGunmetal
+        0.072,
+        -0.05 + i * 0.055,
+        this.matSlateSteel
       );
     }
 
-    // Holographic reflex sight housing + glowing reticle dot
-    addVoxel(this.weaponModelGroup, 0.058, 0.042, 0.07, 0, 0.088, 0.06, this.matDarkChassis);
-    addVoxel(this.weaponModelGroup, 0.012, 0.012, 0.01, 0, 0.092, 0.06, this.matAccent);
+    // --- 2. Chunky Voxel Iron Sights (Rear U-notch + Glowing Front Post) ---
+    addVoxel(this.weaponModelGroup, 0.022, 0.034, 0.028, -0.03, 0.088, 0.13, this.matCarbonDark);
+    addVoxel(this.weaponModelGroup, 0.022, 0.034, 0.028, 0.03, 0.088, 0.13, this.matCarbonDark);
+    addVoxel(this.weaponModelGroup, 0.016, 0.016, 0.016, -0.03, 0.096, 0.14, this.matSightGlow);
+    addVoxel(this.weaponModelGroup, 0.016, 0.016, 0.016, 0.03, 0.096, 0.14, this.matSightGlow);
 
-    // Angled pistol grip & magazine cell
-    const grip = addVoxel(this.weaponModelGroup, 0.062, 0.13, 0.075, 0, -0.11, 0.14, this.matGrip);
-    grip.rotation.x = 0.24;
+    // --- 3. Metallic Barrel Shroud & Archetype-Swappable Front Assembly ---
+    this.shroudGroup = new THREE.Group();
+    this.weaponModelGroup.add(this.shroudGroup);
 
-    this.magMesh = addVoxel(
-      this.weaponModelGroup,
-      0.056,
+    // Heavy stepped barrel shroud blocks
+    addVoxel(this.shroudGroup, 0.108, 0.104, 0.26, 0, 0.01, -0.22, this.matSlateSteel);
+    addVoxel(this.shroudGroup, 0.092, 0.088, 0.16, 0, 0.012, -0.41, this.matCarbonDark);
+    // Bronze/Gold rarity collar trim brackets (like reference art)
+    addVoxel(this.shroudGroup, 0.118, 0.024, 0.045, 0, 0.056, -0.13, this.matBronzeTrim);
+    addVoxel(this.shroudGroup, 0.118, 0.024, 0.045, 0, -0.036, -0.28, this.matBronzeTrim);
+
+    // Front iron sight post
+    addVoxel(this.shroudGroup, 0.026, 0.032, 0.03, 0, 0.072, -0.43, this.matCarbonDark);
+    addVoxel(this.shroudGroup, 0.014, 0.018, 0.016, 0, 0.085, -0.43, this.matSightGlow);
+
+    // Twin bore muzzle barrels
+    this.upperBarrel = addVoxel(
+      this.shroudGroup,
+      0.042,
+      0.042,
       0.13,
-      0.068,
       0,
-      -0.115,
+      0.024,
+      -0.52,
+      this.matSlateSteel
+    );
+    this.lowerUnderbarrel = addVoxel(
+      this.shroudGroup,
+      0.036,
+      0.032,
+      0.1,
+      0,
       -0.02,
-      this.matGunmetal
+      -0.5,
+      this.matCarbonDark
     );
-    addVoxel(this.magMesh, 0.06, 0.08, 0.016, 0, -0.01, 0, this.matAccent);
 
-    // Precision fluted barrel + shroud + Glowing side energy coils
-    this.barrelShroud = addVoxel(
-      this.weaponModelGroup,
-      0.068,
-      0.068,
-      0.24,
-      0,
-      0.016,
-      -0.28,
-      this.matGunmetal
-    );
-    addVoxel(this.weaponModelGroup, 0.032, 0.032, 0.16, 0, 0.018, -0.44, this.matDarkChassis);
-
-    // Glowing lateral energy strips along receiver & barrel
+    // --- 4. Recessed Glowing Elemental Energy Vents along Both Sides ---
     for (const side of [-1, 1]) {
+      // Side recessed energy chamber window
       addVoxel(
         this.weaponModelGroup,
-        0.01,
-        0.018,
-        0.34,
-        side * 0.046,
-        0.022,
-        -0.06,
-        this.matAccent
+        0.014,
+        0.038,
+        0.19,
+        side * 0.054,
+        0.014,
+        -0.21,
+        this.matElementVent
       );
-      // Cooling vents / arc coils
-      for (let c = 0; c < 3; c++) {
+      // Ribbed vertical shroud bars over the glowing core so it looks caged in voxel metal
+      for (let r = 0; r < 4; r++) {
+        addVoxel(
+          this.weaponModelGroup,
+          0.02,
+          0.052,
+          0.018,
+          side * 0.055,
+          0.014,
+          -0.14 - r * 0.046,
+          this.matCarbonDark
+        );
+      }
+      // Rear receiver glowing status gills
+      for (let g = 0; g < 3; g++) {
         addVoxel(
           this.weaponModelGroup,
           0.014,
-          0.034,
-          0.024,
-          side * 0.038,
+          0.026,
+          0.02,
+          side * 0.053,
           0.016,
-          -0.21 - c * 0.055,
-          this.matAccent
+          0.0 + g * 0.038,
+          this.matElementVent
         );
       }
     }
 
-    // Muzzle tip & 3D voxel muzzle flash star
+    // --- 5. Pistol Grip & Removable Glowing Power Cell Magazine ---
+    const grip = addVoxel(
+      this.weaponModelGroup,
+      0.064,
+      0.135,
+      0.076,
+      0,
+      -0.115,
+      0.12,
+      this.matGloveDark
+    );
+    grip.rotation.x = 0.22;
+
+    this.magMesh = addVoxel(
+      this.weaponModelGroup,
+      0.062,
+      0.135,
+      0.078,
+      0,
+      -0.115,
+      -0.05,
+      this.matCarbonDark
+    );
+    addVoxel(this.magMesh, 0.068, 0.075, 0.024, 0, -0.01, -0.01, this.matElementVent);
+
+    // --- 6. Chunky Voxel Forearm & Tactical Gloved Support Hand (Left Hand under Shroud) ---
+    this.handGroup = new THREE.Group();
+    this.weaponModelGroup.add(this.handGroup);
+
+    // Forearm coming in from bottom-left (like reference concept screenshots)
+    const forearm = new THREE.Group();
+    forearm.position.set(-0.115, -0.175, -0.03);
+    forearm.rotation.set(0.42, 0.28, -0.32);
+    this.handGroup.add(forearm);
+
+    // Armored sleeve cuff + voxel forearm skin + tactical fingerless glove palm & fingers
+    addVoxel(forearm, 0.088, 0.086, 0.16, 0, 0, 0.12, this.matCarbonDark);
+    addVoxel(forearm, 0.078, 0.076, 0.11, 0, 0, 0.0, this.matSkinVoxel);
+    addVoxel(forearm, 0.084, 0.08, 0.095, 0.01, 0.01, -0.09, this.matGloveDark);
+
+    // Voxel thumb & fingers wrapping up onto the under-shroud handguard
+    addVoxel(
+      this.handGroup,
+      0.032,
+      0.058,
+      0.048,
+      -0.064,
+      -0.025,
+      -0.19,
+      this.matSkinVoxel
+    );
+    addVoxel(
+      this.handGroup,
+      0.075,
+      0.034,
+      0.088,
+      -0.015,
+      -0.058,
+      -0.21,
+      this.matGloveDark
+    );
+    addVoxel(
+      this.handGroup,
+      0.034,
+      0.026,
+      0.078,
+      0.032,
+      -0.054,
+      -0.21,
+      this.matSkinVoxel
+    );
+
+    // --- 7. Muzzle Tip & Chunky Voxel Star Muzzle Flash ---
     this.muzzleTip = new THREE.Object3D();
-    this.muzzleTip.position.set(0, 0.018, -0.54);
+    this.muzzleTip.position.set(0, 0.022, -0.6);
     this.weaponModelGroup.add(this.muzzleTip);
 
     this.muzzleFlashGroup = new THREE.Group();
@@ -223,62 +388,95 @@ export class CombatController {
     this.weaponModelGroup.add(this.muzzleFlashGroup);
 
     this.muzzleFlashMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(this.weapon.color),
+      color: 0x00f2ff,
       transparent: true,
       opacity: 0.95,
     });
-    addVoxel(this.muzzleFlashGroup, 0.18, 0.038, 0.038, 0, 0, -0.02, this.muzzleFlashMat);
-    addVoxel(this.muzzleFlashGroup, 0.038, 0.18, 0.038, 0, 0, -0.02, this.muzzleFlashMat);
-    addVoxel(this.muzzleFlashGroup, 0.075, 0.075, 0.14, 0, 0, -0.05, this.muzzleFlashMat);
+    addVoxel(this.muzzleFlashGroup, 0.2, 0.042, 0.042, 0, 0, -0.02, this.muzzleFlashMat);
+    addVoxel(this.muzzleFlashGroup, 0.042, 0.2, 0.042, 0, 0, -0.02, this.muzzleFlashMat);
+    addVoxel(this.muzzleFlashGroup, 0.085, 0.085, 0.16, 0, 0, -0.06, this.muzzleFlashMat);
 
-    this.muzzleLight = new THREE.PointLight(new THREE.Color(this.weapon.color), 0, 6.5, 2.0);
+    this.muzzleLight = new THREE.PointLight(0x00f2ff, 0, 7.0, 2.0);
     this.muzzleLight.position.copy(this.muzzleTip.position);
     this.weaponModelGroup.add(this.muzzleLight);
   }
 
-  /**
-   * Equips one of the starter weapons by index or ID and updates viewmodel accents.
-   */
-  equipWeapon(indexOrId) {
-    let idx = 0;
-    if (typeof indexOrId === 'number') {
-      idx = ((indexOrId % STARTER_WEAPON_ORDER.length) + STARTER_WEAPON_ORDER.length) % STARTER_WEAPON_ORDER.length;
-    } else {
-      const found = STARTER_WEAPON_ORDER.indexOf(indexOrId);
-      if (found !== -1) idx = found;
-    }
+  _applyViewmodelTheme(playEquipKick = false) {
+    if (!this.weapon) return;
 
-    this.currentWeaponIndex = idx;
-    const key = STARTER_WEAPON_ORDER[idx];
-    this.weapon = { ...STARTER_WEAPONS[key] };
-    this.isReloading = false;
-    this.reloadTimer = 0;
-
-    const col = new THREE.Color(this.weapon.color);
-    this.matAccent.color.copy(col);
-    this.matAccent.emissive.copy(col);
+    const col = new THREE.Color(this.weapon.color || '#00f2ff');
+    this.matElementVent.color.copy(col);
+    this.matElementVent.emissive.copy(col);
     this.muzzleFlashMat.color.copy(col);
     this.muzzleLight.color.copy(col);
 
-    // Subtle equip kick animation
-    this.recoilOffsetZ = 0.07;
-    this.recoilPitch = -0.12;
+    // Tint metallic collar trim by weapon rarity
+    const rarityTint =
+      this.weapon.rarity === 'LEGENDARY'
+        ? '#ffb800'
+        : this.weapon.rarity === 'EPIC'
+        ? '#d500f9'
+        : this.weapon.rarity === 'RARE'
+        ? '#38b6ff'
+        : '#8fa3bf';
+    this.matBronzeTrim.color.set(rarityTint);
+
+    // Subtle silhouette proportions per archetype (Scattergun wider shroud, Rail Revolver longer barrel)
+    if (this.weapon.archetypeId === 'ARC_SCATTERGUN') {
+      this.shroudGroup.scale.set(1.22, 1.12, 0.92);
+    } else if (this.weapon.archetypeId === 'RAIL_REVOLVER') {
+      this.shroudGroup.scale.set(0.92, 0.98, 1.15);
+    } else {
+      this.shroudGroup.scale.set(1.0, 1.0, 1.0);
+    }
+
+    if (playEquipKick) {
+      this.isReloading = false;
+      this.reloadTimer = 0;
+      this.recoilOffsetZ = 0.075;
+      this.recoilPitch = -0.13;
+    }
+  }
+
+  /**
+   * Cycles among weapons in the player's stash using 1/2/3 or mouse wheel.
+   */
+  equipWeaponByStashIndex(slotIndex) {
+    const weapons = this.gear.getEquippedWeaponsList();
+    if (weapons.length === 0) return;
+    const idx = ((slotIndex % weapons.length) + weapons.length) % weapons.length;
+    const target = weapons[idx];
+    if (target && target.id !== this.weapon.id) {
+      this.gear.equipItem(target.id);
+      this.audio.playInteract();
+    }
+  }
+
+  cycleStashWeapon(delta) {
+    const weapons = this.gear.getEquippedWeaponsList();
+    if (weapons.length <= 1) return;
+    const curIdx = Math.max(
+      0,
+      weapons.findIndex((w) => w.id === this.weapon.id)
+    );
+    this.equipWeaponByStashIndex(curIdx + delta);
   }
 
   reload() {
-    const key = this.weapon.id;
-    if (this.isReloading || this.ammo[key] >= this.weapon.magSize) return;
+    if (!this.weapon) return;
+    const curAmmo = this.ammoByItemId[this.weapon.id] ?? this.weapon.magSize;
+    if (this.isReloading || curAmmo >= this.weapon.magSize) return;
     this.isReloading = true;
     this.reloadTimer = this.weapon.reloadTime;
     this.audio.playInteract();
   }
 
-  resetSpawn(x = 0, y = 0.05, z = 14.5) {
+  resetSpawn(x = 0, y = 0.05, z = 13.5, yaw = 0) {
     this.position.set(x, y, z);
     this.velocity.set(0, 0, 0);
-    this.yaw = 0;
+    this.yaw = yaw;
     this.pitch = 0;
-    this._syncCameraTransform(0);
+    this._syncCameraTransform(0, 0);
   }
 
   onMouseMove(movementX, movementY) {
@@ -288,7 +486,6 @@ export class CombatController {
     const maxPitch = Math.PI * 0.485;
     this.pitch = Math.max(-maxPitch, Math.min(maxPitch, this.pitch));
 
-    // Weapon mouse-look micro-sway
     this.swayX = THREE.MathUtils.clamp(this.swayX - movementX * 0.00035, -0.035, 0.035);
     this.swayY = THREE.MathUtils.clamp(this.swayY + movementY * 0.00035, -0.035, 0.035);
   }
@@ -320,14 +517,17 @@ export class CombatController {
       case 'KeyR':
         if (isDown) this.reload();
         break;
+      case 'KeyQ':
+        if (isDown) this.triggerAbility();
+        break;
       case 'Digit1':
-        if (isDown) this.equipWeapon(0);
+        if (isDown) this.equipWeaponByStashIndex(0);
         break;
       case 'Digit2':
-        if (isDown) this.equipWeapon(1);
+        if (isDown) this.equipWeaponByStashIndex(1);
         break;
       case 'Digit3':
-        if (isDown) this.equipWeapon(2);
+        if (isDown) this.equipWeaponByStashIndex(2);
         break;
       default:
         break;
@@ -358,9 +558,6 @@ export class CombatController {
     this.audio.playJump();
   }
 
-  /**
-   * Shift directional Dash with brief cooldown & camera roll tilt.
-   */
   triggerDash() {
     if (this.dashCooldownTimer > 0) return;
 
@@ -369,7 +566,6 @@ export class CombatController {
 
     if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
       dir.addScaledVector(forwardVec, moveZ).addScaledVector(rightVec, moveX).normalize();
-      // Roll camera into strafe dash direction
       this.dashTiltTarget = -moveX * 0.095;
     } else {
       dir.copy(forwardVec);
@@ -380,12 +576,202 @@ export class CombatController {
     this.dashActiveTimer = DASH_DURATION;
     this.dashCooldownTimer = this.stats.dashCooldown;
 
-    // Slight vertical hover stabilization on dash
     if (this.velocity.y < 0) {
       this.velocity.y = 0;
     }
 
     this.audio.playDash();
+  }
+
+  /**
+   * Executes the equipped Tactical Ability (`Q` key):
+   * - SHOCK_GRENADE: Arcing voxel ordnance exploding in AoE Volt burst
+   * - PHASE_NOVA: Instant radial quantum shockwave around player + restores 25 Shield
+   * - AUTO_TURRET: Deploys a hovering voxel sentry drone that auto-fires at Target Dummies
+   */
+  triggerAbility() {
+    if (!this.ability || this.abilityCooldownTimer > 0) return;
+
+    this.abilityCooldownTimer = this.ability.cooldown;
+    const arch = this.ability.archetypeId;
+
+    this.camera.updateMatrixWorld(true);
+    const camOrigin = new THREE.Vector3();
+    const camForward = new THREE.Vector3();
+    this.camera.getWorldPosition(camOrigin);
+    this.camera.getWorldDirection(camForward);
+
+    if (arch === 'PHASE_NOVA') {
+      this.audio.playDash();
+      this.audio.playShoot('scatter');
+      this.shield = Math.min(this.stats.maxShield, this.shield + 25);
+      const center = this.position.clone().add(new THREE.Vector3(0, 1.0, 0));
+      this._detonateAoE(center, this.ability.radius, this.ability.damage, this.ability.color);
+      return;
+    }
+
+    if (arch === 'AUTO_TURRET') {
+      this.audio.playInteract();
+      const deployPos = this.position
+        .clone()
+        .addScaledVector(new THREE.Vector3(camForward.x, 0, camForward.z).normalize(), 1.8)
+        .add(new THREE.Vector3(0, 1.35, 0));
+
+      const turretGroup = new THREE.Group();
+      turretGroup.position.copy(deployPos);
+
+      const bodyGeom = new THREE.BoxGeometry(0.42, 0.32, 0.48);
+      const bodyMat = new THREE.MeshStandardMaterial({
+        color: 0x242e3f,
+        roughness: 0.45,
+        metalness: 0.65,
+      });
+      const coreGeom = new THREE.BoxGeometry(0.22, 0.16, 0.54);
+      const coreMat = new THREE.MeshStandardMaterial({
+        color: new THREE.Color(this.ability.color),
+        emissive: new THREE.Color(this.ability.color),
+        emissiveIntensity: 2.2,
+      });
+      turretGroup.add(new THREE.Mesh(bodyGeom, bodyMat));
+      turretGroup.add(new THREE.Mesh(coreGeom, coreMat));
+      this.fxGroup.add(turretGroup);
+
+      this.activeTurrets.push({
+        group: turretGroup,
+        geoms: [bodyGeom, coreGeom],
+        mats: [bodyMat, coreMat],
+        life: this.ability.duration || 10.0,
+        fireTimer: 0.15,
+        damage: this.ability.damage,
+        color: this.ability.color,
+        baseY: deployPos.y,
+      });
+      return;
+    }
+
+    // Default: SHOCK_GRENADE arcing voxel bomb
+    this.audio.playJump();
+    const nadeGeom = new THREE.BoxGeometry(0.22, 0.22, 0.22);
+    const nadeMat = new THREE.MeshStandardMaterial({
+      color: new THREE.Color(this.ability.color),
+      emissive: new THREE.Color(this.ability.color),
+      emissiveIntensity: 2.4,
+    });
+    const nadeMesh = new THREE.Mesh(nadeGeom, nadeMat);
+    nadeMesh.position.copy(camOrigin).addScaledVector(camForward, 0.7);
+    this.fxGroup.add(nadeMesh);
+
+    const throwVel = camForward.clone().multiplyScalar(19.0).add(new THREE.Vector3(0, 4.2, 0));
+    this.activeProjectiles.push({
+      mesh: nadeMesh,
+      geom: nadeGeom,
+      mat: nadeMat,
+      vel: throwVel,
+      life: 1.8,
+      radius: this.ability.radius || 5.2,
+      damage: this.ability.damage,
+      color: this.ability.color,
+    });
+  }
+
+  _detonateAoE(center, radius, baseDamage, colorHex) {
+    // Expanding glowing voxel shockwave ring
+    const ringGeom = new THREE.RingGeometry(0.35, 0.65, 24);
+    const ringMat = new THREE.MeshBasicMaterial({
+      color: new THREE.Color(colorHex),
+      side: THREE.DoubleSide,
+      transparent: true,
+      opacity: 0.9,
+    });
+    const ringMesh = new THREE.Mesh(ringGeom, ringMat);
+    ringMesh.position.copy(center);
+    ringMesh.rotation.x = Math.PI * 0.5;
+    this.fxGroup.add(ringMesh);
+    this.activeNovas.push({
+      mesh: ringMesh,
+      geom: ringGeom,
+      mat: ringMat,
+      life: 0.34,
+      maxLife: 0.34,
+      maxScale: radius * 1.6,
+    });
+
+    // Burst sparks
+    this._spawnImpactSparks(center, new THREE.Vector3(0, 1, 0), colorHex, true);
+
+    // Damage any Target Dummies within AoE radius
+    const seenDummies = new Set();
+    for (const mesh of this.world.targetMeshes) {
+      const dummy = mesh.userData.dummyTarget;
+      if (!dummy || seenDummies.has(dummy)) continue;
+      seenDummies.add(dummy);
+
+      const dummyPos = new THREE.Vector3().setFromMatrixPosition(dummy.root.matrixWorld);
+      if (dummyPos.distanceTo(center) <= radius) {
+        const isCrit = Math.random() < this.stats.critChance;
+        const dmg = Math.round(baseDamage * (isCrit ? this.stats.critMultiplier : 1));
+        const res = dummy.takeDamage(dmg, this.world.elapsed);
+        this.spawnFloatingDamageNumber(res.worldPos, res.damage, isCrit, colorHex);
+        this.audio.playHit(isCrit);
+      }
+    }
+  }
+
+  /**
+   * Spawns a crisp 3D floating damage number sprite (with bold gold "+248 CRIT" styling on crits).
+   */
+  spawnFloatingDamageNumber(worldPos, amount, isCrit = false, elementColor = '#ecf4ff') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 96;
+    const ctx = canvas.getContext('2d');
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    const label = isCrit ? `+${amount} CRIT` : `${amount}`;
+    ctx.font = isCrit
+      ? '800 40px "Chakra Petch", sans-serif'
+      : '700 32px "Chakra Petch", sans-serif';
+
+    // Crisp dark outline so numbers pop cleanly against bloom & bright impacts
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(5, 8, 15, 0.92)';
+    ctx.strokeText(label, 128, 48);
+
+    ctx.fillStyle = isCrit ? '#ffd000' : elementColor || '#ffffff';
+    ctx.fillText(label, 128, 48);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+
+    const sprite = new THREE.Sprite(mat);
+    sprite.renderOrder = 999;
+    sprite.position.copy(worldPos).add(
+      new THREE.Vector3(
+        (Math.random() - 0.5) * 0.55,
+        (Math.random() - 0.2) * 0.35,
+        (Math.random() - 0.5) * 0.55
+      )
+    );
+    const baseScale = isCrit ? 1.55 : 1.15;
+    sprite.scale.set(baseScale * 1.8, baseScale * 0.68, 1);
+    this.fxGroup.add(sprite);
+
+    this.floatingNumbers.push({
+      sprite,
+      tex,
+      mat,
+      vel: new THREE.Vector3((Math.random() - 0.5) * 0.9, isCrit ? 2.1 : 1.55, (Math.random() - 0.5) * 0.9),
+      life: 0.85,
+      maxLife: 0.85,
+    });
   }
 
   _getMoveVectors() {
@@ -421,9 +807,6 @@ export class CombatController {
     return null;
   }
 
-  /**
-   * Smooth per-axis sliding AABB collision with automatic stair/ramp step-up.
-   */
   _moveAndSlide(dt) {
     const colliders = this.world.colliders;
     const epsilon = 0.0005;
@@ -457,7 +840,6 @@ export class CombatController {
       }
     }
 
-    // Resolve any residual X overlaps across multiple boxes
     this._updatePlayerBox();
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i];
@@ -537,7 +919,6 @@ export class CombatController {
       }
     }
 
-    // Ground probe right beneath feet so standing still keeps isGrounded = true
     if (!this.isGrounded && this.velocity.y <= 0.01) {
       const probeBox = new THREE.Box3(
         new THREE.Vector3(
@@ -559,60 +940,69 @@ export class CombatController {
       }
     }
 
-    // Safety floor net
     if (this.position.y < -15) {
       this.resetSpawn();
     }
   }
 
   /**
-   * Fires primary hitscan weapon, generates bright 3D tracer beams, and bursts voxel sparks on impact.
+   * Fires primary hitscan weapon using live computed stats, testing both Target Dummies and world geometry.
    */
   _tryFireWeapon() {
-    if (this.isReloading || this.fireCooldown > 0) return;
+    if (!this.weapon || this.isReloading || this.fireCooldown > 0) return;
     if (!this.weapon.automatic && this.semiAutoLatched) return;
 
-    const key = this.weapon.id;
-    if (this.ammo[key] <= 0) {
+    const wId = this.weapon.id;
+    const curAmmo = this.ammoByItemId[wId] ?? this.weapon.magSize;
+    if (curAmmo <= 0) {
       this.reload();
       return;
     }
 
-    this.ammo[key] -= 1;
+    this.ammoByItemId[wId] = curAmmo - 1;
     this.fireCooldown = 1.0 / this.weapon.fireRate;
     if (!this.weapon.automatic) {
       this.semiAutoLatched = true;
     }
 
     // Audio & muzzle flash
-    this.audio.playShoot(this.weapon.soundType || this.weapon.id);
-    this.muzzleFlashTimer = 0.048;
+    this.audio.playShoot(this.weapon.soundType || this.weapon.archetypeId);
+    this.muzzleFlashTimer = 0.05;
     this.muzzleFlashGroup.visible = true;
     this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI;
-    this.muzzleLight.intensity = 5.0;
+    this.muzzleLight.intensity = 5.5;
 
-    // Punchy weapon viewmodel recoil kickback
-    const kickScale = this.weapon.id === 'ARC_SCATTERGUN' ? 1.55 : this.weapon.id === 'RAIL_REVOLVER' ? 1.4 : 1.0;
-    this.recoilOffsetZ = Math.min(0.14, this.recoilOffsetZ + 0.058 * kickScale);
-    this.recoilPitch = Math.min(0.24, this.recoilPitch + 0.065 * kickScale);
+    // Punchy recoil kickback
+    const kickScale =
+      this.weapon.archetypeId === 'ARC_SCATTERGUN'
+        ? 1.55
+        : this.weapon.archetypeId === 'RAIL_REVOLVER'
+        ? 1.4
+        : 1.0;
+    this.recoilOffsetZ = Math.min(0.145, this.recoilOffsetZ + 0.058 * kickScale);
+    this.recoilPitch = Math.min(0.25, this.recoilPitch + 0.066 * kickScale);
 
-    // World muzzle origin for tracer rendering
     this.camera.updateMatrixWorld(true);
     const muzzleWorldPos = new THREE.Vector3();
     this.muzzleTip.getWorldPosition(muzzleWorldPos);
 
-    // Camera center ray origin & basis
     const camOrigin = new THREE.Vector3();
     const camForward = new THREE.Vector3();
     this.camera.getWorldPosition(camOrigin);
     this.camera.getWorldDirection(camForward);
 
-    const camRight = new THREE.Vector3().crossVectors(camForward, new THREE.Vector3(0, 1, 0)).normalize();
+    const camRight = new THREE.Vector3()
+      .crossVectors(camForward, new THREE.Vector3(0, 1, 0))
+      .normalize();
     const camUp = new THREE.Vector3().crossVectors(camRight, camForward).normalize();
 
     const pellets = this.weapon.pellets || 1;
+    const combinedTargets = [...this.world.targetMeshes, ...this.world.raycastMeshes];
     let anyHit = false;
     let anyCrit = false;
+
+    // Aggregate multi-pellet hits per dummy for crisp readable floating damage numbers
+    const dummyDamageAccumulator = new Map();
 
     for (let p = 0; p < pellets; p++) {
       const spreadX = (Math.random() - 0.5) * 2 * this.weapon.spread;
@@ -626,9 +1016,9 @@ export class CombatController {
 
       this.raycaster.set(camOrigin, rayDir);
       this.raycaster.near = 0.1;
-      this.raycaster.far = 140;
+      this.raycaster.far = 150;
 
-      const hits = this.raycaster.intersectObjects(this.world.raycastMeshes, false);
+      const hits = this.raycaster.intersectObjects(combinedTargets, false);
       let endPoint;
 
       if (hits.length > 0) {
@@ -638,9 +1028,27 @@ export class CombatController {
           ? hit.face.normal.clone().transformDirection(hit.object.matrixWorld).normalize()
           : rayDir.clone().negate();
 
-        const isCrit = Math.random() < this.stats.critChance;
+        const dummy = hit.object.userData?.dummyTarget;
+        const isWeakpoint = Boolean(hit.object.userData?.isWeakpoint);
+        const isCrit = isWeakpoint || Math.random() < this.stats.critChance;
         if (isCrit) anyCrit = true;
         anyHit = true;
+
+        if (dummy) {
+          const dmg = Math.max(
+            1,
+            Math.round(this.weapon.damage * (isCrit ? this.stats.critMultiplier : 1.0))
+          );
+          const prev = dummyDamageAccumulator.get(dummy) || {
+            total: 0,
+            isCrit: false,
+            hitPoint: endPoint.clone(),
+          };
+          prev.total += dmg;
+          prev.isCrit = prev.isCrit || isCrit;
+          prev.hitPoint = endPoint.clone();
+          dummyDamageAccumulator.set(dummy, prev);
+        }
 
         this._spawnImpactSparks(endPoint, normal, this.weapon.color, isCrit);
       } else {
@@ -650,11 +1058,18 @@ export class CombatController {
       this._spawnTracer(muzzleWorldPos, endPoint, this.weapon.color);
     }
 
+    // Apply accumulated damage & spawn floating 3D damage numbers on hit Target Dummies
+    for (const [dummy, info] of dummyDamageAccumulator.entries()) {
+      dummy.takeDamage(info.total, this.world.elapsed);
+      const numOrigin = info.hitPoint.clone().add(new THREE.Vector3(0, 0.25, 0));
+      this.spawnFloatingDamageNumber(numOrigin, info.total, info.isCrit, this.weapon.color);
+    }
+
     if (anyHit) {
       this.audio.playHit(anyCrit);
     }
 
-    if (this.ammo[key] <= 0) {
+    if (this.ammoByItemId[wId] <= 0) {
       this.reload();
     }
   }
@@ -664,12 +1079,12 @@ export class CombatController {
     const dist = delta.length();
     if (dist < 0.15) return;
 
-    const thickness = this.weapon.id === 'RAIL_REVOLVER' ? 0.042 : 0.024;
+    const thickness = this.weapon?.archetypeId === 'RAIL_REVOLVER' ? 0.044 : 0.025;
     const geom = new THREE.BoxGeometry(thickness, thickness, dist);
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex),
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.94,
     });
 
     const beam = new THREE.Mesh(geom, mat);
@@ -677,7 +1092,7 @@ export class CombatController {
     beam.lookAt(endPos);
     this.fxGroup.add(beam);
 
-    const maxLife = this.weapon.id === 'RAIL_REVOLVER' ? 0.14 : 0.075;
+    const maxLife = this.weapon?.archetypeId === 'RAIL_REVOLVER' ? 0.14 : 0.075;
     this.activeTracers.push({ mesh: beam, geom, mat, life: maxLife, maxLife });
   }
 
@@ -694,19 +1109,17 @@ export class CombatController {
       const spark = new THREE.Mesh(this._sparkGeometry, mat);
       spark.position.copy(point).addScaledVector(normal, 0.05);
 
-      // Reflect/scatter velocity along surface normal hemisphere
       const jitter = new THREE.Vector3(
-        (Math.random() - 0.5) * 2.2,
-        Math.random() * 1.8,
-        (Math.random() - 0.5) * 2.2
+        (Math.random() - 0.5) * 2.3,
+        Math.random() * 1.9,
+        (Math.random() - 0.5) * 2.3
       );
       const vel = normal
         .clone()
         .multiplyScalar(3.2 + Math.random() * 4.2)
         .add(jitter);
 
-      const scale = isCrit ? 1.25 : 0.95;
-      spark.scale.setScalar(scale);
+      spark.scale.setScalar(isCrit ? 1.25 : 0.95);
       this.fxGroup.add(spark);
 
       this.activeSparks.push({
@@ -720,7 +1133,7 @@ export class CombatController {
   }
 
   _updateEffects(dt) {
-    // Update tracers
+    // 1. Tracers
     for (let i = this.activeTracers.length - 1; i >= 0; i--) {
       const t = this.activeTracers[i];
       t.life -= dt;
@@ -737,7 +1150,7 @@ export class CombatController {
       }
     }
 
-    // Update voxel impact sparks
+    // 2. Voxel impact sparks
     for (let i = this.activeSparks.length - 1; i >= 0; i--) {
       const s = this.activeSparks[i];
       s.life -= dt;
@@ -755,10 +1168,123 @@ export class CombatController {
         s.mesh.scale.setScalar(0.35 + ratio * 0.85);
       }
     }
+
+    // 3. Floating 3D Damage Numbers
+    for (let i = this.floatingNumbers.length - 1; i >= 0; i--) {
+      const fn = this.floatingNumbers[i];
+      fn.life -= dt;
+      if (fn.life <= 0) {
+        this.fxGroup.remove(fn.sprite);
+        fn.tex.dispose();
+        fn.mat.dispose();
+        this.floatingNumbers.splice(i, 1);
+      } else {
+        fn.vel.y -= 2.2 * dt;
+        fn.sprite.position.addScaledVector(fn.vel, dt);
+        const ratio = fn.life / fn.maxLife;
+        fn.mat.opacity = Math.min(1, ratio * 1.5);
+      }
+    }
+
+    // 4. Arcing Grenade Projectiles
+    for (let i = this.activeProjectiles.length - 1; i >= 0; i--) {
+      const p = this.activeProjectiles[i];
+      p.life -= dt;
+      p.vel.y -= 22.0 * dt;
+      const nextPos = p.mesh.position.clone().addScaledVector(p.vel, dt);
+      p.mesh.rotation.x += dt * 9;
+      p.mesh.rotation.y += dt * 12;
+
+      let hitSomething = nextPos.y <= 0.14 || p.life <= 0;
+      if (!hitSomething) {
+        for (const c of this.world.colliders) {
+          if (c.containsPoint(nextPos)) {
+            hitSomething = true;
+            break;
+          }
+        }
+      }
+
+      if (hitSomething) {
+        this.audio.playShoot('scatter');
+        this._detonateAoE(p.mesh.position.clone(), p.radius, p.damage, p.color);
+        this.fxGroup.remove(p.mesh);
+        p.geom.dispose();
+        p.mat.dispose();
+        this.activeProjectiles.splice(i, 1);
+      } else {
+        p.mesh.position.copy(nextPos);
+      }
+    }
+
+    // 5. Expanding Nova Rings
+    for (let i = this.activeNovas.length - 1; i >= 0; i--) {
+      const nv = this.activeNovas[i];
+      nv.life -= dt;
+      if (nv.life <= 0) {
+        this.fxGroup.remove(nv.mesh);
+        nv.geom.dispose();
+        nv.mat.dispose();
+        this.activeNovas.splice(i, 1);
+      } else {
+        const progress = 1 - nv.life / nv.maxLife;
+        const s = 0.5 + progress * nv.maxScale;
+        nv.mesh.scale.set(s, s, 1);
+        nv.mat.opacity = (1 - progress) * 0.85;
+      }
+    }
+
+    // 6. Deployed Auto-Turret Drones
+    for (let i = this.activeTurrets.length - 1; i >= 0; i--) {
+      const tur = this.activeTurrets[i];
+      tur.life -= dt;
+      if (tur.life <= 0) {
+        this.fxGroup.remove(tur.group);
+        tur.geoms.forEach((g) => g.dispose());
+        tur.mats.forEach((m) => m.dispose());
+        this.activeTurrets.splice(i, 1);
+        continue;
+      }
+
+      tur.group.position.y = tur.baseY + Math.sin(performance.now() * 0.005 + i) * 0.08;
+      tur.fireTimer -= dt;
+
+      // Find nearest Target Dummy within 22m
+      let nearestDummy = null;
+      let bestDist = 22.0;
+      const seen = new Set();
+      for (const m of this.world.targetMeshes) {
+        const d = m.userData?.dummyTarget;
+        if (!d || seen.has(d)) continue;
+        seen.add(d);
+        const pos = new THREE.Vector3().setFromMatrixPosition(d.root.matrixWorld).add(
+          new THREE.Vector3(0, 1.65, 0)
+        );
+        const dist = pos.distanceTo(tur.group.position);
+        if (dist < bestDist) {
+          bestDist = dist;
+          nearestDummy = { dummy: d, targetPos: pos };
+        }
+      }
+
+      if (nearestDummy) {
+        tur.group.lookAt(nearestDummy.targetPos);
+        if (tur.fireTimer <= 0) {
+          tur.fireTimer = 0.3;
+          this.audio.playShoot('pulse');
+          const isCrit = Math.random() < this.stats.critChance;
+          const dmg = Math.round(tur.damage * (isCrit ? this.stats.critMultiplier : 1));
+          nearestDummy.dummy.takeDamage(dmg, this.world.elapsed);
+          this._spawnTracer(tur.group.position.clone(), nearestDummy.targetPos, tur.color);
+          this.spawnFloatingDamageNumber(nearestDummy.targetPos, dmg, isCrit, tur.color);
+        }
+      } else {
+        tur.group.rotation.y += dt * 1.4;
+      }
+    }
   }
 
   _syncCameraTransform(dt, horizontalSpeed = 0) {
-    // Smooth dash tilt recovery
     if (this.dashActiveTimer <= 0) {
       this.dashTiltTarget = 0;
     }
@@ -768,7 +1294,6 @@ export class CombatController {
       Math.min(1, dt * 16)
     );
 
-    // Camera walk head-bob
     let camBobY = 0;
     let camBobX = 0;
     if (this.isGrounded && horizontalSpeed > 0.6 && this.dashActiveTimer <= 0) {
@@ -789,8 +1314,8 @@ export class CombatController {
     );
     this.camera.rotation.set(this.pitch, this.yaw, this.dashTiltCurrent, 'YXZ');
 
-    // Dynamic FOV boost during dash
-    const targetFov = this.dashActiveTimer > 0 ? 84 : this.keys.sprint && horizontalSpeed > 1 ? 79 : 76;
+    const targetFov =
+      this.dashActiveTimer > 0 ? 84 : this.keys.sprint && horizontalSpeed > 1 ? 79 : 76;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 14));
       this.camera.updateProjectionMatrix();
@@ -798,13 +1323,11 @@ export class CombatController {
   }
 
   _updateViewmodel(dt, horizontalSpeed) {
-    // Recover recoil & sway smoothly
     this.recoilOffsetZ = THREE.MathUtils.lerp(this.recoilOffsetZ, 0, Math.min(1, dt * 18));
     this.recoilPitch = THREE.MathUtils.lerp(this.recoilPitch, 0, Math.min(1, dt * 16));
     this.swayX = THREE.MathUtils.lerp(this.swayX, 0, Math.min(1, dt * 12));
     this.swayY = THREE.MathUtils.lerp(this.swayY, 0, Math.min(1, dt * 12));
 
-    // Muzzle flash decay
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer -= dt;
       if (this.muzzleFlashTimer <= 0) {
@@ -813,18 +1336,20 @@ export class CombatController {
       }
     }
 
-    // Viewmodel figure-8 walk bobbing + reload dip + dash bank
-    const vmBobX = Math.cos(this.bobPhase * 0.5) * 0.014 * this.bobAmount;
-    const vmBobY = Math.abs(Math.sin(this.bobPhase)) * -0.016 * this.bobAmount;
+    const vmBobX = Math.cos(this.bobPhase * 0.5) * 0.015 * this.bobAmount;
+    const vmBobY = Math.abs(Math.sin(this.bobPhase)) * -0.017 * this.bobAmount;
     const idleBreath = Math.sin(performance.now() * 0.0024) * 0.003;
 
     let reloadDipY = 0;
     let reloadRoll = 0;
-    if (this.isReloading) {
+    if (this.isReloading && this.weapon) {
       const progress = 1 - this.reloadTimer / this.weapon.reloadTime;
       const arc = Math.sin(progress * Math.PI);
       reloadDipY = -arc * 0.11;
       reloadRoll = arc * 0.42;
+      this.magMesh.position.y = -0.115 - arc * 0.08;
+    } else if (this.magMesh) {
+      this.magMesh.position.y = -0.115;
     }
 
     const dashOffsetZ = this.dashActiveTimer > 0 ? 0.045 : 0;
@@ -835,7 +1360,10 @@ export class CombatController {
       this.recoilOffsetZ + dashOffsetZ
     );
 
-    const speedRatio = Math.min(1, horizontalSpeed / (this.stats.moveSpeed * this.stats.sprintMultiplier));
+    const speedRatio = Math.min(
+      1,
+      horizontalSpeed / (this.stats.moveSpeed * this.stats.sprintMultiplier)
+    );
     this.weaponModelGroup.rotation.set(
       this.recoilPitch - speedRatio * 0.03,
       this.swayX * 0.8,
@@ -844,21 +1372,31 @@ export class CombatController {
   }
 
   update(dt, controlsEnabled = true) {
-    // Timers
+    // Cooldowns & Passive Shield Regeneration
     if (this.dashCooldownTimer > 0) {
       this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     }
     if (this.dashActiveTimer > 0) {
       this.dashActiveTimer = Math.max(0, this.dashActiveTimer - dt);
     }
+    if (this.abilityCooldownTimer > 0) {
+      this.abilityCooldownTimer = Math.max(0, this.abilityCooldownTimer - dt);
+    }
     if (this.fireCooldown > 0) {
       this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     }
-    if (this.isReloading) {
+    if (this.shield < this.stats.maxShield && this.stats.shieldRegen > 0) {
+      this.shield = Math.min(
+        this.stats.maxShield,
+        this.shield + this.stats.shieldRegen * dt
+      );
+    }
+
+    if (this.isReloading && this.weapon) {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
         this.isReloading = false;
-        this.ammo[this.weapon.id] = this.weapon.magSize;
+        this.ammoByItemId[this.weapon.id] = this.weapon.magSize;
       }
     }
 
@@ -890,27 +1428,22 @@ export class CombatController {
         );
       }
 
-      // Primary fire
       if (this.isPrimaryFireDown) {
         this._tryFireWeapon();
       }
     } else {
-      // Decelerate smoothly when overlay/pause is active
       this.velocity.x = THREE.MathUtils.lerp(this.velocity.x, 0, Math.min(1, dt * 14));
       this.velocity.z = THREE.MathUtils.lerp(this.velocity.z, 0, Math.min(1, dt * 14));
     }
 
-    // Gravity
     if (this.dashActiveTimer <= 0) {
       this.velocity.y -= GRAVITY * dt;
     }
 
-    // Sliding AABB collision resolution
     this._moveAndSlide(dt);
 
     const horizontalSpeed = Math.hypot(this.velocity.x, this.velocity.z);
 
-    // Footstep audio cadence when grounded and moving
     if (this.isGrounded && horizontalSpeed > 1.8 && this.dashActiveTimer <= 0) {
       this.stepAccumulator += horizontalSpeed * dt;
       const stepStride = this.keys.sprint ? 3.2 : 2.75;
@@ -927,14 +1460,18 @@ export class CombatController {
     this._updateEffects(dt);
   }
 
-  /**
-   * Exposes normalized HUD telemetry for UI rendering.
-   */
   getHudState() {
     const dashReadyRatio =
       this.stats.dashCooldown > 0
         ? 1 - this.dashCooldownTimer / this.stats.dashCooldown
         : 1;
+
+    const abilityTotalCd = this.ability ? this.ability.cooldown : 1;
+    const abilityReadyRatio =
+      abilityTotalCd > 0 ? 1 - this.abilityCooldownTimer / abilityTotalCd : 1;
+
+    const wId = this.weapon ? this.weapon.id : '';
+    const curAmmo = this.weapon ? (this.ammoByItemId[wId] ?? this.weapon.magSize) : 0;
 
     return {
       hp: this.hp,
@@ -942,11 +1479,14 @@ export class CombatController {
       shield: this.shield,
       maxShield: this.stats.maxShield,
       weapon: this.weapon,
-      ammo: this.ammo[this.weapon.id],
-      magSize: this.weapon.magSize,
+      ability: this.ability,
+      ammo: curAmmo,
+      magSize: this.weapon ? this.weapon.magSize : 0,
       isReloading: this.isReloading,
       dashReadyRatio: Math.max(0, Math.min(1, dashReadyRatio)),
       dashCooldownRemaining: this.dashCooldownTimer,
+      abilityReadyRatio: Math.max(0, Math.min(1, abilityReadyRatio)),
+      abilityCooldownRemaining: this.abilityCooldownTimer,
     };
   }
 }
