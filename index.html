@@ -1,0 +1,156 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>VOXEL ABYSS // Cyber-Voxel Co-op FPS Roguelite</title>
+  <meta name="description" content="Voxel Abyss — A 3D browser-based Cyber-Voxel FPS Action-RPG / Roguelite built with Three.js r187 and vanilla ES Modules." />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="./style.css" />
+
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <!-- Fullscreen 3D WebGL Canvas -->
+  <canvas id="game-canvas" aria-label="Voxel Abyss 3D Viewport"></canvas>
+
+  <!-- Click-to-Play PointerLock Overlay -->
+  <div id="pointer-overlay" class="overlay visible" role="dialog" aria-modal="true" aria-labelledby="game-title">
+    <div class="overlay-panel">
+      <div class="overlay-header">
+        <span class="sys-tag">SYS.PHASE_01 // SKELETON &amp; KINEMATICS</span>
+        <h1 id="game-title">VOXEL ABYSS</h1>
+        <p class="overlay-subtitle">CYBER-VOXEL TACTICAL FPS // ROGUELITE PROTOCOL</p>
+      </div>
+
+      <button id="btn-deploy" class="deploy-btn" type="button">
+        <span class="deploy-btn-key">[ CLICK TO ENGAGE ]</span>
+        <span class="deploy-btn-sub" id="overlay-status-text">INITIALIZE NEURAL LINK &amp; POINTER LOCK</span>
+      </button>
+
+      <div class="controls-matrix" aria-label="Controls Reference">
+        <div class="control-item"><kbd>W A S D</kbd><span>Move / Strafe</span></div>
+        <div class="control-item"><kbd>SPACE</kbd><span>Exo-Jump</span></div>
+        <div class="control-item"><kbd>SHIFT</kbd><span>Directional Dash</span></div>
+        <div class="control-item"><kbd>LMB</kbd><span>Primary Fire</span></div>
+        <div class="control-item"><kbd>1 / 2 / 3</kbd><span>Swap Weapon</span></div>
+        <div class="control-item"><kbd>R</kbd><span>Reload Cell</span></div>
+        <div class="control-item"><kbd>E</kbd><span>Interact</span></div>
+        <div class="control-item"><kbd>B</kbd><span>Cycle Biome Theme</span></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Cyber-Voxel HUD Skeleton -->
+  <div id="hud" class="hud" aria-live="polite">
+    <!-- Top-Left: Location / Biome Label & Game State -->
+    <header class="hud-top-left">
+      <div class="hud-biome-card">
+        <div class="biome-meta-row">
+          <span id="hud-state-badge" class="state-badge">HUB</span>
+          <span id="hud-biome-subtitle" class="biome-subtitle">OBSIDIAN SANCTUARY</span>
+        </div>
+        <div id="hud-biome-name" class="biome-title">NEXUS HUB // SECTOR 00</div>
+      </div>
+    </header>
+
+    <!-- Top-Right: Live Telemetry / Quick Hints -->
+    <aside class="hud-top-right">
+      <div class="telemetry-chip">
+        <span class="chip-label">BIOME DEBUG</span>
+        <kbd>B</kbd>
+      </div>
+      <div class="telemetry-chip">
+        <span class="chip-label">ARSENAL</span>
+        <kbd>1-3</kbd>
+      </div>
+    </aside>
+
+    <!-- Center Reticle / Crosshair -->
+    <div id="hud-crosshair" class="crosshair" aria-hidden="true">
+      <span class="ch-line ch-top"></span>
+      <span class="ch-line ch-right"></span>
+      <span class="ch-line ch-bottom"></span>
+      <span class="ch-line ch-left"></span>
+      <span class="ch-dot"></span>
+    </div>
+
+    <!-- Center-Lower: [E] Interact Prompt Placeholder -->
+    <div id="hud-interact-prompt" class="interact-prompt hidden">
+      <kbd class="interact-key">E</kbd>
+      <span id="hud-interact-label" class="interact-text">INTERACT</span>
+    </div>
+
+    <!-- Toast banner for biome / interaction feedback -->
+    <div id="hud-toast" class="hud-toast hidden"></div>
+
+    <!-- Bottom-Left: Shield Bar & HP Bar -->
+    <section class="hud-bottom-left" aria-label="Vitals">
+      <div class="vitals-panel">
+        <!-- Shield Bar -->
+        <div class="bar-group">
+          <div class="bar-header">
+            <span class="bar-label shield-label">SHIELD MATRIX</span>
+            <span id="hud-shield-text" class="bar-value">75 / 75</span>
+          </div>
+          <div class="bar-track shield-track">
+            <div id="hud-shield-fill" class="bar-fill shield-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+
+        <!-- HP Bar -->
+        <div class="bar-group">
+          <div class="bar-header">
+            <span class="bar-label hp-label">HULL INTEGRITY</span>
+            <span id="hud-hp-text" class="bar-value">100 / 100</span>
+          </div>
+          <div class="bar-track hp-track">
+            <div id="hud-hp-fill" class="bar-fill hp-fill" style="width: 100%;"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom-Center: Dash Cooldown Bar -->
+    <section class="hud-bottom-center" aria-label="Thruster Dash">
+      <div class="dash-module">
+        <div class="dash-header">
+          <span class="dash-label">THRUSTER DASH</span>
+          <span id="hud-dash-status" class="dash-status ready">READY [SHIFT]</span>
+        </div>
+        <div class="dash-track">
+          <div id="hud-dash-fill" class="dash-fill ready" style="width: 100%;"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- Bottom-Right: Weapon Name, Rarity & Ammo -->
+    <section class="hud-bottom-right" aria-label="Equipped Weapon">
+      <div class="weapon-panel">
+        <div class="weapon-meta">
+          <span id="hud-weapon-rarity" class="weapon-rarity">COMMON // LVL 1</span>
+          <span class="weapon-slots" id="hud-weapon-slots">1 · 2 · 3</span>
+        </div>
+        <div id="hud-weapon-name" class="weapon-name">VX-9 Pulse Rifle</div>
+        <div class="weapon-ammo-row">
+          <span id="hud-ammo-current" class="ammo-current">32</span>
+          <span class="ammo-sep">/</span>
+          <span id="hud-ammo-max" class="ammo-max">32</span>
+          <span id="hud-reload-tag" class="reload-tag hidden">RELOADING</span>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
