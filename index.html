@@ -23,13 +23,16 @@
   <!-- Fullscreen 3D WebGL Canvas -->
   <canvas id="game-canvas" aria-label="Voxel Abyss 3D Viewport"></canvas>
 
+  <!-- Subtle Player Hit Vignette Overlay -->
+  <div id="damage-vignette" class="damage-vignette" aria-hidden="true"></div>
+
   <!-- Click-to-Play PointerLock Overlay -->
   <div id="pointer-overlay" class="overlay visible" role="dialog" aria-modal="true" aria-labelledby="game-title">
     <div class="overlay-panel">
       <div class="overlay-header">
-        <span class="sys-tag">SYS.PHASE_02 // NEXUS STATION &amp; PERMANENT FORGE</span>
+        <span class="sys-tag">SYS.PHASE_03 // 4-BIOME DUNGEON &amp; LOOT BEAMS</span>
         <h1 id="game-title">VOXEL ABYSS</h1>
-        <p class="overlay-subtitle">CYBER-VOXEL TACTICAL FPS // NEXUS OBSERVATORY HUB</p>
+        <p class="overlay-subtitle">CYBER-VOXEL TACTICAL FPS // ROGUELITE DELVE</p>
       </div>
 
       <button id="btn-deploy" class="deploy-btn" type="button">
@@ -44,7 +47,7 @@
         <div class="control-item"><kbd>Q</kbd><span>Tactical Ability</span></div>
         <div class="control-item"><kbd>LMB</kbd><span>Primary Fire</span></div>
         <div class="control-item"><kbd>1 / 2 / 3</kbd><span>Swap Stash Gun</span></div>
-        <div class="control-item"><kbd>E</kbd><span>Interact Station</span></div>
+        <div class="control-item"><kbd>E / F</kbd><span>Interact / Stash Loot</span></div>
         <div class="control-item"><kbd>B</kbd><span>Cycle Biome Theme</span></div>
       </div>
     </div>
@@ -73,7 +76,6 @@
       </header>
 
       <div class="modal-body armory-grid">
-        <!-- Left Column: Active 3-Slot Loadout + Computed Player Stats -->
         <section class="loadout-column">
           <h3 class="section-heading">EQUIPPED LOADOUT</h3>
           <div id="armory-equipped-slots" class="equipped-slots-list"></div>
@@ -82,7 +84,6 @@
           <div id="armory-stats-summary" class="stats-summary-grid"></div>
         </section>
 
-        <!-- Right Column: Filterable Gear Stash -->
         <section class="stash-column">
           <div class="stash-toolbar">
             <h3 class="section-heading">GEAR STASH (<span id="stash-count">0</span>)</h3>
@@ -124,6 +125,49 @@
     </div>
   </div>
 
+  <!-- RUN SUMMARY / EXTRACTION MODAL -->
+  <div id="summary-modal" class="cyber-modal hidden" role="dialog" aria-modal="true" aria-labelledby="summary-title">
+    <div class="modal-window summary-window">
+      <header class="modal-header">
+        <div>
+          <span id="summary-kicker" class="modal-kicker">ABYSS TELEMETRY // RUN COMPLETE</span>
+          <h2 id="summary-title" class="modal-title">EXTRACTION COMPLETE</h2>
+        </div>
+      </header>
+
+      <div class="modal-body summary-body">
+        <div class="summary-stats-row">
+          <div class="summary-metric">
+            <span class="metric-label">MAX DEPTH</span>
+            <strong id="summary-depth" class="metric-val">1</strong>
+          </div>
+          <div class="summary-metric">
+            <span class="metric-label">HOSTILES SHATTERED</span>
+            <strong id="summary-kills" class="metric-val">0</strong>
+          </div>
+          <div class="summary-metric">
+            <span class="metric-label">SCRAP BANKED</span>
+            <strong id="summary-scrap" class="metric-val gold">+0</strong>
+          </div>
+          <div class="summary-metric">
+            <span class="metric-label">DATA CORES BANKED</span>
+            <strong id="summary-cores" class="metric-val cyan">+0</strong>
+          </div>
+        </div>
+
+        <div class="summary-loot-section">
+          <h3 class="section-heading">ENCRYPTED GEAR SECURED TO HUB STASH</h3>
+          <div id="summary-loot-list" class="summary-loot-list"></div>
+        </div>
+
+        <button id="btn-return-hub" class="deploy-btn summary-return-btn" type="button">
+          <span class="deploy-btn-key">[ RETURN TO NEXUS STATION ]</span>
+          <span class="deploy-btn-sub">ALL COLLECTED CURRENCIES &amp; STASHED GEAR PERMANENTLY SAVED</span>
+        </button>
+      </div>
+    </div>
+  </div>
+
   <!-- Cyber-Voxel HUD -->
   <div id="hud" class="hud" aria-live="polite">
     <!-- Top-Left: Location / Biome Label & Game State -->
@@ -133,11 +177,20 @@
           <span id="hud-state-badge" class="state-badge">HUB</span>
           <span id="hud-biome-subtitle" class="biome-subtitle">OBSIDIAN SANCTUARY</span>
         </div>
-        <div id="hud-biome-name" class="biome-title">NEXUS HUB // SECTOR 00</div>
+        <div id="hud-biome-name" class="biome-title">NEXUS STATION // OBSERVATORY</div>
       </div>
     </header>
 
-    <!-- Top-Right: Persistent Currencies & Quick Hints -->
+    <!-- Top-Center: Combat Depth & Enemies Remaining Banner -->
+    <div id="hud-combat-banner" class="hud-combat-banner hidden">
+      <div class="combat-banner-inner">
+        <span id="hud-depth-label" class="depth-chip">DEPTH 01</span>
+        <span class="banner-divider">//</span>
+        <span id="hud-enemies-remaining" class="enemies-chip">HOSTILES: 0</span>
+      </div>
+    </div>
+
+    <!-- Top-Right: Persistent + In-Run Currencies -->
     <aside class="hud-top-right">
       <div class="telemetry-chip currency-hud-chip">
         <span class="chip-label">SCRAP</span>
@@ -162,13 +215,29 @@
       <span class="ch-dot"></span>
     </div>
 
-    <!-- Center-Lower: [E] Interact Prompt -->
+    <!-- Floating Diablo-Style Gear Drop Comparison Card -->
+    <div id="hud-loot-card" class="loot-compare-card hidden">
+      <div class="loot-card-header">
+        <span id="loot-card-slot" class="gear-slot-tag">WEAPON CORE</span>
+        <span id="loot-card-rarity" class="gear-rarity-tag">RARE · LVL 1</span>
+      </div>
+      <div id="loot-card-name" class="loot-card-title">Calibrated Pulse Rifle</div>
+      <div id="loot-card-stats" class="gear-base-stats"></div>
+      <ul id="loot-card-affixes" class="gear-affix-list"></ul>
+      <div id="loot-card-delta" class="loot-card-delta">+18 BASE DPS vs EQUIPPED</div>
+      <div class="loot-card-prompts">
+        <span class="loot-prompt-pill equip-pill"><kbd>E</kbd> EQUIP NOW</span>
+        <span class="loot-prompt-pill stash-pill"><kbd>F</kbd> SEND TO HUB STASH</span>
+      </div>
+    </div>
+
+    <!-- Center-Lower: [E] Station Interact Prompt -->
     <div id="hud-interact-prompt" class="interact-prompt hidden">
       <kbd class="interact-key">E</kbd>
       <span id="hud-interact-label" class="interact-text">INTERACT</span>
     </div>
 
-    <!-- Toast banner for biome / forge / interaction feedback -->
+    <!-- Toast banner -->
     <div id="hud-toast" class="hud-toast hidden"></div>
 
     <!-- Bottom-Left: Shield Bar & HP Bar -->

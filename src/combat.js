@@ -31,6 +31,11 @@ export class CombatController {
     this.ability = null;
     this.hp = this.stats.maxHp;
     this.shield = this.stats.maxShield;
+    this.shieldRegenDelayTimer = 0; // Regenerates after 4.0s out of combat
+    this.damageFlashTimer = 0;
+    this.hazardTickTimer = 0;
+    this.isDead = false;
+    this.onPlayerDefeated = null;
 
     // Spatial kinematics (feet position)
     this.position = new THREE.Vector3(0, 0.05, 13.5);
@@ -674,8 +679,117 @@ export class CombatController {
     });
   }
 
+  clearActiveEffects() {
+    this.damageFlashTimer = 0;
+    this.muzzleFlashTimer = 0;
+    if (this.muzzleFlashGroup) this.muzzleFlashGroup.visible = false;
+    if (this.muzzleLight) this.muzzleLight.intensity = 0;
+
+    for (const t of this.activeTracers) {
+      this.fxGroup.remove(t.mesh);
+      t.geom.dispose();
+      t.mat.dispose();
+    }
+    this.activeTracers.length = 0;
+
+    for (const s of this.activeSparks) {
+      this.fxGroup.remove(s.mesh);
+      s.mat.dispose();
+    }
+    this.activeSparks.length = 0;
+
+    for (const fn of this.floatingNumbers) {
+      this.fxGroup.remove(fn.sprite);
+      fn.tex.dispose();
+      fn.mat.dispose();
+    }
+    this.floatingNumbers.length = 0;
+
+    for (const p of this.activeProjectiles) {
+      this.fxGroup.remove(p.mesh);
+      p.geom.dispose();
+      p.mat.dispose();
+    }
+    this.activeProjectiles.length = 0;
+
+    for (const nv of this.activeNovas) {
+      this.fxGroup.remove(nv.mesh);
+      nv.geom.dispose();
+      nv.mat.dispose();
+    }
+    this.activeNovas.length = 0;
+
+    for (const tur of this.activeTurrets) {
+      this.fxGroup.remove(tur.group);
+      tur.geoms.forEach((g) => g.dispose());
+      tur.mats.forEach((m) => m.dispose());
+    }
+    this.activeTurrets.length = 0;
+  }
+
+  restoreFullVitals() {
+    this.isDead = false;
+    this.isReloading = false;
+    this.reloadTimer = 0;
+    this.hp = this.stats.maxHp;
+    this.shield = this.stats.maxShield;
+    this.shieldRegenDelayTimer = 0;
+    this.damageFlashTimer = 0;
+    this.clearActiveEffects();
+    if (this.weapon) {
+      this.ammoByItemId[this.weapon.id] = this.weapon.magSize;
+    }
+  }
+
+  /**
+   * Applies incoming enemy or environmental hazard damage:
+   * - Brief dash i-frames evade direct projectile hits
+   * - Shield absorbs damage first; resets 4.0s out-of-combat shield regen delay
+   * - Depleting HP triggers `onPlayerDefeated()` for the Run Summary / Extraction modal
+   */
+  takePlayerDamage(rawAmount, sourcePos = null, isHazard = false) {
+    if (this.isDead) return;
+    if (!isHazard && this.dashActiveTimer > 0) return; // Dash evade i-frames!
+
+    const dmg = Math.max(1, Math.round(rawAmount));
+    this.shieldRegenDelayTimer = 4.0;
+    this.damageFlashTimer = 0.24;
+
+    if (this.shield > 0) {
+      const absorbed = Math.min(this.shield, dmg);
+      this.shield -= absorbed;
+      const overflow = dmg - absorbed;
+      if (overflow > 0) {
+        this.hp = Math.max(0, this.hp - overflow);
+      }
+    } else {
+      this.hp = Math.max(0, this.hp - dmg);
+    }
+
+    // Subtle camera flinch
+    this.recoilPitch = Math.min(0.2, this.recoilPitch + 0.045);
+    this.audio.playHit(false);
+
+    if (sourcePos && !isHazard) {
+      const push = new THREE.Vector3().subVectors(this.position, sourcePos);
+      push.y = 0;
+      if (push.lengthSq() > 0.01) {
+        push.normalize().multiplyScalar(4.2);
+        this.velocity.x += push.x;
+        this.velocity.z += push.z;
+      }
+    }
+
+    if (this.hp <= 0 && !this.isDead) {
+      this.isDead = true;
+      this.clearInputs();
+      if (this.onPlayerDefeated) {
+        this.onPlayerDefeated();
+      }
+    }
+  }
+
   _detonateAoE(center, radius, baseDamage, colorHex) {
-    // Expanding glowing voxel shockwave ring
     const ringGeom = new THREE.RingGeometry(0.35, 0.65, 24);
     const ringMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex),
@@ -696,22 +810,32 @@ export class CombatController {
       maxScale: radius * 1.6,
     });
 
-    // Burst sparks
     this._spawnImpactSparks(center, new THREE.Vector3(0, 1, 0), colorHex, true);
 
-    // Damage any Target Dummies within AoE radius
-    const seenDummies = new Set();
-    for (const mesh of this.world.targetMeshes) {
-      const dummy = mesh.userData.dummyTarget;
-      if (!dummy || seenDummies.has(dummy)) continue;
-      seenDummies.add(dummy);
+    const elem = this.ability ? this.ability.element : 'VOLT';
+    const seenTargets = new Set();
 
-      const dummyPos = new THREE.Vector3().setFromMatrixPosition(dummy.root.matrixWorld);
-      if (dummyPos.distanceTo(center) <= radius) {
+    for (const mesh of this.world.targetMeshes) {
+      const dummy = mesh.userData?.dummyTarget;
+      const enemy = mesh.userData?.enemyTarget;
+      const target = enemy || dummy;
+      if (!target || seenTargets.has(target)) continue;
+      seenTargets.add(target);
+
+      const targetPos = enemy
+        ? enemy.getCenterWorldPos()
+        : new THREE.Vector3().setFromMatrixPosition(dummy.root.matrixWorld);
+
+      if (targetPos.distanceTo(center) <= radius) {
         const isCrit = Math.random() < this.stats.critChance;
         const dmg = Math.round(baseDamage * (isCrit ? this.stats.critMultiplier : 1));
-        const res = dummy.takeDamage(dmg, this.world.elapsed);
-        this.spawnFloatingDamageNumber(res.worldPos, res.damage, isCrit, colorHex);
+        if (enemy) {
+          enemy.takeDamage(dmg, elem);
+          this.spawnFloatingDamageNumber(targetPos, dmg, isCrit, colorHex);
+        } else {
+          const res = dummy.takeDamage(dmg, this.world.elapsed);
+          this.spawnFloatingDamageNumber(res.worldPos, res.damage, isCrit, colorHex);
+        }
         this.audio.playHit(isCrit);
       }
     }
@@ -1001,8 +1125,8 @@ export class CombatController {
     let anyHit = false;
     let anyCrit = false;
 
-    // Aggregate multi-pellet hits per dummy for crisp readable floating damage numbers
-    const dummyDamageAccumulator = new Map();
+    // Aggregate multi-pellet hits per target (Target Dummy or Dungeon Enemy)
+    const targetDamageAccumulator = new Map();
 
     for (let p = 0; p < pellets; p++) {
       const spreadX = (Math.random() - 0.5) * 2 * this.weapon.spread;
@@ -1029,17 +1153,21 @@ export class CombatController {
           : rayDir.clone().negate();
 
         const dummy = hit.object.userData?.dummyTarget;
+        const enemy = hit.object.userData?.enemyTarget;
+        const targetEntity = enemy || dummy;
+
         const isWeakpoint = Boolean(hit.object.userData?.isWeakpoint);
         const isCrit = isWeakpoint || Math.random() < this.stats.critChance;
         if (isCrit) anyCrit = true;
         anyHit = true;
 
-        if (dummy) {
+        if (targetEntity) {
           const dmg = Math.max(
             1,
             Math.round(this.weapon.damage * (isCrit ? this.stats.critMultiplier : 1.0))
           );
-          const prev = dummyDamageAccumulator.get(dummy) || {
+          const prev = targetDamageAccumulator.get(targetEntity) || {
+            isEnemy: Boolean(enemy),
             total: 0,
             isCrit: false,
             hitPoint: endPoint.clone(),
@@ -1047,7 +1175,7 @@ export class CombatController {
           prev.total += dmg;
           prev.isCrit = prev.isCrit || isCrit;
           prev.hitPoint = endPoint.clone();
-          dummyDamageAccumulator.set(dummy, prev);
+          targetDamageAccumulator.set(targetEntity, prev);
         }
 
         this._spawnImpactSparks(endPoint, normal, this.weapon.color, isCrit);
@@ -1058,11 +1186,20 @@ export class CombatController {
       this._spawnTracer(muzzleWorldPos, endPoint, this.weapon.color);
     }
 
-    // Apply accumulated damage & spawn floating 3D damage numbers on hit Target Dummies
-    for (const [dummy, info] of dummyDamageAccumulator.entries()) {
-      dummy.takeDamage(info.total, this.world.elapsed);
+    // Apply accumulated damage & spawn floating 3D damage numbers (white hits, gold CRITs, colored elements)
+    const numColor =
+      this.weapon.element && this.weapon.element !== 'KINETIC'
+        ? this.weapon.color
+        : '#ffffff';
+
+    for (const [target, info] of targetDamageAccumulator.entries()) {
+      if (info.isEnemy) {
+        target.takeDamage(info.total, this.weapon.element || 'KINETIC');
+      } else {
+        target.takeDamage(info.total, this.world.elapsed);
+      }
       const numOrigin = info.hitPoint.clone().add(new THREE.Vector3(0, 0.25, 0));
-      this.spawnFloatingDamageNumber(numOrigin, info.total, info.isCrit, this.weapon.color);
+      this.spawnFloatingDamageNumber(numOrigin, info.total, info.isCrit, numColor);
     }
 
     if (anyHit) {
@@ -1204,6 +1341,15 @@ export class CombatController {
           }
         }
       }
+      if (!hitSomething) {
+        for (const m of this.world.targetMeshes) {
+          const en = m.userData?.enemyTarget;
+          if (en && !en.dead && en.getCenterWorldPos().distanceTo(nextPos) < en.radius + 0.45) {
+            hitSomething = true;
+            break;
+          }
+        }
+      }
 
       if (hitSomething) {
         this.audio.playShoot('scatter');
@@ -1234,7 +1380,7 @@ export class CombatController {
       }
     }
 
-    // 6. Deployed Auto-Turret Drones
+    // 6. Deployed Auto-Turret Drones (tracks both Dungeon Enemies & Target Dummies)
     for (let i = this.activeTurrets.length - 1; i >= 0; i--) {
       const tur = this.activeTurrets[i];
       tur.life -= dt;
@@ -1249,34 +1395,42 @@ export class CombatController {
       tur.group.position.y = tur.baseY + Math.sin(performance.now() * 0.005 + i) * 0.08;
       tur.fireTimer -= dt;
 
-      // Find nearest Target Dummy within 22m
-      let nearestDummy = null;
-      let bestDist = 22.0;
+      let nearestTarget = null;
+      let bestDist = 24.0;
       const seen = new Set();
       for (const m of this.world.targetMeshes) {
-        const d = m.userData?.dummyTarget;
-        if (!d || seen.has(d)) continue;
-        seen.add(d);
-        const pos = new THREE.Vector3().setFromMatrixPosition(d.root.matrixWorld).add(
-          new THREE.Vector3(0, 1.65, 0)
-        );
+        const en = m.userData?.enemyTarget;
+        const dm = m.userData?.dummyTarget;
+        const entity = en || dm;
+        if (!entity || seen.has(entity) || (en && en.dead)) continue;
+        seen.add(entity);
+
+        const pos = en
+          ? en.getCenterWorldPos()
+          : new THREE.Vector3().setFromMatrixPosition(dm.root.matrixWorld).add(
+              new THREE.Vector3(0, 1.65, 0)
+            );
         const dist = pos.distanceTo(tur.group.position);
         if (dist < bestDist) {
           bestDist = dist;
-          nearestDummy = { dummy: d, targetPos: pos };
+          nearestTarget = { entity, isEnemy: Boolean(en), targetPos: pos };
         }
       }
 
-      if (nearestDummy) {
-        tur.group.lookAt(nearestDummy.targetPos);
+      if (nearestTarget) {
+        tur.group.lookAt(nearestTarget.targetPos);
         if (tur.fireTimer <= 0) {
           tur.fireTimer = 0.3;
           this.audio.playShoot('pulse');
           const isCrit = Math.random() < this.stats.critChance;
           const dmg = Math.round(tur.damage * (isCrit ? this.stats.critMultiplier : 1));
-          nearestDummy.dummy.takeDamage(dmg, this.world.elapsed);
-          this._spawnTracer(tur.group.position.clone(), nearestDummy.targetPos, tur.color);
-          this.spawnFloatingDamageNumber(nearestDummy.targetPos, dmg, isCrit, tur.color);
+          if (nearestTarget.isEnemy) {
+            nearestTarget.entity.takeDamage(dmg, 'KINETIC');
+          } else {
+            nearestTarget.entity.takeDamage(dmg, this.world.elapsed);
+          }
+          this._spawnTracer(tur.group.position.clone(), nearestTarget.targetPos, tur.color);
+          this.spawnFloatingDamageNumber(nearestTarget.targetPos, dmg, isCrit, tur.color);
         }
       } else {
         tur.group.rotation.y += dt * 1.4;
@@ -1372,7 +1526,7 @@ export class CombatController {
   }
 
   update(dt, controlsEnabled = true) {
-    // Cooldowns & Passive Shield Regeneration
+    // Cooldowns & 4s Out-of-Combat Shield Regeneration
     if (this.dashCooldownTimer > 0) {
       this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     }
@@ -1385,7 +1539,12 @@ export class CombatController {
     if (this.fireCooldown > 0) {
       this.fireCooldown = Math.max(0, this.fireCooldown - dt);
     }
-    if (this.shield < this.stats.maxShield && this.stats.shieldRegen > 0) {
+    if (this.damageFlashTimer > 0) {
+      this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+    }
+    if (this.shieldRegenDelayTimer > 0) {
+      this.shieldRegenDelayTimer = Math.max(0, this.shieldRegenDelayTimer - dt);
+    } else if (!this.isDead && this.shield < this.stats.maxShield && this.stats.shieldRegen > 0) {
       this.shield = Math.min(
         this.stats.maxShield,
         this.shield + this.stats.shieldRegen * dt
@@ -1400,7 +1559,7 @@ export class CombatController {
       }
     }
 
-    if (controlsEnabled) {
+    if (controlsEnabled && !this.isDead) {
       const { forwardVec, rightVec, moveX, moveZ } = this._getMoveVectors();
 
       if (this.dashActiveTimer > 0) {
@@ -1442,6 +1601,27 @@ export class CombatController {
 
     this._moveAndSlide(dt);
 
+    // Environmental Hazard check (SLAG_FOUNDRY molten lava floor channels)
+    if (!this.isDead && this.world.hazardZones && this.world.hazardZones.length > 0) {
+      this._updatePlayerBox();
+      let activeHazard = null;
+      for (const hz of this.world.hazardZones) {
+        if (this._playerBox.intersectsBox(hz.box)) {
+          activeHazard = hz;
+          break;
+        }
+      }
+      if (activeHazard) {
+        this.hazardTickTimer -= dt;
+        if (this.hazardTickTimer <= 0) {
+          this.hazardTickTimer = 0.45;
+          this.takePlayerDamage(Math.round(activeHazard.dps * 0.45), null, true);
+        }
+      } else {
+        this.hazardTickTimer = 0;
+      }
+    }
+
     const horizontalSpeed = Math.hypot(this.velocity.x, this.velocity.z);
 
     if (this.isGrounded && horizontalSpeed > 1.8 && this.dashActiveTimer <= 0) {
@@ -1478,6 +1658,7 @@ export class CombatController {
       maxHp: this.stats.maxHp,
       shield: this.shield,
       maxShield: this.stats.maxShield,
+      damageFlashRatio: Math.min(1, this.damageFlashTimer / 0.24),
       weapon: this.weapon,
       ability: this.ability,
       ammo: curAmmo,

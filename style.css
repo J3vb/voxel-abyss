@@ -1068,6 +1068,210 @@ kbd {
   color: var(--cyber-gold);
 }
 
+/* ==========================================================================
+   Phase 3: Damage Vignette, Combat Banner, Loot Comparison Card & Run Summary
+   ========================================================================== */
+
+.damage-vignette {
+  position: fixed;
+  inset: 0;
+  z-index: 8;
+  pointer-events: none;
+  opacity: 0;
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(255, 25, 55, 0) 48%,
+    rgba(255, 30, 60, 0.42) 100%
+  );
+  transition: opacity 0.08s linear;
+}
+
+.hud-combat-banner {
+  position: absolute;
+  top: 1.25rem;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--panel-bg-strong);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 0.48rem 1.25rem;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 100%, 10px 100%);
+}
+
+.combat-banner-inner {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-family: var(--font-mono);
+  font-size: 0.82rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+}
+
+.depth-chip {
+  color: var(--biome-accent);
+}
+
+.banner-divider {
+  color: var(--text-muted);
+}
+
+.enemies-chip {
+  color: #ff6b81;
+}
+
+.enemies-chip.cleared {
+  color: var(--emerald-green);
+}
+
+/* Floating Ground Gear Comparison Card */
+.loot-compare-card {
+  position: absolute;
+  top: calc(50% + 42px);
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(360px, 90vw);
+  background: rgba(9, 14, 24, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-left: 4px solid var(--neon-cyan);
+  padding: 0.8rem 0.95rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.36rem;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.8);
+  transition: opacity 0.14s ease;
+}
+
+.loot-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.loot-card-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.loot-card-delta {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding-top: 0.22rem;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.loot-card-prompts {
+  display: flex;
+  gap: 0.55rem;
+  margin-top: 0.25rem;
+}
+
+.loot-prompt-pill {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.38rem;
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  padding: 0.32rem 0.45rem;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.equip-pill kbd {
+  border-color: var(--emerald-green);
+  color: var(--emerald-green);
+}
+
+.stash-pill kbd {
+  border-color: var(--cyber-gold);
+  color: var(--cyber-gold);
+}
+
+/* Run Summary / Extraction Modal */
+.summary-window {
+  width: min(680px, 94vw);
+}
+
+.summary-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.35rem;
+}
+
+.summary-stats-row {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.65rem;
+}
+
+.summary-metric {
+  background: var(--card-surface);
+  border: 1px solid rgba(255, 255, 255, 0.11);
+  padding: 0.78rem 0.7rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.28rem;
+  text-align: center;
+}
+
+.metric-label {
+  font-family: var(--font-mono);
+  font-size: 0.62rem;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+}
+
+.metric-val {
+  font-family: var(--font-mono);
+  font-size: 1.35rem;
+  font-weight: 700;
+  color: var(--text-primary);
+}
+
+.metric-val.gold {
+  color: var(--cyber-gold);
+}
+
+.metric-val.cyan {
+  color: var(--neon-cyan);
+}
+
+.summary-loot-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  max-height: 210px;
+  overflow-y: auto;
+}
+
+.summary-loot-item {
+  background: rgba(16, 23, 36, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  padding: 0.55rem 0.8rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+}
+
+.summary-empty {
+  font-family: var(--font-mono);
+  font-size: 0.75rem;
+  color: var(--text-muted);
+  padding: 0.7rem;
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px dashed rgba(255, 255, 255, 0.12);
+  text-align: center;
+}
+
 .hidden {
   opacity: 0 !important;
   pointer-events: none !important;
@@ -1082,7 +1286,12 @@ kbd {
     grid-template-columns: 1fr;
   }
 
+  .summary-stats-row {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
   .hud-bottom-center {
     bottom: 7.3rem;
   }
 }
+
