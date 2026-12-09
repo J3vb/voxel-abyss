@@ -188,6 +188,8 @@ export class VoxelWorld {
     this._disposableTextures = new Set();
     this._animatedCallbacks = [];
     this._pointLights = [];
+    this._roomClearLights = null;
+    this._roomClearSet = null;
     this.hubController = null;
     this._roomExitSpawned = false;
 
@@ -254,6 +256,8 @@ export class VoxelWorld {
     this.hasOverclockPylon = false;
     this.isOverclockActive = false;
     this._overclockController = null;
+    this._roomClearLights = null;
+    this._roomClearSet = null;
   }
 
   _trackTexturePair(pair) {
@@ -1113,7 +1117,37 @@ export class VoxelWorld {
       this._pointLights.push({ light: pl, baseIntensity: ls.intensity });
     }
 
+    // 9. Room-clear light pool: added now at intensity 0 so spawning the Forge/Portals later
+    // never changes the scene's light count (which would force every shader to recompile).
+    this._allocateRoomClearLights();
+    this._prepareRoomClearSet(cleanDepth);
+    this._prewarmRoom();
+
     return biome;
+  }
+
+  _allocateRoomClearLights() {
+    const make = () => {
+      const pl = new THREE.PointLight(0xffffff, 0, 13, 1.45);
+      this.envGroup.add(pl);
+      return pl;
+    };
+    this._roomClearLights = { forge: make(), portals: [make(), make()] };
+  }
+
+  _takeRoomClearLight(kind, color, intensity, distance, decay) {
+    const pool = this._roomClearLights;
+    let pl = null;
+    if (pool) pl = kind === 'forge' ? pool.forge : pool.portals.shift() || null;
+    if (!pl) {
+      pl = new THREE.PointLight();
+      this.envGroup.add(pl);
+    }
+    pl.color.set(color);
+    pl.intensity = intensity;
+    pl.distance = distance;
+    pl.decay = decay;
+    return pl;
   }
 
   _addCoverBlock(x, baseY, z, w, h, d, mats) {
@@ -2242,10 +2276,13 @@ export class VoxelWorld {
   /**
    * Phase 4 Room Clear Sequence:
    * 1) Disables any unused Overclock Pylon.
-   * 2) Spawns the glowing End-of-Room **Cyber-Forge Anvil/Pedestal** right beside the Exit Rift Portal!
-   * 3) Spawns the Exit Rift Portal (plus Safe Extraction Beacon every 3rd room or Boss room) in STANDBY mode.
+   * 2) Reveals the glowing End-of-Room **Cyber-Forge Anvil/Pedestal** right beside the Exit Rift Portal!
+   * 3) Reveals the Exit Rift Portal (plus Safe Extraction Beacon every 3rd room or Boss room) in STANDBY mode.
    * 4) Once the player interacts (`E`) with the Cyber-Forge and picks 1 of 3 Blessings,
    *    `powerDownCyberForgeAndActivatePortals()` powers down the Forge and activates the Exit Portal!
+   *
+   * The Forge/Portal rigs, signs and lights are pre-built hidden in `loadDungeonRoom()` and their
+   * shaders compiled there (`_prepareRoomClearSet`), so this only adds colliders and flips visibility.
    */
   spawnRoomClearPortals(depth) {
     if (this._roomExitSpawned) return;
@@ -2253,31 +2290,17 @@ export class VoxelWorld {
 
     this.disableOverclockPylonIfUnused();
 
+    if (!this._roomClearSet) this._prepareRoomClearSet(depth);
+    const set = this._roomClearSet;
     const mats = this._activeMats;
-    const northY = 2.4;
-    const hasExtractOption = depth % 3 === 0 || depth % 5 === 0;
 
-    // 1. Build Glowing Cyber-Forge Anvil / Pedestal right beside the Exit Rift Portal
-    const forgeX = hasExtractOption ? 0.0 : -3.1;
-    const forgeZ = hasExtractOption ? -14.1 : -15.2;
-    this._buildCyberForgePedestal(forgeX, northY, forgeZ, mats);
+    // 1. Cyber-Forge Anvil / Pedestal right beside the Exit Rift Portal
+    this._buildCyberForgePedestal(set.forge, mats);
 
-    // 2. Build Exit Rift Portal(s) initially in STANDBY until the Forge Blessing is imprinted
+    // 2. Exit Rift Portal(s) initially in STANDBY until the Forge Blessing is imprinted
     this._exitPortalsController = [];
-
-    const buildPortalUnit = ({
-      x,
-      y,
-      z,
-      primaryHex,
-      secondaryHex,
-      id,
-      promptLabel,
-      activeSignLines,
-      standbySignLines,
-      iconStyle = 'CHEVRON',
-    }) => {
-      const colA = new THREE.Color(primaryHex);
+    for (const unit of set.portals) {
+      const { x, y, z } = unit.spec;
 
       this._addBox({ x, y: y + 0.2, z, w: 3.4, h: 0.4, d: 2.2, material: mats.slateMat });
       for (const side of [-1, 1]) {
@@ -2295,104 +2318,67 @@ export class VoxelWorld {
         });
       }
 
-      // Multi-ring rotating Rift Portal rig with layered additive event horizon & rising motes
-      const portalRig = this._trackRig(
-        buildRiftPortalRig({
-          radius: 1.25,
-          primaryHex,
-          secondaryHex,
-          iconStyle,
-          standbyLevel: 0.2,
-          gunmetal: mats.slateMat,
-        })
-      );
-      portalRig.root.position.set(x, y + 2.05, z);
-      this.envGroup.add(portalRig.root);
-
-      const matA = portalRig.meta.ringA;
-      const matB = portalRig.meta.ringB;
-      matA.emissiveIntensity = 0.35; // Standby until Cyber-Forge blessing is picked
-      matB.emissiveIntensity = 0.3;
-      const discMat = portalRig.meta.horizonMat;
-
-      const sign = createPortalSignSprite(standbySignLines, '#6e85ad');
-      sign.sprite.position.set(x, y + 4.1, z + 0.2);
-      this._disposableTextures.add(sign.tex);
-      this._disposableMaterials.add(sign.mat);
-      this.envGroup.add(sign.sprite);
-
-      const pl = new THREE.PointLight(colA, 1.4, 14, 1.5);
-      pl.position.set(x, y + 2.1, z + 0.6);
-      this.envGroup.add(pl);
+      unit.portalRig.root.visible = true;
+      unit.sign.sprite.visible = true;
+      unit.pl.intensity = 1.4;
 
       const portalCtrl = {
         active: false,
-        matA,
-        matB,
-        discMat,
-        sign,
-        pl,
-        primaryHex,
-        activeSignLines,
+        matA: unit.portalRig.meta.ringA,
+        matB: unit.portalRig.meta.ringB,
+        discMat: unit.portalRig.meta.horizonMat,
+        sign: unit.sign,
+        pl: unit.pl,
+        primaryHex: unit.spec.primaryHex,
+        activeSignLines: unit.spec.activeSignLines,
         interactEntry: {
-          id,
-          label: promptLabel,
+          id: unit.spec.id,
+          label: unit.spec.promptLabel,
           position: new THREE.Vector3(x, y + 1.3, z + 0.9),
           radius: 3.5,
         },
       };
       this._exitPortalsController.push(portalCtrl);
 
+      const portalRig = unit.portalRig;
       this._animatedCallbacks.push((dt, elapsed) => {
         animateRig(portalRig, { active: portalCtrl.active, time: elapsed }, dt);
       });
-    };
-
-    const nextDepth = depth + 1;
-    const nextBiome = BIOMES[getBiomeKeyForDepth(nextDepth)];
-    const isNextBoss = nextDepth % 5 === 0;
-    const nextTitle = isNextBoss
-      ? `SECTOR BOSS // DEPTH ${nextDepth}`
-      : `EXIT RIFT // DEPTH ${nextDepth}`;
-
-    buildPortalUnit({
-      x: hasExtractOption ? -4.4 : 2.2,
-      y: northY,
-      z: hasExtractOption ? -17.1 : -16.6,
-      primaryHex: isNextBoss ? '#ff3d57' : nextBiome.accentColor,
-      secondaryHex: '#ffffff',
-      id: 'NEXT_DEPTH_PORTAL',
-      promptLabel: isNextBoss
-        ? `CONFRONT SECTOR BOSS AT DEPTH ${nextDepth} // ${nextBiome.id}`
-        : `DESCEND TO DEPTH ${nextDepth} // ${nextBiome.id}`,
-      activeSignLines: [nextTitle, `[E] ${nextBiome.name}`],
-      iconStyle: isNextBoss ? 'SKULL' : 'CHEVRON',
-      standbySignLines: [`${nextTitle} [LOCKED]`, 'IMPRINT CYBER-FORGE BLESSING FIRST'],
-    });
-
-    if (hasExtractOption) {
-      buildPortalUnit({
-        x: 4.4,
-        y: northY,
-        z: -17.1,
-        primaryHex: '#ffb800',
-        secondaryHex: '#00f2ff',
-        id: 'EXTRACT_HUB_PORTAL',
-        promptLabel: 'EXTRACT & BANK LOOT TO NEXUS STATION',
-        activeSignLines: ['SAFE EXTRACTION BEACON', '[E] BANK LOOT & RETURN TO HUB'],
-      iconStyle: 'BEACON',
-        standbySignLines: ['EXTRACTION BEACON [STANDBY]', 'IMPRINT CYBER-FORGE BLESSING FIRST'],
-      });
     }
+
+    this._popIn([
+      set.forge.rig.root,
+      set.forge.sign.sprite,
+      ...set.portals.flatMap((u) => [u.portalRig.root, u.sign.sprite]),
+    ]);
   }
 
   /**
-   * Builds the 3D Voxel Cyber-Forge Anvil/Pedestal with floating holographic crystal prism & golden/cyan glow.
+   * Pre-builds the room-clear Forge + Exit Portal rigs, signs and lights hidden (lights at
+   * intensity 0), so revealing them later allocates no materials and compiles no shaders.
    */
-  _buildCyberForgePedestal(x, y, z, mats) {
-    this.isCyberForgeActive = true;
-    this.isCyberForgeClaimed = false;
+  _prepareRoomClearSet(depth) {
+    const mats = this._activeMats;
+    const northY = 2.4;
+    const hasExtractOption = depth % 3 === 0 || depth % 5 === 0;
 
+    const addHidden = (obj) => {
+      obj.visible = false;
+      this.envGroup.add(obj);
+      return obj;
+    };
+    const makeSign = (lines, color, x, y, z) => {
+      const sign = createPortalSignSprite(lines, color);
+      sign.sprite.position.set(x, y, z);
+      this._disposableTextures.add(sign.tex);
+      this._disposableMaterials.add(sign.mat);
+      addHidden(sign.sprite);
+      return sign;
+    };
+
+    // Cyber-Forge Anvil
+    const fx = hasExtractOption ? 0.0 : -3.1;
+    const fz = hasExtractOption ? -14.1 : -15.2;
     const forgeGold = new THREE.Color('#ffb800');
     const forgeCyan = new THREE.Color('#00f2ff');
 
@@ -2414,6 +2400,167 @@ export class VoxelWorld {
         roughness: 0.15,
       })
     );
+    const haloMat = this._trackMaterial(
+      new THREE.MeshBasicMaterial({
+        color: forgeGold,
+        transparent: true,
+        opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+      })
+    );
+    const forgeRig = this._trackRig(
+      buildForgeAnvilRig({
+        carbon: anvilCarbonMat,
+        gunmetal: anvilDarkMat,
+        glow: forgeGlowMat,
+        crystal: holoCrystalMat,
+        halo: haloMat,
+      })
+    );
+    forgeRig.root.position.set(fx, northY, fz);
+    addHidden(forgeRig.root);
+
+    const forgeLight = this._takeRoomClearLight('forge', forgeGold, 0, 13, 1.45);
+    forgeLight.position.set(fx, northY + 2.1, fz + 0.4);
+
+    const forgeSign = makeSign(
+      ['CYBER-FORGE ANVIL // READY', '[E] DRAFT 1 OF 3 BLESSINGS'],
+      '#ffb800',
+      fx,
+      northY + 3.15,
+      fz
+    );
+
+    // Exit Rift Portal(s)
+    const nextDepth = depth + 1;
+    const nextBiome = BIOMES[getBiomeKeyForDepth(nextDepth)];
+    const isNextBoss = nextDepth % 5 === 0;
+    const nextTitle = isNextBoss
+      ? `SECTOR BOSS // DEPTH ${nextDepth}`
+      : `EXIT RIFT // DEPTH ${nextDepth}`;
+
+    const specs = [
+      {
+        x: hasExtractOption ? -4.4 : 2.2,
+        y: northY,
+        z: hasExtractOption ? -17.1 : -16.6,
+        primaryHex: isNextBoss ? '#ff3d57' : nextBiome.accentColor,
+        secondaryHex: '#ffffff',
+        id: 'NEXT_DEPTH_PORTAL',
+        promptLabel: isNextBoss
+          ? `CONFRONT SECTOR BOSS AT DEPTH ${nextDepth} // ${nextBiome.id}`
+          : `DESCEND TO DEPTH ${nextDepth} // ${nextBiome.id}`,
+        activeSignLines: [nextTitle, `[E] ${nextBiome.name}`],
+        iconStyle: isNextBoss ? 'SKULL' : 'CHEVRON',
+        standbySignLines: [`${nextTitle} [LOCKED]`, 'IMPRINT CYBER-FORGE BLESSING FIRST'],
+      },
+    ];
+    if (hasExtractOption) {
+      specs.push({
+        x: 4.4,
+        y: northY,
+        z: -17.1,
+        primaryHex: '#ffb800',
+        secondaryHex: '#00f2ff',
+        id: 'EXTRACT_HUB_PORTAL',
+        promptLabel: 'EXTRACT & BANK LOOT TO NEXUS STATION',
+        activeSignLines: ['SAFE EXTRACTION BEACON', '[E] BANK LOOT & RETURN TO HUB'],
+        iconStyle: 'BEACON',
+        standbySignLines: ['EXTRACTION BEACON [STANDBY]', 'IMPRINT CYBER-FORGE BLESSING FIRST'],
+      });
+    }
+
+    const portals = specs.map((spec) => {
+      const { x, y, z } = spec;
+      // Multi-ring rotating Rift Portal rig with layered additive event horizon & rising motes
+      const portalRig = this._trackRig(
+        buildRiftPortalRig({
+          radius: 1.25,
+          primaryHex: spec.primaryHex,
+          secondaryHex: spec.secondaryHex,
+          iconStyle: spec.iconStyle,
+          standbyLevel: 0.2,
+          gunmetal: mats.slateMat,
+        })
+      );
+      portalRig.root.position.set(x, y + 2.05, z);
+      portalRig.meta.ringA.emissiveIntensity = 0.35; // Standby until Cyber-Forge blessing is picked
+      portalRig.meta.ringB.emissiveIntensity = 0.3;
+      addHidden(portalRig.root);
+
+      const sign = makeSign(spec.standbySignLines, '#6e85ad', x, y + 4.1, z + 0.2);
+
+      const pl = this._takeRoomClearLight('portal', new THREE.Color(spec.primaryHex), 0, 14, 1.5);
+      pl.position.set(x, y + 2.1, z + 0.6);
+
+      return { spec, portalRig, sign, pl };
+    });
+
+    this._roomClearSet = {
+      depth,
+      forge: {
+        x: fx,
+        y: northY,
+        z: fz,
+        rig: forgeRig,
+        sign: forgeSign,
+        light: forgeLight,
+        anvilDarkMat,
+        forgeGlowMat,
+      },
+      portals,
+    };
+  }
+
+  /**
+   * Compiles every shader the current room can need (including the hidden room-clear set)
+   * and uploads its sign textures, so nothing compiles mid-combat.
+   */
+  _prewarmRoom() {
+    const set = this._roomClearSet;
+    if (set) {
+      this.renderer.initTexture(set.forge.sign.tex);
+      for (const u of set.portals) this.renderer.initTexture(u.sign.tex);
+    }
+    // Compile against the composer's render target: the scene is drawn into it (linear, no tone
+    // mapping), so compiling straight to the canvas would build the wrong shader variants.
+    const prevTarget = this.renderer.getRenderTarget();
+    this.renderer.setRenderTarget(this.composer.readBuffer);
+    this.renderer.compile(this.scene, this.camera);
+    this.renderer.setRenderTarget(prevTarget);
+  }
+
+  /**
+   * Fast ease-out scale-up for freshly revealed objects (visual only).
+   */
+  _popIn(objects, duration = 0.35) {
+    const entries = objects.map((obj) => ({ obj, base: obj.scale.clone() }));
+    for (const e of entries) e.obj.scale.multiplyScalar(0.01);
+    let t = 0;
+    const cb = (dt) => {
+      if (t >= duration) return;
+      t = Math.min(duration, t + dt);
+      const k = 1 - Math.pow(1 - t / duration, 3);
+      const s = 0.01 + 0.99 * k;
+      for (const e of entries) e.obj.scale.copy(e.base).multiplyScalar(s);
+      if (t >= duration) {
+        const idx = this._animatedCallbacks.indexOf(cb);
+        if (idx !== -1) this._animatedCallbacks.splice(idx, 1);
+      }
+    };
+    this._animatedCallbacks.push(cb);
+  }
+
+  /**
+   * Reveals the pre-built 3D Voxel Cyber-Forge Anvil/Pedestal (floating holographic crystal prism
+   * & golden/cyan glow) and adds its colliding base boxes and interact prompt.
+   */
+  _buildCyberForgePedestal(forge, mats) {
+    this.isCyberForgeActive = true;
+    this.isCyberForgeClaimed = false;
+
+    const { x, y, z, anvilDarkMat, forgeGlowMat } = forge;
 
     // Stepped Voxel Cyber-Anvil Base + Horned Anvil Top Table
     this._addBox({ x, y: y + 0.18, z, w: 2.1, h: 0.36, d: 1.5, material: mats.slateMat });
@@ -2445,43 +2592,10 @@ export class VoxelWorld {
       castShadow: false,
     });
 
-    // Anvil horn, heel, rivets, coolant pipes, ember vents + floating holographic Blessing prism rig
-    const haloMat = this._trackMaterial(
-      new THREE.MeshBasicMaterial({
-        color: forgeGold,
-        transparent: true,
-        opacity: 0.9,
-        blending: THREE.AdditiveBlending,
-        depthWrite: false,
-      })
-    );
-    const forgeRig = this._trackRig(
-      buildForgeAnvilRig({
-        carbon: anvilCarbonMat,
-        gunmetal: anvilDarkMat,
-        glow: forgeGlowMat,
-        crystal: holoCrystalMat,
-        halo: haloMat,
-      })
-    );
-    forgeRig.root.position.set(x, y, z);
-    this.envGroup.add(forgeRig.root);
-    const holoGroup = forgeRig.pivots.holo;
-    const prismMesh = forgeRig.meta.prismMesh;
-    const haloMesh = forgeRig.pivots.halo;
-
-    const forgeLight = new THREE.PointLight(forgeGold, 7.5, 13, 1.45);
-    forgeLight.position.set(x, y + 2.1, z + 0.4);
-    this.envGroup.add(forgeLight);
-
-    const sign = createPortalSignSprite(
-      ['CYBER-FORGE ANVIL // READY', '[E] DRAFT 1 OF 3 BLESSINGS'],
-      '#ffb800'
-    );
-    sign.sprite.position.set(x, y + 3.15, z);
-    this._disposableTextures.add(sign.tex);
-    this._disposableMaterials.add(sign.mat);
-    this.envGroup.add(sign.sprite);
+    const forgeRig = forge.rig;
+    forgeRig.root.visible = true;
+    forge.sign.sprite.visible = true;
+    forge.light.intensity = 7.5;
 
     const interactEntry = {
       id: 'CYBER_FORGE_PEDESTAL',
@@ -2493,11 +2607,11 @@ export class VoxelWorld {
 
     this._cyberForgeController = {
       forgeGlowMat,
-      holoGroup,
-      prismMesh,
-      haloMesh,
-      forgeLight,
-      sign,
+      holoGroup: forgeRig.pivots.holo,
+      prismMesh: forgeRig.meta.prismMesh,
+      haloMesh: forgeRig.pivots.halo,
+      forgeLight: forge.light,
+      sign: forge.sign,
       interactEntry,
     };
 
