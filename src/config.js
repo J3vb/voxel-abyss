@@ -144,3 +144,117 @@ export const STARTER_WEAPON_ORDER = Object.freeze([
   'ARC_SCATTERGUN',
   'RAIL_REVOLVER',
 ]);
+
+// ============================================================================
+// Phase 4.5: Exponential Difficulty Scaling, Elite Affixes, Room Templates & Biome Spawn Tables
+// ============================================================================
+
+export const MAX_CRIT_CHANCE = 0.85;
+
+export const DIFFICULTY_SCALING = Object.freeze({
+  hpExponentBase: 1.26,
+  dmgExponentBase: 1.14,
+  projSpeedPerDepth: 0.035,
+  maxProjSpeedMult: 1.55,
+  eliteAffixStartDepth: 4,
+  staggeredWaveStartDepth: 4,
+  minPlayerSpawnClearance: 10.0,
+  warpInDuration: 0.8,
+});
+
+export function getEnemyHpMultiplier(depth = 1) {
+  return Math.pow(DIFFICULTY_SCALING.hpExponentBase, Math.max(0, depth - 1));
+}
+
+export function getEnemyDmgMultiplier(depth = 1) {
+  return Math.pow(DIFFICULTY_SCALING.dmgExponentBase, Math.max(0, depth - 1));
+}
+
+export function getEnemyProjectileSpeedMultiplier(depth = 1) {
+  return Math.min(
+    DIFFICULTY_SCALING.maxProjSpeedMult,
+    1 + Math.max(0, depth - 1) * DIFFICULTY_SCALING.projSpeedPerDepth
+  );
+}
+
+export const ELITE_AFFIXES = Object.freeze({
+  SHIELDED: {
+    id: 'SHIELDED',
+    label: 'SHIELDED',
+    color: '#29b6f6',
+    shieldRatio: 0.6,
+  },
+  HASTED: {
+    id: 'HASTED',
+    label: 'HASTED',
+    color: '#ffee58',
+    speedMult: 1.35,
+    attackSpeedMult: 1.35,
+  },
+  VOLATILE: {
+    id: 'VOLATILE',
+    label: 'VOLATILE',
+    color: '#ff5722',
+    fuseTime: 1.2,
+    blastRadius: 4.6,
+  },
+  BULWARK: {
+    id: 'BULWARK',
+    label: 'BULWARK',
+    color: '#b388ff',
+    frontalReduction: 0.35,
+  },
+});
+
+export const ELITE_AFFIX_IDS = Object.freeze(Object.keys(ELITE_AFFIXES));
+
+export const ROOM_TEMPLATES = Object.freeze([
+  'CENTRAL_CORE',
+  'TWIN_CATWALKS',
+  'PILLAR_LABYRINTH',
+  'SUNKEN_ARENA',
+  'TIERED_FORTRESS',
+]);
+
+export const ROOM_TEMPLATE_LABELS = Object.freeze({
+  CENTRAL_CORE: 'CENTRAL CORE',
+  TWIN_CATWALKS: 'TWIN CATWALKS',
+  PILLAR_LABYRINTH: 'PILLAR LABYRINTH',
+  SUNKEN_ARENA: 'SUNKEN ARENA',
+  TIERED_FORTRESS: 'TIERED FORTRESS',
+});
+
+/**
+ * Biome-specific enemy spawn weight tables giving each sector a distinct signature rhythm:
+ * - DATA_VAULT:     Aegis Support Orb + Hover Drones + Laser Turrets
+ * - ALIEN_SANCTUM:  Phase Blinkers + Stalker Hounds + Hover Drones
+ * - SLAG_FOUNDRY:   Slag Bombardiers + Laser Turrets + Hover Drones
+ * - REACTOR_CORE:   Shock Spider packs + Phase Blinkers + Aegis Support Orbs + Slag Bombardiers
+ */
+export const BIOME_SPAWN_TABLES = Object.freeze({
+  DATA_VAULT: [
+    { type: 'AEGIS_ORB', weight: 28 },
+    { type: 'HOVER_DRONE', weight: 32 },
+    { type: 'LASER_TURRET', weight: 24 },
+    { type: 'STALKER_HOUND', weight: 16 },
+  ],
+  ALIEN_SANCTUM: [
+    { type: 'PHASE_BLINKER', weight: 38 },
+    { type: 'STALKER_HOUND', weight: 32 },
+    { type: 'HOVER_DRONE', weight: 18 },
+    { type: 'AEGIS_ORB', weight: 12 },
+  ],
+  SLAG_FOUNDRY: [
+    { type: 'SLAG_BOMBARDIER', weight: 38 },
+    { type: 'LASER_TURRET', weight: 24 },
+    { type: 'HOVER_DRONE', weight: 20 },
+    { type: 'STALKER_HOUND', weight: 18 },
+  ],
+  REACTOR_CORE: [
+    { type: 'SHOCK_SPIDER', weight: 42 },
+    { type: 'PHASE_BLINKER', weight: 22 },
+    { type: 'AEGIS_ORB', weight: 18 },
+    { type: 'SLAG_BOMBARDIER', weight: 18 },
+  ],
+});
+

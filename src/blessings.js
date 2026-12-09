@@ -111,9 +111,9 @@ export const BLESSING_CATALOG = Object.freeze({
     shortCode: 'SIPH',
     iconSvg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3l7 4v6c0 4.5-3 7.5-7 8-4-.5-7-3.5-7-8V7l7-4z"/><path d="M12 8v8M8 12h8"/></svg>`,
     formatDesc(nextLevel) {
-      const shieldRestore = 15 + (nextLevel - 1) * 8;
-      const hastePct = 15 + (nextLevel - 1) * 8;
-      return `Kills restore <strong>${shieldRestore} Shield</strong> and grant <strong>+${hastePct}%</strong> movement speed &amp; fire rate for <strong>4s</strong>.`;
+      const { shieldRestore, hastePct } = computeVampiricSiphonStats(nextLevel);
+      const drNote = nextLevel > 2 ? ' <em>(diminishing above LVL 2)</em>' : '';
+      return `Kills restore <strong>${shieldRestore} Shield</strong>${drNote} and grant <strong>+${hastePct}%</strong> movement speed &amp; fire rate for <strong>4s</strong>.`;
     },
   },
 
@@ -179,8 +179,8 @@ export const BLESSING_CATALOG = Object.freeze({
     shortCode: 'GLAC',
     iconSvg: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="12,2 19,9 12,22 5,9"/><line x1="5" y1="9" x2="19" y2="9"/></svg>`,
     formatDesc(nextLevel) {
-      const critBonus = 15 + (nextLevel - 1) * 10;
-      return `Imbues rounds with deep Cryo frost (<strong>45% slow</strong>) and grants <strong>+${critBonus}%</strong> Critical Chance against chilled foes.`;
+      const critBonus = 15 + (nextLevel - 1) * 8;
+      return `Imbues rounds with deep Cryo frost (<strong>45% slow</strong>) and grants <strong>+${critBonus}%</strong> Critical Chance against chilled foes (85% max Crit cap).`;
     },
   },
 
@@ -409,4 +409,30 @@ export function applyBlessing(blessingId) {
 
 export function resetRunBlessings() {
   activeBlessingManager.resetRun();
+}
+
+/**
+ * Computes Vampiric Siphon Shield restore & Haste % with diminishing returns above stack 2
+ * so runaway shield sustain cannot trivialize deeper exponential depths.
+ */
+export function computeVampiricSiphonStats(stacks = 0) {
+  if (stacks <= 0) {
+    return { shieldRestore: 0, hastePct: 0, hasteMult: 1.0 };
+  }
+  if (stacks === 1) {
+    return { shieldRestore: 12, hastePct: 12, hasteMult: 1.12 };
+  }
+  if (stacks === 2) {
+    return { shieldRestore: 18, hastePct: 18, hasteMult: 1.18 };
+  }
+  const extra = stacks - 2;
+  const drBonusShield = Math.round(8 * (1 - Math.pow(0.55, extra)));
+  const drBonusHaste = Math.round(7 * (1 - Math.pow(0.55, extra)));
+  const shieldRestore = Math.min(26, 18 + drBonusShield);
+  const hastePct = Math.min(25, 18 + drBonusHaste);
+  return {
+    shieldRestore,
+    hastePct,
+    hasteMult: 1 + hastePct / 100,
+  };
 }

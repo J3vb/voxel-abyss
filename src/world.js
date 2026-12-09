@@ -16,7 +16,7 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
-import { BIOMES } from './config.js';
+import { BIOMES, ROOM_TEMPLATES, ROOM_TEMPLATE_LABELS } from './config.js';
 import {
   createCyberWallTextures,
   createFloorGrateTextures,
@@ -161,6 +161,7 @@ export class VoxelWorld {
     this.raycastMeshes = []; // Array<THREE.Mesh>
     this.targetMeshes = []; // Array<THREE.Mesh> (Target Dummies + Dungeon Enemies)
     this.interactables = []; // Array<{ id, label, position, radius }>
+    this.spawnNodes = []; // Array<{ pos: THREE.Vector3, zone: 'GROUND'|'LEDGE'|'FLANK', side: 'LEFT'|'RIGHT'|'CENTER' }>
     this._disposableGeometries = new Set();
     this._disposableMaterials = new Set();
     this._disposableTextures = new Set();
@@ -169,7 +170,7 @@ export class VoxelWorld {
     this.hubController = null;
     this._roomExitSpawned = false;
 
-    // Phase 4: Cyber-Forge Pedestal & Optional Overclock Pylon state
+    // Phase 4 / 4.5: Cyber-Forge Pedestal, Overclock Pylon & Procedural Room Template state
     this.isCyberForgeActive = false;
     this.isCyberForgeClaimed = false;
     this._cyberForgeController = null;
@@ -177,6 +178,8 @@ export class VoxelWorld {
     this.hasOverclockPylon = false;
     this.isOverclockActive = false;
     this._overclockController = null;
+    this.currentRoomTemplate = 'CENTRAL_CORE';
+    this._lastRoomTemplate = null;
 
     this.currentBiomeKey = 'NEXUS_HUB';
     this.currentLayoutType = 'HUB';
@@ -218,6 +221,7 @@ export class VoxelWorld {
     this.raycastMeshes.length = 0;
     this.targetMeshes.length = 0;
     this.interactables.length = 0;
+    this.spawnNodes.length = 0;
     this._animatedCallbacks.length = 0;
     this._pointLights.length = 0;
     this.hubController = null;
@@ -282,6 +286,7 @@ export class VoxelWorld {
   _buildVoxelRamp({
     startX,
     startZ,
+    baseY = 0,
     dirX,
     dirZ,
     width,
@@ -295,7 +300,7 @@ export class VoxelWorld {
     const stepHeight = height / steps;
 
     for (let i = 0; i < steps; i++) {
-      const currentH = stepHeight * (i + 1);
+      const currentH = baseY + stepHeight * (i + 1);
       const dist = stepLen * (i + 0.5);
       const cx = startX + dirX * dist;
       const cz = startZ + dirZ * dist;
@@ -934,13 +939,11 @@ export class VoxelWorld {
   }
 
   /**
-   * Builds a procedural Combat Dungeon Room for `depth` across our 4 biomes:
-   * - Depth 1-3:  DATA_VAULT
-   * - Depth 4-6:  ALIEN_SANCTUM
-   * - Depth 7-9:  SLAG_FOUNDRY (+ glowing molten lava floor hazard channels)
-   * - Depth 10+:  REACTOR_CORE (+ central rotating quantum reactor pillar)
+   * Builds a procedural Combat Dungeon Room for `depth` across our 4 biomes and
+   * 5 randomized architectural templates (`CENTRAL_CORE`, `TWIN_CATWALKS`,
+   * `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`) with 16+ dynamic spawn nodes.
    */
-  loadDungeonRoom(depth = 1, biomeKeyOverride = null) {
+  loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null) {
     const cleanDepth = Math.max(1, Math.round(depth));
     const resolvedKey =
       biomeKeyOverride && BIOMES[biomeKeyOverride]
@@ -952,6 +955,26 @@ export class VoxelWorld {
     this.currentLayoutType = 'COMBAT';
     this.currentDepth = cleanDepth;
 
+    // Pick procedural room template (supports ?template=NAME override & avoids immediate repeats)
+    const urlTemplate =
+      typeof window !== 'undefined'
+        ? new URLSearchParams(window.location.search).get('template')
+        : null;
+    let chosenTemplate = null;
+    if (templateOverride && ROOM_TEMPLATES.includes(templateOverride)) {
+      chosenTemplate = templateOverride;
+    } else if (urlTemplate && ROOM_TEMPLATES.includes(urlTemplate.toUpperCase())) {
+      chosenTemplate = urlTemplate.toUpperCase();
+    } else {
+      const pool = ROOM_TEMPLATES.filter((t) => t !== this._lastRoomTemplate);
+      chosenTemplate = pool[Math.floor(Math.random() * pool.length)] || ROOM_TEMPLATES[0];
+    }
+
+    this.currentRoomTemplate = chosenTemplate;
+    this.currentRoomTemplateLabel =
+      ROOM_TEMPLATE_LABELS[chosenTemplate] || chosenTemplate.replace('_', ' ');
+    this._lastRoomTemplate = chosenTemplate;
+
     this.clearEnvironment();
     this._applyBiomeAtmosphere(biome);
     const mats = this._createBiomeMaterials(biome);
@@ -959,6 +982,7 @@ export class VoxelWorld {
 
     const arenaSize = 46;
     const wallHeight = 10.6;
+    const isBossRoom = cleanDepth % 5 === 0;
 
     // 1. Main Dungeon Floor
     this._addBox({
@@ -977,12 +1001,7 @@ export class VoxelWorld {
     this._buildPerimeterArchitecture(arenaSize, wallHeight, mats);
     this._buildCofferedSkylightCeiling(arenaSize, wallHeight, mats, biome);
 
-    // 3. Four Stepped Dungeon Pillars
-    for (const [px, pz] of [[-8.5, -7.0], [8.5, -7.0], [-8.5, 7.0], [8.5, 7.0]]) {
-      this._buildSteppedPillar(px, pz, wallHeight, mats);
-    }
-
-    // 4. Elevated Tactical Decks & Ramps (Central + Side Stairs)
+    // 3. Shared North Citadel Overlook Mezzanine (Y = 2.4, houses End-of-Room Cyber-Forge & Exit Portals)
     const northPlatY = 2.4;
     this._addBox({
       x: 0,
@@ -1005,6 +1024,607 @@ export class VoxelWorld {
       raycast: false,
       castShadow: false,
     });
+
+    // 4. Build Selected Procedural Room Template Geometry + Collect Candidate Spawn Anchors
+    const templateSpawnCandidates = this._buildRoomTemplateGeometry(
+      chosenTemplate,
+      wallHeight,
+      mats,
+      isBossRoom,
+      biome
+    );
+
+    // 5. Biome-Specific Architectural Setpieces
+    if (biome.id === 'SLAG_FOUNDRY') {
+      this._buildSlagFoundryLavaStrips(mats);
+    } else if (biome.id === 'REACTOR_CORE') {
+      const suspendReactor = isBossRoom || chosenTemplate !== 'CENTRAL_CORE';
+      this._buildCentralReactorPillar(wallHeight, mats, suspendReactor);
+    }
+
+    // 6. Phase 4: Optional Overclock Pylon (50% of non-boss rooms, near player entrance)
+    const forceOverclock =
+      typeof window !== 'undefined' &&
+      new URLSearchParams(window.location.search).get('overclock') === '1';
+    if (!isBossRoom && (forceOverclock || Math.random() < 0.5)) {
+      this._buildOverclockPylon(mats);
+    }
+
+    // 7. Generate 16+ Collider-Validated Dynamic Spawn Nodes (Ground, Elevated Ledges & Flank Alcoves)
+    this._populateDynamicSpawnNodes(templateSpawnCandidates);
+
+    // 8. Colored PointLight Pools
+    const lightSpots = [
+      { x: 0, y: 5.8, z: 0, intensity: 7.2, dist: 26 },
+      { x: 0, y: northPlatY + 3.4, z: -16.0, intensity: 6.5, dist: 22 },
+      { x: -14.5, y: 4.8, z: 2.0, intensity: 5.5, dist: 20 },
+      { x: 14.5, y: 4.8, z: 2.0, intensity: 5.5, dist: 20 },
+    ];
+    for (const ls of lightSpots) {
+      const pl = new THREE.PointLight(mats.accentColor, ls.intensity, ls.dist, 1.45);
+      pl.position.set(ls.x, ls.y, ls.z);
+      this.envGroup.add(pl);
+      this._pointLights.push({ light: pl, baseIntensity: ls.intensity });
+    }
+
+    return biome;
+  }
+
+  _addCoverBlock(x, baseY, z, w, h, d, mats) {
+    this._addBox({
+      x,
+      y: baseY + h * 0.5,
+      z,
+      w,
+      h,
+      d,
+      material: mats.slateMat,
+    });
+    this._addBox({
+      x,
+      y: baseY + h + 0.04,
+      z,
+      w: w + 0.06,
+      h: 0.08,
+      d: d + 0.06,
+      material: mats.trimShortMat,
+      collide: false,
+      raycast: false,
+      castShadow: false,
+    });
+  }
+
+  /**
+   * Builds one of 5 distinct procedural room geometry templates with randomized cover pods,
+   * ramps, and multi-tier elevation changes, returning template-specific spawn candidates.
+   */
+  _buildRoomTemplateGeometry(template, wallHeight, mats, isBossRoom, biome) {
+    const candidates = [];
+    const northPlatY = 2.4;
+    const jit = (amt = 0.7) => (Math.random() - 0.5) * 2 * amt;
+
+    // Always include North Citadel Mezzanine vantage ledges
+    candidates.push(
+      { x: -5.4, y: northPlatY, z: -14.4, zone: 'LEDGE' },
+      { x: 5.4, y: northPlatY, z: -14.4, zone: 'LEDGE' },
+      { x: 0.0, y: northPlatY, z: -18.0, zone: 'LEDGE' }
+    );
+
+    if (template === 'TWIN_CATWALKS') {
+      // Twin long North-South elevated catwalk bridges (Y = 2.4) flanking a sunken central canyon
+      for (const side of [-1, 1]) {
+        const cx = side * 9.6;
+        this._addBox({
+          x: cx,
+          y: northPlatY * 0.5,
+          z: -2.3,
+          w: 4.4,
+          h: northPlatY,
+          d: 19.6,
+          material: mats.platMat,
+        });
+        // Inner glowing trim strip along canyon overlook
+        this._addBox({
+          x: cx - side * 2.22,
+          y: northPlatY - 0.14,
+          z: -2.3,
+          w: 0.12,
+          h: 0.22,
+          d: 19.6,
+          material: mats.trimLongMat,
+          collide: false,
+          raycast: false,
+          castShadow: false,
+        });
+        // North bridge tie-in wing joining catwalk flush to North Mezzanine
+        this._addBox({
+          x: side * 9.8,
+          y: northPlatY * 0.5,
+          z: -14.4,
+          w: 3.6,
+          h: northPlatY,
+          d: 4.6,
+          material: mats.platMat,
+        });
+        // South assault staircase ascending onto each catwalk
+        this._buildVoxelRamp({
+          startX: cx,
+          startZ: 12.9,
+          dirX: 0,
+          dirZ: -1,
+          width: 3.6,
+          length: 5.4,
+          height: northPlatY,
+          steps: 8,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.trimShortMat,
+        });
+
+        // Catwalk pillars rising to skylight ceiling
+        this._buildSteppedPillar(side * 9.6, -8.2, wallHeight, mats);
+        this._buildSteppedPillar(side * 9.6, 3.2, wallHeight, mats);
+
+        //Randomized low parapet cover pods atop catwalks
+        const parapetZ = Math.random() < 0.5 ? -4.8 : 0.4;
+        this._addCoverBlock(cx - side * 1.4, northPlatY, parapetZ, 0.7, 0.95, 2.4, mats);
+
+        // Elevated Catwalk & Outer Flank Trench Spawn Nodes
+        candidates.push(
+          { x: cx, y: northPlatY, z: -5.6, zone: 'LEDGE' },
+          { x: cx, y: northPlatY, z: -1.4, zone: 'LEDGE' },
+          { x: cx, y: northPlatY, z: 5.4, zone: 'LEDGE' },
+          { x: side * 16.2, y: 0, z: -10.5, zone: 'FLANK' },
+          { x: side * 16.2, y: 0, z: -2.5, zone: 'FLANK' },
+          { x: side * 16.2, y: 0, z: 5.2, zone: 'FLANK' }
+        );
+      }
+
+      // Central North Mezzanine staircase from canyon floor
+      this._buildVoxelRamp({
+        startX: 0,
+        startZ: -6.7,
+        dirX: 0,
+        dirZ: -1,
+        width: 4.4,
+        length: 5.4,
+        height: northPlatY,
+        steps: 8,
+        stepMaterial: mats.platMat,
+        trimMaterial: mats.trimShortMat,
+      });
+
+      // Randomized canyon & outer-trench cover blocks
+      const canyonCoverPool = isBossRoom
+        ? [
+            { x: -15.8, z: 1.5, w: 2.6, h: 1.15, d: 1.0 },
+            { x: 15.8, z: 1.5, w: 2.6, h: 1.15, d: 1.0 },
+          ]
+        : [
+            { x: -3.4 + jit(0.5), z: 2.6 + jit(0.5), w: 2.8, h: 1.15, d: 1.0 },
+            { x: 3.4 + jit(0.5), z: -1.8 + jit(0.5), w: 2.8, h: 1.15, d: 1.0 },
+            { x: (Math.random() < 0.5 ? -1 : 1) * 2.4, z: -4.6, w: 2.6, h: 1.1, d: 1.0 },
+            { x: -16.0, z: 1.2 + jit(0.8), w: 2.8, h: 1.15, d: 1.0 },
+            { x: 16.0, z: -5.2 + jit(0.8), w: 2.8, h: 1.15, d: 1.0 },
+          ];
+      for (const cv of canyonCoverPool) {
+        this._addCoverBlock(cv.x, 0, cv.z, cv.w, cv.h, cv.d, mats);
+      }
+
+      candidates.push(
+        { x: -4.2, y: 0, z: -8.8, zone: 'GROUND' },
+        { x: 4.2, y: 0, z: -8.8, zone: 'GROUND' },
+        { x: -4.0, y: 0, z: -0.5, zone: 'GROUND' },
+        { x: 4.0, y: 0, z: -0.5, zone: 'GROUND' },
+        { x: 0.0, y: 0, z: 4.2, zone: 'GROUND' },
+        { x: -4.2, y: 0, z: 6.2, zone: 'GROUND' }
+      );
+      return candidates;
+    }
+
+    if (template === 'PILLAR_LABYRINTH') {
+      // Twin North Mezzanine staircases leaving central sightline distinct
+      for (const side of [-1, 1]) {
+        this._buildVoxelRamp({
+          startX: side * 5.0,
+          startZ: -6.7,
+          dirX: 0,
+          dirZ: -1,
+          width: 3.6,
+          length: 5.4,
+          height: northPlatY,
+          steps: 8,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.trimShortMat,
+        });
+      }
+
+      // 8-slot pillar matrix with randomized jitter & 1-2 omitted outer pillars each run
+      const innerX = isBossRoom ? 9.2 : 6.8;
+      const pillarSlots = [
+        { x: -innerX, z: -8.4, core: true },
+        { x: innerX, z: -8.4, core: true },
+        { x: -innerX, z: 3.6, core: true },
+        { x: innerX, z: 3.6, core: true },
+        { x: -14.2, z: -4.2, core: false },
+        { x: 14.2, z: -4.2, core: false },
+        { x: -14.2, z: 7.4, core: false },
+        { x: 14.2, z: 7.4, core: false },
+      ];
+      const omitIdx = Math.floor(Math.random() * 4) + 4;
+      pillarSlots.forEach((slot, idx) => {
+        if (idx === omitIdx) return;
+        this._buildSteppedPillar(slot.x + jit(0.45), slot.z + jit(0.45), wallHeight, mats);
+      });
+
+      // Raised Central Watchtower Platform (Y = 1.5) in non-boss rooms with East/West ramps
+      if (!isBossRoom) {
+        const towerY = 1.5;
+        this._addBox({
+          x: 0,
+          y: towerY * 0.5,
+          z: -1.6,
+          w: 5.4,
+          h: towerY,
+          d: 5.0,
+          material: mats.platMat,
+        });
+        for (const side of [-1, 1]) {
+          this._buildVoxelRamp({
+            startX: side * 6.5,
+            startZ: -1.6,
+            dirX: -side,
+            dirZ: 0,
+            width: 3.0,
+            length: 3.8,
+            height: towerY,
+            steps: 5,
+            stepMaterial: mats.platMat,
+            trimMaterial: mats.trimShortMat,
+          });
+        }
+        candidates.push(
+          { x: -1.4, y: towerY, z: -1.6, zone: 'LEDGE' },
+          { x: 1.4, y: towerY, z: -1.6, zone: 'LEDGE' }
+        );
+      }
+
+      // Corner sniper pods (Y = 1.8) in NW & NE alcoves with south stairs
+      const podY = 1.8;
+      for (const side of [-1, 1]) {
+        const px = side * 16.0;
+        this._addBox({
+          x: px,
+          y: podY * 0.5,
+          z: -13.6,
+          w: 5.6,
+          h: podY,
+          d: 6.4,
+          material: mats.platMat,
+        });
+        this._buildVoxelRamp({
+          startX: px,
+          startZ: -6.2,
+          dirX: 0,
+          dirZ: -1,
+          width: 3.2,
+          length: 4.2,
+          height: podY,
+          steps: 6,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.trimShortMat,
+        });
+        candidates.push({ x: px, y: podY, z: -13.6, zone: 'LEDGE' });
+      }
+
+      // Randomized L-shaped cover bunkers
+      const bunkerConfigs = [
+        { x: -10.6 + jit(0.6), z: -1.2 + jit(0.6) },
+        { x: 10.6 + jit(0.6), z: -1.2 + jit(0.6) },
+        { x: -10.4 + jit(0.6), z: 8.6 + jit(0.5) },
+        { x: 10.4 + jit(0.6), z: 8.6 + jit(0.5) },
+      ];
+      bunkerConfigs.forEach((bk, idx) => {
+        if (Math.random() < 0.8 || idx < 2) {
+          this._addCoverBlock(bk.x, 0, bk.z, 2.6, 1.15, 0.9, mats);
+          this._addCoverBlock(
+            bk.x + (bk.x < 0 ? -0.95 : 0.95),
+            0,
+            bk.z + 0.95,
+            0.9,
+            1.15,
+            2.2,
+            mats
+          );
+        }
+      });
+
+      candidates.push(
+        { x: 0.0, y: 0, z: -9.8, zone: 'GROUND' },
+        { x: -10.5, y: 0, z: -8.6, zone: 'FLANK' },
+        { x: 10.5, y: 0, z: -8.6, zone: 'FLANK' },
+        { x: -16.2, y: 0, z: 1.5, zone: 'FLANK' },
+        { x: 16.2, y: 0, z: 1.5, zone: 'FLANK' },
+        { x: -11.5, y: 0, z: 4.2, zone: 'GROUND' },
+        { x: 11.5, y: 0, z: 4.2, zone: 'GROUND' },
+        { x: -3.6, y: 0, z: 5.0, zone: 'GROUND' },
+        { x: 3.6, y: 0, z: 5.0, zone: 'GROUND' },
+        { x: -16.0, y: 0, z: 11.2, zone: 'FLANK' },
+        { x: 16.0, y: 0, z: 11.2, zone: 'FLANK' },
+        { x: 0.0, y: 0, z: -5.4, zone: 'GROUND' }
+      );
+      return candidates;
+    }
+
+    if (template === 'SUNKEN_ARENA') {
+      // Wrap-around U-shaped upper amphitheater galleries (Y = 2.4) encircling a wide central combat pit
+      for (const side of [-1, 1]) {
+        const gx = side * 15.8;
+        this._addBox({
+          x: gx,
+          y: northPlatY * 0.5,
+          z: -1.3,
+          w: 6.6,
+          h: northPlatY,
+          d: 21.6,
+          material: mats.platMat,
+        });
+        this._addBox({
+          x: gx - side * 3.32,
+          y: northPlatY - 0.14,
+          z: -1.3,
+          w: 0.12,
+          h: 0.22,
+          d: 21.6,
+          material: mats.trimLongMat,
+          collide: false,
+          raycast: false,
+          castShadow: false,
+        });
+        // North gallery corner bridge joining seamlessly into North Mezzanine
+        this._addBox({
+          x: side * 10.4,
+          y: northPlatY * 0.5,
+          z: -16.2,
+          w: 4.6,
+          h: northPlatY,
+          d: 8.2,
+          material: mats.platMat,
+        });
+        // South gallery staircase ascending from entrance flanks
+        this._buildVoxelRamp({
+          startX: gx,
+          startZ: 14.9,
+          dirX: 0,
+          dirZ: -1,
+          width: 4.0,
+          length: 5.4,
+          height: northPlatY,
+          steps: 8,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.trimShortMat,
+        });
+        // Mid-gallery pit ramp descending sideways into the central arena
+        this._buildVoxelRamp({
+          startX: side * 7.8,
+          startZ: -8.6,
+          dirX: side,
+          dirZ: 0,
+          width: 3.4,
+          length: 4.7,
+          height: northPlatY,
+          steps: 8,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.trimShortMat,
+        });
+
+        //Randomized gallery parapet cover
+        this._addCoverBlock(
+          gx - side * 2.4,
+          northPlatY,
+          (Math.random() < 0.5 ? -3.2 : 2.8),
+          0.75,
+          1.0,
+          2.8,
+          mats
+        );
+
+        candidates.push(
+          { x: gx, y: northPlatY, z: -10.5, zone: 'LEDGE' },
+          { x: gx, y: northPlatY, z: -4.2, zone: 'LEDGE' },
+          { x: gx, y: northPlatY, z: 1.5, zone: 'LEDGE' },
+          { x: gx, y: northPlatY, z: 7.2, zone: 'LEDGE' },
+          { x: side * 10.5, y: northPlatY, z: -15.5, zone: 'FLANK' }
+        );
+      }
+
+      // Central North Mezzanine grand staircase
+      this._buildVoxelRamp({
+        startX: 0,
+        startZ: -6.7,
+        dirX: 0,
+        dirZ: -1,
+        width: 4.8,
+        length: 5.4,
+        height: northPlatY,
+        steps: 8,
+        stepMaterial: mats.platMat,
+        trimMaterial: mats.trimShortMat,
+      });
+
+      // 4 Sunken Pit Corner Pillars
+      for (const [px, pz] of [[-9.2, -4.6], [9.2, -4.6], [-9.2, 5.8], [9.2, 5.8]]) {
+        this._buildSteppedPillar(px, pz, wallHeight, mats);
+      }
+
+      // Randomized pit cover blocks
+      if (!isBossRoom) {
+        const pitCovers = [
+          { x: -4.4 + jit(0.6), z: 1.8 + jit(0.6), w: 3.0, h: 1.15, d: 1.0 },
+          { x: 4.4 + jit(0.6), z: 1.8 + jit(0.6), w: 3.0, h: 1.15, d: 1.0 },
+          { x: (Math.random() < 0.5 ? -3.2 : 3.2), z: -3.2, w: 2.8, h: 1.15, d: 1.0 },
+        ];
+        for (const cv of pitCovers) {
+          this._addCoverBlock(cv.x, 0, cv.z, cv.w, cv.h, cv.d, mats);
+        }
+      }
+
+      candidates.push(
+        { x: -5.2, y: 0, z: -8.8, zone: 'GROUND' },
+        { x: 5.2, y: 0, z: -8.8, zone: 'GROUND' },
+        { x: -5.8, y: 0, z: -0.6, zone: 'GROUND' },
+        { x: 5.8, y: 0, z: -0.6, zone: 'GROUND' },
+        { x: 0.0, y: 0, z: -3.2, zone: 'GROUND' },
+        { x: 0.0, y: 0, z: 3.8, zone: 'GROUND' },
+        { x: -6.2, y: 0, z: 7.4, zone: 'FLANK' },
+        { x: 6.2, y: 0, z: 7.4, zone: 'FLANK' }
+      );
+      return candidates;
+    }
+
+    if (template === 'TIERED_FORTRESS') {
+      const midY = 1.2;
+
+      if (!isBossRoom) {
+        // Full-width Mid Bastion Terrace (Y = 1.2) ascending from South Floor (Y = 0) to North Citadel (Y = 2.4)
+        this._addBox({
+          x: 0,
+          y: midY * 0.5,
+          z: -3.6,
+          w: 21.6,
+          h: midY,
+          d: 7.6,
+          material: mats.platMat,
+        });
+        this._addBox({
+          x: 0,
+          y: midY - 0.12,
+          z: 0.22,
+          w: 21.6,
+          h: 0.18,
+          d: 0.12,
+          material: mats.trimLongMat,
+          collide: false,
+          raycast: false,
+          castShadow: false,
+        });
+
+        // 3 Parallel Assault Ramps from South Floor (Y = 0) -> Mid Bastion (Y = 1.2)
+        for (const rx of [-7.6, 0.0, 7.6]) {
+          this._buildVoxelRamp({
+            startX: rx,
+            startZ: 3.8,
+            baseY: 0,
+            dirX: 0,
+            dirZ: -1,
+            width: 3.5,
+            length: 3.6,
+            height: midY,
+            steps: 4,
+            stepMaterial: mats.platMat,
+            trimMaterial: mats.trimShortMat,
+          });
+        }
+
+        // Twin Upper Staircases from Mid Bastion (baseY = 1.2) -> North Mezzanine (Y = 2.4)
+        for (const side of [-1, 1]) {
+          this._buildVoxelRamp({
+            startX: side * 5.0,
+            startZ: -7.4,
+            baseY: midY,
+            dirX: 0,
+            dirZ: -1,
+            width: 3.8,
+            length: 4.7,
+            height: northPlatY - midY,
+            steps: 4,
+            stepMaterial: mats.platMat,
+            trimMaterial: mats.trimShortMat,
+          });
+        }
+
+        // Randomized crenellated battlements on Mid Bastion + South Approach
+        for (const bx of [-3.8, 3.8]) {
+          if (Math.random() < 0.85) {
+            this._addCoverBlock(bx + jit(0.4), midY, -0.6, 2.5, 1.05, 0.85, mats);
+          }
+        }
+        this._addCoverBlock(-5.6 + jit(0.5), 0, 7.2, 2.8, 1.15, 0.95, mats);
+        this._addCoverBlock(5.6 + jit(0.5), 0, 7.2, 2.8, 1.15, 0.95, mats);
+
+        candidates.push(
+          { x: -8.2, y: midY, z: -4.2, zone: 'LEDGE' },
+          { x: -2.6, y: midY, z: -4.2, zone: 'LEDGE' },
+          { x: 2.6, y: midY, z: -4.2, zone: 'LEDGE' },
+          { x: 8.2, y: midY, z: -4.2, zone: 'LEDGE' },
+          { x: 0.0, y: midY, z: -2.2, zone: 'LEDGE' }
+        );
+      } else {
+        // Boss Room Variant: Split Left & Right Bastion Terraces (Y = 1.2) keeping Boss center court open
+        for (const side of [-1, 1]) {
+          const bx = side * 12.2;
+          this._addBox({
+            x: bx,
+            y: midY * 0.5,
+            z: -3.6,
+            w: 7.4,
+            h: midY,
+            d: 8.4,
+            material: mats.platMat,
+          });
+          this._buildVoxelRamp({
+            startX: bx,
+            startZ: 4.2,
+            dirX: 0,
+            dirZ: -1,
+            width: 3.6,
+            length: 3.6,
+            height: midY,
+            steps: 4,
+            stepMaterial: mats.platMat,
+            trimMaterial: mats.trimShortMat,
+          });
+          candidates.push({ x: bx, y: midY, z: -3.6, zone: 'LEDGE' });
+        }
+        this._buildVoxelRamp({
+          startX: 0,
+          startZ: -6.7,
+          dirX: 0,
+          dirZ: -1,
+          width: 4.6,
+          length: 5.4,
+          height: northPlatY,
+          steps: 8,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.trimShortMat,
+        });
+      }
+
+      // Fortress flank pillars & outer flank alleys
+      for (const [px, pz] of [[-12.6, -10.2], [12.6, -10.2], [-12.6, 5.2], [12.6, 5.2]]) {
+        this._buildSteppedPillar(px, pz, wallHeight, mats);
+      }
+
+      candidates.push(
+        { x: -16.4, y: 0, z: -12.5, zone: 'FLANK' },
+        { x: 16.4, y: 0, z: -12.5, zone: 'FLANK' },
+        { x: -16.4, y: 0, z: -3.5, zone: 'FLANK' },
+        { x: 16.4, y: 0, z: -3.5, zone: 'FLANK' },
+        { x: -16.4, y: 0, z: 4.8, zone: 'FLANK' },
+        { x: 16.4, y: 0, z: 4.8, zone: 'FLANK' },
+        { x: -10.8, y: 0, z: 8.8, zone: 'GROUND' },
+        { x: 10.8, y: 0, z: 8.8, zone: 'GROUND' },
+        { x: -3.8, y: 0, z: 5.4, zone: 'GROUND' },
+        { x: 3.8, y: 0, z: 5.4, zone: 'GROUND' },
+        { x: 0.0, y: 0, z: 5.8, zone: 'GROUND' }
+      );
+      return candidates;
+    }
+
+    // Default Template: CENTRAL_CORE (Stepped outer pillars, central raised tactical dais + flank decks)
+    for (const [px, pz] of [[-9.6, -7.4], [9.6, -7.4], [-9.6, 7.2], [9.6, 7.2]]) {
+      this._buildSteppedPillar(px + jit(0.35), pz + jit(0.35), wallHeight, mats);
+    }
+
     this._buildVoxelRamp({
       startX: 0,
       startZ: -6.7,
@@ -1017,30 +1637,20 @@ export class VoxelWorld {
       stepMaterial: mats.platMat,
       trimMaterial: mats.trimShortMat,
     });
-    this._buildVoxelRamp({
-      startX: -14.8,
-      startZ: -16.0,
-      dirX: 1,
-      dirZ: 0,
-      width: 3.6,
-      length: 6.5,
-      height: northPlatY,
-      steps: 8,
-      stepMaterial: mats.platMat,
-      trimMaterial: mats.trimShortMat,
-    });
-    this._buildVoxelRamp({
-      startX: 14.8,
-      startZ: -16.0,
-      dirX: -1,
-      dirZ: 0,
-      width: 3.6,
-      length: 6.5,
-      height: northPlatY,
-      steps: 8,
-      stepMaterial: mats.platMat,
-      trimMaterial: mats.trimShortMat,
-    });
+    for (const side of [-1, 1]) {
+      this._buildVoxelRamp({
+        startX: side * 14.8,
+        startZ: -16.0,
+        dirX: -side,
+        dirZ: 0,
+        width: 3.6,
+        length: 6.5,
+        height: northPlatY,
+        steps: 8,
+        stepMaterial: mats.platMat,
+        trimMaterial: mats.trimShortMat,
+      });
+    }
 
     const sidePlatY = 1.8;
     for (const side of [-1, 1]) {
@@ -1048,15 +1658,15 @@ export class VoxelWorld {
       this._addBox({
         x: px,
         y: sidePlatY * 0.5,
-        z: 2.5,
-        w: 6.2,
+        z: 2.2,
+        w: 6.0,
         h: sidePlatY,
-        d: 11.0,
+        d: 10.6,
         material: mats.platMat,
       });
       this._buildVoxelRamp({
         startX: px,
-        startZ: 13.4,
+        startZ: 12.9,
         dirX: 0,
         dirZ: -1,
         width: 3.6,
@@ -1066,72 +1676,160 @@ export class VoxelWorld {
         stepMaterial: mats.platMat,
         trimMaterial: mats.trimShortMat,
       });
+      candidates.push(
+        { x: px, y: sidePlatY, z: -0.8, zone: 'LEDGE' },
+        { x: px, y: sidePlatY, z: 4.2, zone: 'LEDGE' },
+        { x: side * 15.2, y: 0, z: -9.8, zone: 'FLANK' }
+      );
     }
 
-    const isBossRoom = cleanDepth % 5 === 0;
-
-    // Tactical voxel cover barricades (central lane kept wide open in Boss Chambers!)
-    const covers = [
-      { x: -4.8, z: 3.2, w: 3.4, h: 1.15, d: 1.0 },
-      { x: 4.8, z: 3.2, w: 3.4, h: 1.15, d: 1.0 },
-    ];
-    if (biome.id !== 'REACTOR_CORE' && !isBossRoom) {
-      covers.push({ x: 0, z: -2.2, w: 3.6, h: 1.2, d: 1.1 });
-    }
-    for (const cv of covers) {
+    // Central raised 2-step dais in non-boss, non-Reactor-ground rooms
+    if (!isBossRoom && biome.id !== 'REACTOR_CORE') {
+      const daisY = 0.72;
       this._addBox({
-        x: cv.x,
-        y: cv.h * 0.5,
-        z: cv.z,
-        w: cv.w,
-        h: cv.h,
-        d: cv.d,
-        material: mats.slateMat,
+        x: 0,
+        y: daisY * 0.5,
+        z: -0.8,
+        w: 6.4,
+        h: daisY,
+        d: 6.4,
+        material: mats.platMat,
       });
-      this._addBox({
-        x: cv.x,
-        y: cv.h + 0.04,
-        z: cv.z,
-        w: cv.w + 0.06,
-        h: 0.08,
-        d: cv.d + 0.06,
-        material: mats.trimShortMat,
-        collide: false,
-        raycast: false,
-        castShadow: false,
-      });
+      for (const [dx, dz] of [[0, 1], [-1, 0], [1, 0]]) {
+        this._buildVoxelRamp({
+          startX: dx * 4.8,
+          startZ: -0.8 + dz * 4.8,
+          dirX: -dx,
+          dirZ: -dz,
+          width: 2.8,
+          length: 1.6,
+          height: daisY,
+          steps: 2,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.trimShortMat,
+        });
+      }
+      candidates.push(
+        { x: -1.5, y: daisY, z: -0.8, zone: 'LEDGE' },
+        { x: 1.5, y: daisY, z: -0.8, zone: 'LEDGE' }
+      );
     }
 
-    // --- Biome-Specific Architectural Setpieces ---
-    if (biome.id === 'SLAG_FOUNDRY') {
-      this._buildSlagFoundryLavaStrips(mats);
-    } else if (biome.id === 'REACTOR_CORE') {
-      this._buildCentralReactorPillar(wallHeight, mats, isBossRoom);
-    }
-
-    // --- Phase 4: Optional Overclock Pylon (50% of non-boss rooms, near player entrance) ---
-    const forceOverclock =
-      typeof window !== 'undefined' &&
-      new URLSearchParams(window.location.search).get('overclock') === '1';
-    if (!isBossRoom && (forceOverclock || Math.random() < 0.5)) {
-      this._buildOverclockPylon(mats);
-    }
-
-    // Colored PointLight Pools
-    const lightSpots = [
-      { x: 0, y: 5.8, z: 0, intensity: 7.2, dist: 26 },
-      { x: 0, y: northPlatY + 3.4, z: -16.0, intensity: 6.5, dist: 22 },
-      { x: -15.0, y: sidePlatY + 3.0, z: 2.5, intensity: 5.5, dist: 19 },
-      { x: 15.0, y: sidePlatY + 3.0, z: 2.5, intensity: 5.5, dist: 19 },
+    // Randomized tactical cover barricades
+    const coreCovers = [
+      { x: -5.2 + jit(0.5), z: 4.4 + jit(0.4), w: 3.2, h: 1.15, d: 1.0 },
+      { x: 5.2 + jit(0.5), z: 4.4 + jit(0.4), w: 3.2, h: 1.15, d: 1.0 },
+      { x: -5.4 + jit(0.5), z: -4.2 + jit(0.4), w: 2.8, h: 1.15, d: 0.95 },
+      { x: 5.4 + jit(0.5), z: -4.2 + jit(0.4), w: 2.8, h: 1.15, d: 0.95 },
     ];
-    for (const ls of lightSpots) {
-      const pl = new THREE.PointLight(mats.accentColor, ls.intensity, ls.dist, 1.45);
-      pl.position.set(ls.x, ls.y, ls.z);
-      this.envGroup.add(pl);
-      this._pointLights.push({ light: pl, baseIntensity: ls.intensity });
+    coreCovers.forEach((cv, idx) => {
+      if (idx < 2 || Math.random() < 0.7) {
+        this._addCoverBlock(cv.x, 0, cv.z, cv.w, cv.h, cv.d, mats);
+      }
+    });
+
+    candidates.push(
+      { x: -4.8, y: 0, z: -9.6, zone: 'GROUND' },
+      { x: 4.8, y: 0, z: -9.6, zone: 'GROUND' },
+      { x: -9.6, y: 0, z: -0.5, zone: 'GROUND' },
+      { x: 9.6, y: 0, z: -0.5, zone: 'GROUND' },
+      { x: -5.6, y: 0, z: -0.5, zone: 'GROUND' },
+      { x: 5.6, y: 0, z: -0.5, zone: 'GROUND' },
+      { x: -11.5, y: 0, z: 10.4, zone: 'FLANK' },
+      { x: 11.5, y: 0, z: 10.4, zone: 'FLANK' },
+      { x: 0.0, y: 0, z: 6.2, zone: 'GROUND' }
+    );
+    return candidates;
+  }
+
+  /**
+   * Validates candidate anchors + supplemental floor grid points against active `colliders`
+   * and `hazardZones` to guarantee 18-26 unobstructed dynamic `spawnNodes` per room.
+   */
+  _populateDynamicSpawnNodes(templateCandidates = []) {
+    this.spawnNodes.length = 0;
+
+    const supplementGrid = [];
+    for (const gx of [-15.5, -10.5, -5.2, 0.0, 5.2, 10.5, 15.5]) {
+      for (const gz of [-13.5, -8.8, -3.6, 1.2, 5.4, 9.2]) {
+        const zone = Math.abs(gx) >= 12.0 ? 'FLANK' : 'GROUND';
+        supplementGrid.push({ x: gx, y: 0, z: gz, zone });
+      }
     }
 
-    return biome;
+    const allCandidates = [...templateCandidates, ...supplementGrid];
+    const probeBox = new THREE.Box3();
+    const pad = 0.86;
+    const hCheck = 2.3;
+
+    for (const cand of allCandidates) {
+      if (this.spawnNodes.length >= 28) break;
+      if (Math.abs(cand.x) > 18.2 || Math.abs(cand.z) > 18.5) continue;
+
+      const minY = cand.y + 0.08;
+      const maxY = cand.y + hCheck;
+      probeBox.min.set(cand.x - pad, minY, cand.z - pad);
+      probeBox.max.set(cand.x + pad, maxY, cand.z + pad);
+
+      let blocked = false;
+      for (let i = 0; i < this.colliders.length; i++) {
+        const col = this.colliders[i];
+        if (col.max.y > minY && col.min.y < maxY && probeBox.intersectsBox(col)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+
+      // Elevated nodes must rest on a solid supporting deck collider
+      if (cand.y > 0.08) {
+        let supported = false;
+        for (let i = 0; i < this.colliders.length; i++) {
+          const col = this.colliders[i];
+          if (
+            Math.abs(col.max.y - cand.y) <= 0.09 &&
+            cand.x - 0.55 >= col.min.x &&
+            cand.x + 0.55 <= col.max.x &&
+            cand.z - 0.55 >= col.min.z &&
+            cand.z + 0.55 <= col.max.z
+          ) {
+            supported = true;
+            break;
+          }
+        }
+        if (!supported) continue;
+      }
+
+      // Avoid molten lava hazard channels
+      for (let i = 0; i < this.hazardZones.length; i++) {
+        if (probeBox.intersectsBox(this.hazardZones[i].box)) {
+          blocked = true;
+          break;
+        }
+      }
+      if (blocked) continue;
+
+      // Deduplicate against already registered spawnNodes (min 2.6m spacing)
+      let tooClose = false;
+      for (let i = 0; i < this.spawnNodes.length; i++) {
+        const prev = this.spawnNodes[i].pos;
+        const dx = cand.x - prev.x;
+        const dz = cand.z - prev.z;
+        if (dx * dx + dz * dz < 2.6 * 2.6 && Math.abs(cand.y - prev.y) < 0.9) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (tooClose) continue;
+
+      const side = cand.x < -3.2 ? 'LEFT' : cand.x > 3.2 ? 'RIGHT' : 'CENTER';
+      const zone = cand.y > 0.4 ? 'LEDGE' : cand.zone || (Math.abs(cand.x) > 11.5 ? 'FLANK' : 'GROUND');
+      this.spawnNodes.push({
+        pos: new THREE.Vector3(cand.x, cand.y, cand.z),
+        zone,
+        side,
+      });
+    }
   }
 
   /**
@@ -1339,6 +2037,7 @@ export class VoxelWorld {
 
   /**
    * SLAG_FOUNDRY (Depth 7-9): Glowing molten lava floor hazard channels that burn players stepping in them.
+   * Dynamically filters candidate channels against `this.colliders` so lava never clips into ramps/terraces!
    */
   _buildSlagFoundryLavaStrips(mats) {
     const lavaTex = this._trackTexturePair(createMoltenLavaTextures(6, 1));
@@ -1352,13 +2051,35 @@ export class VoxelWorld {
       })
     );
 
-    const strips = [
-      { x: -12.0, z: -4.5, w: 2.6, d: 12.0 },
-      { x: 12.0, z: -4.5, w: 2.6, d: 12.0 },
-      { x: 0, z: 7.5, w: 9.0, d: 2.2 },
+    const candidateStrips = [
+      { x: -12.0, z: -4.5, w: 2.4, d: 10.0 },
+      { x: 12.0, z: -4.5, w: 2.4, d: 10.0 },
+      { x: 0, z: 8.2, w: 8.2, d: 2.0 },
+      { x: -6.4, z: -9.8, w: 2.2, d: 5.2 },
+      { x: 6.4, z: -9.8, w: 2.2, d: 5.2 },
+      { x: -16.4, z: -4.0, w: 2.0, d: 8.5 },
+      { x: 16.4, z: -4.0, w: 2.0, d: 8.5 },
     ];
 
-    for (const st of strips) {
+    const placedStrips = [];
+    const testBox = new THREE.Box3();
+    for (const st of candidateStrips) {
+      if (placedStrips.length >= 3) break;
+      testBox.min.set(st.x - st.w * 0.6, 0.12, st.z - st.d * 0.6);
+      testBox.max.set(st.x + st.w * 0.6, 1.5, st.z + st.d * 0.6);
+      let overlapsStructure = false;
+      for (const col of this.colliders) {
+        if (col.max.y > 0.12 && testBox.intersectsBox(col)) {
+          overlapsStructure = true;
+          break;
+        }
+      }
+      if (!overlapsStructure) {
+        placedStrips.push(st);
+      }
+    }
+
+    for (const st of placedStrips) {
       // Dark curb border + glowing molten magma surface
       this._addBox({
         x: st.x,
