@@ -30,7 +30,7 @@
   <div id="pointer-overlay" class="overlay visible" role="dialog" aria-modal="true" aria-labelledby="game-title">
     <div class="overlay-panel">
       <div class="overlay-header">
-        <span class="sys-tag">SYS.PHASE_03 // 4-BIOME DUNGEON &amp; LOOT BEAMS</span>
+        <span class="sys-tag">SYS.PHASE_04 // CYBER-FORGE BLESSINGS &amp; SECTOR BOSSES</span>
         <h1 id="game-title">VOXEL ABYSS</h1>
         <p class="overlay-subtitle">CYBER-VOXEL TACTICAL FPS // ROGUELITE DELVE</p>
       </div>
@@ -125,6 +125,31 @@
     </div>
   </div>
 
+  <!-- 3-CARD CYBER-FORGE BLESSING DRAFT MODAL (GAME_STATES.DRAFT) -->
+  <div id="blessing-modal" class="cyber-modal hidden" role="dialog" aria-modal="true" aria-labelledby="blessing-title">
+    <div class="modal-window blessing-window">
+      <header class="modal-header">
+        <div>
+          <span class="modal-kicker">CYBER-FORGE ANVIL // IN-RUN ROGUELITE IMPRINT</span>
+          <h2 id="blessing-title" class="modal-title">SELECT 1 CYBER-BLESSING</h2>
+        </div>
+        <div class="modal-header-right">
+          <span class="currency-pill core-pill">ACTIVE BUILD: <strong id="blessing-active-count">0</strong></span>
+          <button id="btn-close-blessing" class="modal-close-btn" type="button" aria-label="Step Back from Forge">
+            [ESC] STEP BACK
+          </button>
+        </div>
+      </header>
+
+      <div class="modal-body blessing-body">
+        <p class="blessing-subhint">
+          Imprinting a Cyber-Blessing stacks its modifier for the rest of this delve and powers up the Exit Rift Portal. Press <kbd>1</kbd>, <kbd>2</kbd>, or <kbd>3</kbd> or click a card to imprint.
+        </p>
+        <div id="blessing-cards-grid" class="blessing-cards-grid"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- RUN SUMMARY / EXTRACTION MODAL -->
   <div id="summary-modal" class="cyber-modal hidden" role="dialog" aria-modal="true" aria-labelledby="summary-title">
     <div class="modal-window summary-window">
@@ -187,6 +212,25 @@
         <span id="hud-depth-label" class="depth-chip">DEPTH 01</span>
         <span class="banner-divider">//</span>
         <span id="hud-enemies-remaining" class="enemies-chip">HOSTILES: 0</span>
+        <span id="hud-overclock-chip" class="overclock-chip hidden">OVERCLOCK 2X</span>
+      </div>
+    </div>
+
+    <!-- Top-Center Below Banner: Dedicated Sector Boss Health Bar -->
+    <div id="hud-boss-bar" class="hud-boss-bar hidden" aria-label="Sector Boss Health">
+      <div class="boss-bar-header">
+        <div class="boss-title-wrap">
+          <span id="hud-boss-name" class="boss-name">THE CORE WARDEN</span>
+          <span id="hud-boss-subtitle" class="boss-subtitle">DEPTH 05 // AEGIS SECTOR SOVEREIGN</span>
+        </div>
+        <div class="boss-right-meta">
+          <span id="hud-boss-shield-badge" class="boss-shield-badge shielded">AEGIS SHIELD: 3 PYLONS</span>
+          <span id="hud-boss-hp-text" class="boss-hp-text">1730 / 1730</span>
+        </div>
+      </div>
+      <div class="boss-bar-track">
+        <div id="hud-boss-hp-fill" class="boss-hp-fill" style="width: 100%;"></div>
+        <div id="hud-boss-shield-overlay" class="boss-shield-overlay"></div>
       </div>
     </div>
 
@@ -240,8 +284,9 @@
     <!-- Toast banner -->
     <div id="hud-toast" class="hud-toast hidden"></div>
 
-    <!-- Bottom-Left: Shield Bar & HP Bar -->
-    <section class="hud-bottom-left" aria-label="Vitals">
+    <!-- Bottom-Left: Active Run Blessing Icons Strip + Shield Bar & HP Bar -->
+    <section class="hud-bottom-left" aria-label="Vitals and Active Blessings">
+      <div id="hud-active-blessings" class="active-blessings-row" aria-label="Active Run Blessings"></div>
       <div class="vitals-panel">
         <div class="bar-group">
           <div class="bar-header">

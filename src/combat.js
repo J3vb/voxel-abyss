@@ -8,6 +8,7 @@
 
 import * as THREE from 'three';
 import { DEFAULT_PLAYER_STATS } from './config.js';
+import { activeBlessingManager } from './blessings.js';
 
 const GRAVITY = 28.0;
 const JUMP_VELOCITY = 10.4;
@@ -18,10 +19,11 @@ const STEP_HEIGHT = 0.42;
 const DASH_DURATION = 0.16;
 
 export class CombatController {
-  constructor(world, audio, gearManager) {
+  constructor(world, audio, gearManager, blessingManager = activeBlessingManager) {
     this.world = world;
     this.audio = audio;
     this.gear = gearManager;
+    this.blessings = blessingManager;
     this.camera = world.camera;
     this.scene = world.scene;
 
@@ -36,6 +38,11 @@ export class CombatController {
     this.hazardTickTimer = 0;
     this.isDead = false;
     this.onPlayerDefeated = null;
+
+    // Phase 4: In-run Blessing combat buff timers & counters
+    this.siphonBuffTimer = 0;
+    this.solarBuffTimer = 0;
+    this.shotCounter = 0;
 
     // Spatial kinematics (feet position)
     this.position = new THREE.Vector3(0, 0.05, 13.5);
@@ -86,10 +93,11 @@ export class CombatController {
     this.swayY = 0;
     this.muzzleFlashTimer = 0;
 
-    // Visual FX containers (tracers, sparks, floating 3D damage numbers, ability FX)
+    // Visual FX containers (tracers, lightning arcs, sparks, floating 3D damage numbers, ability FX)
     this.fxGroup = new THREE.Group();
     this.scene.add(this.fxGroup);
     this.activeTracers = [];
+    this.activeLightningArcs = [];
     this.activeSparks = [];
     this.floatingNumbers = [];
     this._sparkGeometry = new THREE.BoxGeometry(0.075, 0.075, 0.075);
@@ -100,10 +108,13 @@ export class CombatController {
     // Build chunky multi-part 3D voxel weapon + gloved hand viewmodel
     this._buildChunkyVoxelViewmodel();
 
-    // Initial sync with GearManager + subscribe to equipment/augment updates
+    // Initial sync with GearManager + subscribe to equipment/augment/blessing updates
     this.syncFromGear(true);
     if (this.gear) {
       this.gear.onChange(() => this.syncFromGear(false));
+    }
+    if (this.blessings) {
+      this.blessings.onChange(() => this._applyViewmodelTheme(false));
     }
   }
 
@@ -409,7 +420,9 @@ export class CombatController {
   _applyViewmodelTheme(playEquipKick = false) {
     if (!this.weapon) return;
 
-    const col = new THREE.Color(this.weapon.color || '#00f2ff');
+    const dominantSchool = this.blessings ? this.blessings.getDominantSchool() : null;
+    const ventHex = dominantSchool ? dominantSchool.color : this.weapon.color || '#00f2ff';
+    const col = new THREE.Color(ventHex);
     this.matElementVent.color.copy(col);
     this.matElementVent.emissive.copy(col);
     this.muzzleFlashMat.color.copy(col);
@@ -563,6 +576,16 @@ export class CombatController {
     this.audio.playJump();
   }
 
+  getEffectiveAbilityCooldown() {
+    if (!this.ability) return 1;
+    const overchargedStacks = this.blessings
+      ? this.blessings.getStacks('OVERCHARGED_CORE')
+      : 0;
+    const cdMult =
+      overchargedStacks > 0 ? Math.max(0.3, Math.pow(0.7, overchargedStacks)) : 1.0;
+    return Math.max(0.8, this.ability.cooldown * cdMult);
+  }
+
   triggerDash() {
     if (this.dashCooldownTimer > 0) return;
 
@@ -586,19 +609,32 @@ export class CombatController {
     }
 
     this.audio.playDash();
+
+    // Blessing: Overcharged Core — triggers a Volt shockwave around player on Dash!
+    const overchargedStacks = this.blessings
+      ? this.blessings.getStacks('OVERCHARGED_CORE')
+      : 0;
+    if (overchargedStacks > 0) {
+      this.audio.playLightning();
+      const center = this.position.clone().add(new THREE.Vector3(0, 0.9, 0));
+      this._detonateAoE(center, 4.5, 42 * overchargedStacks, '#00f2ff', 'VOLT');
+    }
   }
 
   /**
    * Executes the equipped Tactical Ability (`Q` key):
    * - SHOCK_GRENADE: Arcing voxel ordnance exploding in AoE Volt burst
    * - PHASE_NOVA: Instant radial quantum shockwave around player + restores 25 Shield
-   * - AUTO_TURRET: Deploys a hovering voxel sentry drone that auto-fires at Target Dummies
+   * - AUTO_TURRET: Deploys a hovering voxel sentry drone that auto-fires at Target Dummies / Enemies
    */
   triggerAbility() {
     if (!this.ability || this.abilityCooldownTimer > 0) return;
 
-    this.abilityCooldownTimer = this.ability.cooldown;
+    this.abilityCooldownTimer = this.getEffectiveAbilityCooldown();
     const arch = this.ability.archetypeId;
+
+    // Blessing: Solar Flare Core — firing Q emits a Pyro Nova & boosts weapon damage for 5s
+    this._triggerSolarFlareCoreIfActive();
 
     this.camera.updateMatrixWorld(true);
     const camOrigin = new THREE.Vector3();
@@ -679,9 +715,44 @@ export class CombatController {
     });
   }
 
+  _triggerSolarFlareCoreIfActive() {
+    const solarStacks = this.blessings
+      ? this.blessings.getStacks('SOLAR_FLARE_CORE')
+      : 0;
+    if (solarStacks <= 0) return;
+    this.solarBuffTimer = 5.0;
+    const center = this.position.clone().add(new THREE.Vector3(0, 0.95, 0));
+    this._detonateAoE(center, 5.5, 55 * solarStacks, '#ff6d00', 'BURN');
+  }
+
+  /**
+   * Called whenever an enemy is killed in combat to trigger kill-based Blessings:
+   * - Vampiric Siphon: Restores Shield & grants 4s movement + fire rate haste
+   * - Cryo Shatter: Killing a chilled enemy triggers an Ice Nova that damages & chills nearby foes
+   */
+  notifyEnemyKilled({ centerPos, position, wasChilled = false }) {
+    if (!this.blessings) return;
+
+    const siphonStacks = this.blessings.getStacks('VAMPIRIC_SIPHON');
+    if (siphonStacks > 0) {
+      const shieldRestore = 15 + (siphonStacks - 1) * 8;
+      this.shield = Math.min(this.stats.maxShield, this.shield + shieldRestore);
+      this.siphonBuffTimer = 4.0;
+    }
+
+    const cryoShatterStacks = this.blessings.getStacks('CRYO_SHATTER');
+    if (cryoShatterStacks > 0 && wasChilled) {
+      const origin = (centerPos || position || this.position).clone();
+      this.audio.playCryoShatter();
+      this._detonateAoE(origin, 4.8, 45 * cryoShatterStacks, '#40c4ff', 'CRYO');
+    }
+  }
+
   clearActiveEffects() {
     this.damageFlashTimer = 0;
     this.muzzleFlashTimer = 0;
+    this.siphonBuffTimer = 0;
+    this.solarBuffTimer = 0;
     if (this.muzzleFlashGroup) this.muzzleFlashGroup.visible = false;
     if (this.muzzleLight) this.muzzleLight.intensity = 0;
 
@@ -691,6 +762,13 @@ export class CombatController {
       t.mat.dispose();
     }
     this.activeTracers.length = 0;
+
+    for (const arc of this.activeLightningArcs) {
+      this.fxGroup.remove(arc.group);
+      arc.geoms.forEach((g) => g.dispose());
+      arc.mats.forEach((m) => m.dispose());
+    }
+    this.activeLightningArcs.length = 0;
 
     for (const s of this.activeSparks) {
       this.fxGroup.remove(s.mesh);
@@ -789,7 +867,7 @@ export class CombatController {
     }
   }
 
-  _detonateAoE(center, radius, baseDamage, colorHex) {
+  _detonateAoE(center, radius, baseDamage, colorHex, overrideElement = null) {
     const ringGeom = new THREE.RingGeometry(0.35, 0.65, 24);
     const ringMat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex),
@@ -812,14 +890,14 @@ export class CombatController {
 
     this._spawnImpactSparks(center, new THREE.Vector3(0, 1, 0), colorHex, true);
 
-    const elem = this.ability ? this.ability.element : 'VOLT';
+    const elem = overrideElement || (this.ability ? this.ability.element : 'VOLT');
     const seenTargets = new Set();
 
     for (const mesh of this.world.targetMeshes) {
       const dummy = mesh.userData?.dummyTarget;
       const enemy = mesh.userData?.enemyTarget;
       const target = enemy || dummy;
-      if (!target || seenTargets.has(target)) continue;
+      if (!target || seenTargets.has(target) || (enemy && enemy.dead)) continue;
       seenTargets.add(target);
 
       const targetPos = enemy
@@ -830,8 +908,12 @@ export class CombatController {
         const isCrit = Math.random() < this.stats.critChance;
         const dmg = Math.round(baseDamage * (isCrit ? this.stats.critMultiplier : 1));
         if (enemy) {
-          enemy.takeDamage(dmg, elem);
-          this.spawnFloatingDamageNumber(targetPos, dmg, isCrit, colorHex);
+          const res = enemy.takeDamage(dmg, elem);
+          if (res.shielded) {
+            this.spawnFloatingStatusText(targetPos, 'SHIELDED', '#00f2ff');
+          } else {
+            this.spawnFloatingDamageNumber(targetPos, dmg, isCrit, colorHex);
+          }
         } else {
           const res = dummy.takeDamage(dmg, this.world.elapsed);
           this.spawnFloatingDamageNumber(res.worldPos, res.damage, isCrit, colorHex);
@@ -839,6 +921,47 @@ export class CombatController {
         this.audio.playHit(isCrit);
       }
     }
+  }
+
+  /**
+   * Spawns a crisp 3D status callout sprite (e.g. "SHIELDED", "RICOCHET", "ARC").
+   */
+  spawnFloatingStatusText(worldPos, text, colorHex = '#00f2ff') {
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 80;
+    const ctx = canvas.getContext('2d');
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.font = '700 28px "JetBrains Mono", monospace';
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = 'rgba(5, 8, 15, 0.92)';
+    ctx.strokeText(text, 128, 40);
+    ctx.fillStyle = colorHex;
+    ctx.fillText(text, 128, 40);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const mat = new THREE.SpriteMaterial({
+      map: tex,
+      transparent: true,
+      depthTest: false,
+      depthWrite: false,
+    });
+    const sprite = new THREE.Sprite(mat);
+    sprite.renderOrder = 999;
+    sprite.position.copy(worldPos).add(new THREE.Vector3(0, 0.4, 0));
+    sprite.scale.set(2.1, 0.65, 1);
+    this.fxGroup.add(sprite);
+
+    this.floatingNumbers.push({
+      sprite,
+      tex,
+      mat,
+      vel: new THREE.Vector3(0, 1.35, 0),
+      life: 0.7,
+      maxLife: 0.7,
+    });
   }
 
   /**
@@ -1070,7 +1193,99 @@ export class CombatController {
   }
 
   /**
-   * Fires primary hitscan weapon using live computed stats, testing both Target Dummies and world geometry.
+   * Collects unique living targets (Dungeon Enemies, Boss Shield Pylons, or Hub Target Dummies)
+   * within `maxRange` of `origin`, sorted by unshielded-first then nearest distance.
+   */
+  _findNearestTargets(origin, maxRange, excludeSet = null) {
+    const seen = new Set();
+    const candidates = [];
+
+    for (const m of this.world.targetMeshes) {
+      const en = m.userData?.enemyTarget;
+      const dm = m.userData?.dummyTarget;
+      const entity = en || dm;
+      if (!entity || seen.has(entity) || (en && en.dead)) continue;
+      if (excludeSet && excludeSet.has(entity)) continue;
+      seen.add(entity);
+
+      const pos = en
+        ? en.getCenterWorldPos()
+        : new THREE.Vector3()
+            .setFromMatrixPosition(dm.root.matrixWorld)
+            .add(new THREE.Vector3(0, 1.5, 0));
+
+      const dist = pos.distanceTo(origin);
+      if (dist <= maxRange) {
+        const shielded = Boolean(en && typeof en.isShielded === 'function' && en.isShielded());
+        candidates.push({ entity, isEnemy: Boolean(en), pos, dist, shielded });
+      }
+    }
+
+    candidates.sort((a, b) => {
+      if (a.shielded !== b.shielded) return a.shielded ? 1 : -1;
+      return a.dist - b.dist;
+    });
+    return candidates;
+  }
+
+  /**
+   * Renders a glowing 3D jagged multi-segment cyan/violet lightning arc between two 3D points!
+   */
+  _spawnLightningArc(startPos, endPos) {
+    const group = new THREE.Group();
+    const geoms = [];
+    const mats = [];
+
+    const segments = 5;
+    const fullDelta = new THREE.Vector3().subVectors(endPos, startPos);
+    const totalLen = fullDelta.length();
+    if (totalLen < 0.2) return;
+
+    const points = [startPos.clone()];
+    for (let i = 1; i < segments; i++) {
+      const t = i / segments;
+      const pt = startPos.clone().addScaledVector(fullDelta, t);
+      pt.x += (Math.random() - 0.5) * 0.65;
+      pt.y += (Math.random() - 0.5) * 0.55;
+      pt.z += (Math.random() - 0.5) * 0.65;
+      points.push(pt);
+    }
+    points.push(endPos.clone());
+
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const segDelta = new THREE.Vector3().subVectors(b, a);
+      const segLen = Math.max(0.05, segDelta.length());
+
+      const colorHex = i % 2 === 0 ? '#00f2ff' : '#b388ff';
+      const geom = new THREE.BoxGeometry(0.055, 0.055, segLen);
+      const mat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(colorHex),
+        transparent: true,
+        opacity: 0.98,
+      });
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.position.copy(a).addScaledVector(segDelta, 0.5);
+      mesh.lookAt(b);
+      group.add(mesh);
+
+      geoms.push(geom);
+      mats.push(mat);
+    }
+
+    this.fxGroup.add(group);
+    this.activeLightningArcs.push({
+      group,
+      geoms,
+      mats,
+      life: 0.18,
+      maxLife: 0.18,
+    });
+  }
+
+  /**
+   * Fires primary hitscan weapon using live computed stats + all active Cyber-Forge Blessings!
    */
   _tryFireWeapon() {
     if (!this.weapon || this.isReloading || this.fireCooldown > 0) return;
@@ -1083,18 +1298,51 @@ export class CombatController {
       return;
     }
 
+    // Active Blessing stack lookups
+    const b = this.blessings;
+    const splitStacks = b ? b.getStacks('SPLIT_CHAMBER') : 0;
+    const chainStacks = b ? b.getStacks('CHAIN_LIGHTNING') : 0;
+    const cryoStacks = b ? b.getStacks('CRYO_SHATTER') : 0;
+    const glacialStacks = b ? b.getStacks('GLACIAL_ROUNDS') : 0;
+    const thermalStacks = b ? b.getStacks('THERMAL_DETONATION') : 0;
+    const infernoStacks = b ? b.getStacks('INFERNO_PAYLOAD') : 0;
+    const ricochetStacks = b ? b.getStacks('RICOCHET_ROUNDS') : 0;
+    const execStacks = b ? b.getStacks('EXECUTIONER') : 0;
+    const siphonStacks = b ? b.getStacks('VAMPIRIC_SIPHON') : 0;
+    const staticStacks = b ? b.getStacks('STATIC_OVERLOAD') : 0;
+    const solarStacks = b ? b.getStacks('SOLAR_FLARE_CORE') : 0;
+
+    // Vampiric Siphon fire rate haste
+    const siphonHaste =
+      this.siphonBuffTimer > 0 && siphonStacks > 0
+        ? 1 + 0.15 + (siphonStacks - 1) * 0.08
+        : 1.0;
+
     this.ammoByItemId[wId] = curAmmo - 1;
-    this.fireCooldown = 1.0 / this.weapon.fireRate;
+    this.fireCooldown = 1.0 / (this.weapon.fireRate * siphonHaste);
     if (!this.weapon.automatic) {
       this.semiAutoLatched = true;
     }
 
+    this.shotCounter += 1;
+    const isOverloadedShot = staticStacks > 0 && this.shotCounter % 4 === 0;
+
     // Audio & muzzle flash
     this.audio.playShoot(this.weapon.soundType || this.weapon.archetypeId);
+    if (isOverloadedShot) {
+      this.audio.playLightning();
+    }
     this.muzzleFlashTimer = 0.05;
     this.muzzleFlashGroup.visible = true;
     this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI;
     this.muzzleLight.intensity = 5.5;
+
+    const dominantSchool = b ? b.getDominantSchool() : null;
+    const activeShotColor = isOverloadedShot
+      ? '#b388ff'
+      : dominantSchool
+      ? dominantSchool.color
+      : this.weapon.color;
 
     // Punchy recoil kickback
     const kickScale =
@@ -1120,17 +1368,65 @@ export class CombatController {
       .normalize();
     const camUp = new THREE.Vector3().crossVectors(camRight, camForward).normalize();
 
-    const pellets = this.weapon.pellets || 1;
+    // Split Chamber: +1 extra projectile per stack (+2 per stack on Scatterguns)
+    const basePellets = this.weapon.pellets || 1;
+    const bonusPellets = splitStacks > 0 ? (basePellets > 1 ? splitStacks * 2 : splitStacks) : 0;
+    const pellets = basePellets + bonusPellets;
+    const effectiveSpread =
+      bonusPellets > 0 ? Math.max(0.017, this.weapon.spread) : this.weapon.spread;
+
     const combinedTargets = [...this.world.targetMeshes, ...this.world.raycastMeshes];
     let anyHit = false;
     let anyCrit = false;
 
-    // Aggregate multi-pellet hits per target (Target Dummy or Dungeon Enemy)
+    // Aggregate multi-pellet & ricochet hits per target
     const targetDamageAccumulator = new Map();
 
+    const recordTargetDamage = (targetEntity, isEnemy, dmg, isCrit, hitPoint) => {
+      const prev = targetDamageAccumulator.get(targetEntity) || {
+        isEnemy,
+        total: 0,
+        isCrit: false,
+        hitPoint: hitPoint.clone(),
+      };
+      prev.total += dmg;
+      prev.isCrit = prev.isCrit || isCrit;
+      prev.hitPoint = hitPoint.clone();
+      targetDamageAccumulator.set(targetEntity, prev);
+    };
+
+    const computePelletDamage = (enemy, isCrit) => {
+      let mult = isCrit ? this.stats.critMultiplier : 1.0;
+
+      // Solar Flare Core active buff
+      if (this.solarBuffTimer > 0 && solarStacks > 0) {
+        mult *= 1 + 0.25 + (solarStacks - 1) * 0.15;
+      }
+      // Static Overload 4th shot bonus
+      if (isOverloadedShot) {
+        mult *= 1 + 0.75 + (staticStacks - 1) * 0.45;
+      }
+      // Inferno Payload bonus Pyro damage
+      if (infernoStacks > 0) {
+        mult *= 1 + 0.2 + (infernoStacks - 1) * 0.12;
+      }
+      if (enemy) {
+        // Cryo Shatter bonus vs chilled foes
+        if (cryoStacks > 0 && enemy.cryoTimer > 0) {
+          mult *= 1 + 0.25 + (cryoStacks - 1) * 0.15;
+        }
+        // Executioner bonus vs foes below 40% HP or Sector Bosses
+        const lowHp = enemy.maxHp > 0 && enemy.hp / enemy.maxHp <= 0.4;
+        if (execStacks > 0 && (lowHp || enemy.isBoss)) {
+          mult *= 1 + 0.6 + (execStacks - 1) * 0.35;
+        }
+      }
+      return Math.max(1, Math.round(this.weapon.damage * mult));
+    };
+
     for (let p = 0; p < pellets; p++) {
-      const spreadX = (Math.random() - 0.5) * 2 * this.weapon.spread;
-      const spreadY = (Math.random() - 0.5) * 2 * this.weapon.spread;
+      const spreadX = (Math.random() - 0.5) * 2 * effectiveSpread;
+      const spreadY = (Math.random() - 0.5) * 2 * effectiveSpread;
 
       const rayDir = camForward
         .clone()
@@ -1157,49 +1453,134 @@ export class CombatController {
         const targetEntity = enemy || dummy;
 
         const isWeakpoint = Boolean(hit.object.userData?.isWeakpoint);
-        const isCrit = isWeakpoint || Math.random() < this.stats.critChance;
+        const chillCritBonus =
+          glacialStacks > 0 && enemy && enemy.cryoTimer > 0
+            ? 0.15 + (glacialStacks - 1) * 0.1
+            : 0;
+        const isCrit =
+          isWeakpoint || Math.random() < this.stats.critChance + chillCritBonus;
+
         if (isCrit) anyCrit = true;
         anyHit = true;
 
         if (targetEntity) {
-          const dmg = Math.max(
-            1,
-            Math.round(this.weapon.damage * (isCrit ? this.stats.critMultiplier : 1.0))
-          );
-          const prev = targetDamageAccumulator.get(targetEntity) || {
-            isEnemy: Boolean(enemy),
-            total: 0,
-            isCrit: false,
-            hitPoint: endPoint.clone(),
-          };
-          prev.total += dmg;
-          prev.isCrit = prev.isCrit || isCrit;
-          prev.hitPoint = endPoint.clone();
-          targetDamageAccumulator.set(targetEntity, prev);
+          const dmg = computePelletDamage(enemy, isCrit);
+          recordTargetDamage(targetEntity, Boolean(enemy), dmg, isCrit, endPoint);
+        } else if (ricochetStacks > 0) {
+          // Blessing: Ricochet Rounds — shots bounce off walls/floors toward nearest enemy within 10m+
+          const ricoRange = 10 + (ricochetStacks - 1) * 3;
+          const nearby = this._findNearestTargets(endPoint, ricoRange);
+          if (nearby.length > 0) {
+            const bounce = nearby[0];
+            const ricoMult = 0.75 + (ricochetStacks - 1) * 0.15;
+            const ricoDmg = Math.max(
+              1,
+              Math.round(computePelletDamage(bounce.isEnemy ? bounce.entity : null, isCrit) * ricoMult)
+            );
+            this._spawnTracer(endPoint, bounce.pos, '#ffd54f');
+            this._spawnImpactSparks(bounce.pos, new THREE.Vector3(0, 1, 0), '#ffd54f', isCrit);
+            recordTargetDamage(bounce.entity, bounce.isEnemy, ricoDmg, isCrit, bounce.pos);
+          }
         }
 
-        this._spawnImpactSparks(endPoint, normal, this.weapon.color, isCrit);
+        this._spawnImpactSparks(endPoint, normal, activeShotColor, isCrit);
       } else {
         endPoint = camOrigin.clone().addScaledVector(rayDir, 90);
       }
 
-      this._spawnTracer(muzzleWorldPos, endPoint, this.weapon.color);
+      this._spawnTracer(muzzleWorldPos, endPoint, activeShotColor);
     }
 
-    // Apply accumulated damage & spawn floating 3D damage numbers (white hits, gold CRITs, colored elements)
+    // Resolve primary element imbue (weapon element + Cryo/Pyro blessings)
+    let resolvedElement = this.weapon.element || 'KINETIC';
+    if (cryoStacks > 0 || glacialStacks > 0) {
+      resolvedElement = 'CRYO';
+    } else if (infernoStacks > 0) {
+      resolvedElement = 'BURN';
+    }
+
     const numColor =
-      this.weapon.element && this.weapon.element !== 'KINETIC'
+      dominantSchool
+        ? dominantSchool.color
+        : this.weapon.element && this.weapon.element !== 'KINETIC'
         ? this.weapon.color
         : '#ffffff';
 
     for (const [target, info] of targetDamageAccumulator.entries()) {
+      const numOrigin = info.hitPoint.clone().add(new THREE.Vector3(0, 0.25, 0));
+      let wasShielded = false;
+
       if (info.isEnemy) {
-        target.takeDamage(info.total, this.weapon.element || 'KINETIC');
+        const res = target.takeDamage(info.total, resolvedElement);
+        if (res.shielded) {
+          wasShielded = true;
+          this.spawnFloatingStatusText(numOrigin, 'SHIELDED', '#00f2ff');
+        } else {
+          // Apply secondary elemental imbues if player stacked both Cryo & Pyro blessings!
+          if ((cryoStacks > 0 || glacialStacks > 0) && infernoStacks > 0) {
+            target.applyElementalEffect('BURN', info.total);
+          }
+          this.spawnFloatingDamageNumber(numOrigin, info.total, info.isCrit, numColor);
+        }
       } else {
         target.takeDamage(info.total, this.world.elapsed);
+        this.spawnFloatingDamageNumber(numOrigin, info.total, info.isCrit, numColor);
       }
-      const numOrigin = info.hitPoint.clone().add(new THREE.Vector3(0, 0.25, 0));
-      this.spawnFloatingDamageNumber(numOrigin, info.total, info.isCrit, numColor);
+
+      if (wasShielded) continue;
+
+      // Blessing: Chain Lightning — 35% (+15%/stack) chance to arc lightning bolts to up to 3+ nearby foes
+      if (chainStacks > 0) {
+        const arcChance = Math.min(0.95, 0.35 + (chainStacks - 1) * 0.15);
+        if (Math.random() < arcChance) {
+          const maxChains = 2 + chainStacks;
+          const arcDmg = Math.max(
+            2,
+            Math.round(info.total * (0.55 + (chainStacks - 1) * 0.15))
+          );
+          const visited = new Set([target]);
+          let currentOrigin = info.isEnemy
+            ? target.getCenterWorldPos()
+            : info.hitPoint.clone();
+          let chainedAny = false;
+
+          for (let c = 0; c < maxChains; c++) {
+            const nextTargets = this._findNearestTargets(currentOrigin, 11.5, visited);
+            if (nextTargets.length === 0) break;
+            const hop = nextTargets[0];
+            visited.add(hop.entity);
+            this._spawnLightningArc(currentOrigin, hop.pos);
+
+            if (hop.isEnemy) {
+              const hopRes = hop.entity.takeDamage(arcDmg, 'VOLT');
+              if (hopRes.shielded) {
+                this.spawnFloatingStatusText(hop.pos, 'SHIELDED', '#00f2ff');
+              } else {
+                this.spawnFloatingDamageNumber(hop.pos, arcDmg, false, '#00f2ff');
+              }
+            } else {
+              hop.entity.takeDamage(arcDmg, this.world.elapsed);
+              this.spawnFloatingDamageNumber(hop.pos, arcDmg, false, '#00f2ff');
+            }
+
+            currentOrigin = hop.pos;
+            chainedAny = true;
+          }
+
+          if (chainedAny) {
+            this.audio.playLightning();
+          }
+        }
+      }
+
+      // Blessing: Thermal Detonation — Critical hits trigger an explosive Pyro fire blast!
+      if (info.isCrit && thermalStacks > 0) {
+        const blastDmg = Math.max(
+          4,
+          Math.round(info.total * (0.5 + (thermalStacks - 1) * 0.25))
+        );
+        this._detonateAoE(info.hitPoint.clone(), 3.8, blastDmg, '#ff6d00', 'BURN');
+      }
     }
 
     if (anyHit) {
@@ -1287,6 +1668,23 @@ export class CombatController {
       }
     }
 
+    // 1b. Chain Lightning 3D Arcs
+    for (let i = this.activeLightningArcs.length - 1; i >= 0; i--) {
+      const arc = this.activeLightningArcs[i];
+      arc.life -= dt;
+      if (arc.life <= 0) {
+        this.fxGroup.remove(arc.group);
+        arc.geoms.forEach((g) => g.dispose());
+        arc.mats.forEach((m) => m.dispose());
+        this.activeLightningArcs.splice(i, 1);
+      } else {
+        const ratio = arc.life / arc.maxLife;
+        for (const m of arc.mats) {
+          m.opacity = ratio;
+        }
+      }
+    }
+
     // 2. Voxel impact sparks
     for (let i = this.activeSparks.length - 1; i >= 0; i--) {
       const s = this.activeSparks[i];
@@ -1306,7 +1704,7 @@ export class CombatController {
       }
     }
 
-    // 3. Floating 3D Damage Numbers
+    // 3. Floating 3D Damage Numbers & Status Sprites
     for (let i = this.floatingNumbers.length - 1; i >= 0; i--) {
       const fn = this.floatingNumbers[i];
       fn.life -= dt;
@@ -1380,7 +1778,7 @@ export class CombatController {
       }
     }
 
-    // 6. Deployed Auto-Turret Drones (tracks both Dungeon Enemies & Target Dummies)
+    // 6. Deployed Auto-Turret Drones (prioritizes unshielded targets like Boss Shield Crystal Pylons!)
     for (let i = this.activeTurrets.length - 1; i >= 0; i--) {
       const tur = this.activeTurrets[i];
       tur.life -= dt;
@@ -1395,42 +1793,27 @@ export class CombatController {
       tur.group.position.y = tur.baseY + Math.sin(performance.now() * 0.005 + i) * 0.08;
       tur.fireTimer -= dt;
 
-      let nearestTarget = null;
-      let bestDist = 24.0;
-      const seen = new Set();
-      for (const m of this.world.targetMeshes) {
-        const en = m.userData?.enemyTarget;
-        const dm = m.userData?.dummyTarget;
-        const entity = en || dm;
-        if (!entity || seen.has(entity) || (en && en.dead)) continue;
-        seen.add(entity);
-
-        const pos = en
-          ? en.getCenterWorldPos()
-          : new THREE.Vector3().setFromMatrixPosition(dm.root.matrixWorld).add(
-              new THREE.Vector3(0, 1.65, 0)
-            );
-        const dist = pos.distanceTo(tur.group.position);
-        if (dist < bestDist) {
-          bestDist = dist;
-          nearestTarget = { entity, isEnemy: Boolean(en), targetPos: pos };
-        }
-      }
-
-      if (nearestTarget) {
-        tur.group.lookAt(nearestTarget.targetPos);
+      const candidates = this._findNearestTargets(tur.group.position, 24.0);
+      if (candidates.length > 0) {
+        const nearest = candidates[0];
+        tur.group.lookAt(nearest.pos);
         if (tur.fireTimer <= 0) {
           tur.fireTimer = 0.3;
           this.audio.playShoot('pulse');
           const isCrit = Math.random() < this.stats.critChance;
           const dmg = Math.round(tur.damage * (isCrit ? this.stats.critMultiplier : 1));
-          if (nearestTarget.isEnemy) {
-            nearestTarget.entity.takeDamage(dmg, 'KINETIC');
+          this._spawnTracer(tur.group.position.clone(), nearest.pos, tur.color);
+          if (nearest.isEnemy) {
+            const res = nearest.entity.takeDamage(dmg, 'KINETIC');
+            if (res.shielded) {
+              this.spawnFloatingStatusText(nearest.pos, 'SHIELDED', '#00f2ff');
+            } else {
+              this.spawnFloatingDamageNumber(nearest.pos, dmg, isCrit, tur.color);
+            }
           } else {
-            nearestTarget.entity.takeDamage(dmg, this.world.elapsed);
+            nearest.entity.takeDamage(dmg, this.world.elapsed);
+            this.spawnFloatingDamageNumber(nearest.pos, dmg, isCrit, tur.color);
           }
-          this._spawnTracer(tur.group.position.clone(), nearestTarget.targetPos, tur.color);
-          this.spawnFloatingDamageNumber(nearestTarget.targetPos, dmg, isCrit, tur.color);
         }
       } else {
         tur.group.rotation.y += dt * 1.4;
@@ -1526,7 +1909,7 @@ export class CombatController {
   }
 
   update(dt, controlsEnabled = true) {
-    // Cooldowns & 4s Out-of-Combat Shield Regeneration
+    // Cooldowns, Blessing buff timers & 4s Out-of-Combat Shield Regeneration
     if (this.dashCooldownTimer > 0) {
       this.dashCooldownTimer = Math.max(0, this.dashCooldownTimer - dt);
     }
@@ -1542,6 +1925,12 @@ export class CombatController {
     if (this.damageFlashTimer > 0) {
       this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
     }
+    if (this.siphonBuffTimer > 0) {
+      this.siphonBuffTimer = Math.max(0, this.siphonBuffTimer - dt);
+    }
+    if (this.solarBuffTimer > 0) {
+      this.solarBuffTimer = Math.max(0, this.solarBuffTimer - dt);
+    }
     if (this.shieldRegenDelayTimer > 0) {
       this.shieldRegenDelayTimer = Math.max(0, this.shieldRegenDelayTimer - dt);
     } else if (!this.isDead && this.shield < this.stats.maxShield && this.stats.shieldRegen > 0) {
@@ -1556,6 +1945,7 @@ export class CombatController {
       if (this.reloadTimer <= 0) {
         this.isReloading = false;
         this.ammoByItemId[this.weapon.id] = this.weapon.magSize;
+        this._triggerSolarFlareCoreIfActive();
       }
     }
 
@@ -1571,7 +1961,17 @@ export class CombatController {
           wishDir.addScaledVector(forwardVec, moveZ).addScaledVector(rightVec, moveX).normalize();
         }
 
-        const speedMult = this.keys.sprint && moveZ > 0 ? this.stats.sprintMultiplier : 1.0;
+        const siphonStacks = this.blessings
+          ? this.blessings.getStacks('VAMPIRIC_SIPHON')
+          : 0;
+        const siphonSpeedMult =
+          this.siphonBuffTimer > 0 && siphonStacks > 0
+            ? 1 + 0.15 + (siphonStacks - 1) * 0.08
+            : 1.0;
+
+        const speedMult =
+          (this.keys.sprint && moveZ > 0 ? this.stats.sprintMultiplier : 1.0) *
+          siphonSpeedMult;
         const targetSpeed = this.stats.moveSpeed * speedMult;
         const accel = this.isGrounded ? 22.0 : 9.0;
 
@@ -1646,7 +2046,7 @@ export class CombatController {
         ? 1 - this.dashCooldownTimer / this.stats.dashCooldown
         : 1;
 
-    const abilityTotalCd = this.ability ? this.ability.cooldown : 1;
+    const abilityTotalCd = this.getEffectiveAbilityCooldown();
     const abilityReadyRatio =
       abilityTotalCd > 0 ? 1 - this.abilityCooldownTimer / abilityTotalCd : 1;
 

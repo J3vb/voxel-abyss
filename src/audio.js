@@ -342,4 +342,132 @@ export class ProceduralAudio {
       osc.stop(start + 0.095);
     });
   }
+
+  /**
+   * High-voltage electric arc crackle for Chain Lightning & Overcharged Core.
+   */
+  playLightning() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1680, now);
+    osc.frequency.exponentialRampToValueAtTime(320, now + 0.06);
+    osc.frequency.setValueAtTime(1180, now + 0.065);
+    osc.frequency.exponentialRampToValueAtTime(190, now + 0.14);
+
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.16);
+
+    this._spawnNoise(now, 0.12, 'highpass', 3200, 1200, 0.25, 2.2);
+  }
+
+  /**
+   * Sub-zero crystalline fracture for Cryo Shatter Ice Nova.
+   */
+  playCryoShatter() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const freqs = [1568, 2093, 2637];
+    freqs.forEach((f, idx) => {
+      const start = now + idx * 0.024;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(f, start);
+      osc.frequency.exponentialRampToValueAtTime(f * 0.72, start + 0.18);
+
+      gain.gain.setValueAtTime(0.2, start);
+      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.19);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.2);
+    });
+
+    this._spawnNoise(now, 0.2, 'bandpass', 3800, 1100, 0.3, 1.4);
+  }
+
+  /**
+   * Seismic sub-bass impact for Sector Boss ground-slam shockwave rings.
+   */
+  playBossSlam() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    const sub = ctx.createOscillator();
+    const gain = ctx.createGain();
+    sub.type = 'triangle';
+    sub.frequency.setValueAtTime(125, now);
+    sub.frequency.exponentialRampToValueAtTime(28, now + 0.42);
+
+    gain.gain.setValueAtTime(0.75, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.45);
+    sub.connect(gain);
+    gain.connect(this.masterGain);
+    sub.start(now);
+    sub.stop(now + 0.46);
+
+    this._spawnNoise(now, 0.34, 'lowpass', 780, 140, 0.52, 1.1);
+  }
+
+  /**
+   * Pulsing crimson alarm surge when activating an Optional Overclock Pylon.
+   */
+  playOverclock() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    [220, 330, 440].forEach((freq, i) => {
+      const t = now + i * 0.07;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, t);
+      osc.frequency.exponentialRampToValueAtTime(freq * 1.18, t + 0.12);
+
+      gain.gain.setValueAtTime(0.24, t);
+      gain.gain.exponentialRampToValueAtTime(0.001, t + 0.14);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.15);
+    });
+  }
+
+  /**
+   * Resonant Cyber-Forge anvil harmonic chord on imprinting a Blessing.
+   */
+  playBlessingPick() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    [523.25, 659.25, 783.99, 1046.5].forEach((freq, idx) => {
+      const start = now + idx * 0.04;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+
+      gain.gain.setValueAtTime(0.2, start);
+      gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.28);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(start);
+      osc.stop(start + 0.3);
+    });
+  }
 }

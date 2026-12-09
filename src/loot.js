@@ -41,6 +41,7 @@ export class LootManager {
       equippedInRunCount: 0,
       enemiesDefeated: 0,
       elitesDefeated: 0,
+      bossesDefeated: 0,
       maxDepthReached: 1,
     };
 
@@ -61,6 +62,7 @@ export class LootManager {
       equippedInRunCount: 0,
       enemiesDefeated: 0,
       elitesDefeated: 0,
+      bossesDefeated: 0,
       maxDepthReached: startDepth,
     };
   }
@@ -81,41 +83,80 @@ export class LootManager {
   }
 
   /**
-   * Called whenever an enemy shatters in combat; rolls Scrap, Data Cores (Elites), and Gear Cores.
+   * Called whenever an enemy or Sector Boss shatters in combat; rolls Scrap, Data Cores, and Gear Cores.
+   * Supports `isBoss` (guaranteed Epic/Legendary Gear Core + bonus Data Cores) and `dropMultiplier` (2x from Overclock Pylon).
    */
-  spawnDropsForKill({ position, isElite = false, depth = 1 }) {
+  spawnDropsForKill({
+    position,
+    isElite = false,
+    isBoss = false,
+    depth = 1,
+    dropMultiplier = 1,
+  }) {
     this.runInventory.enemiesDefeated += 1;
     if (isElite) this.runInventory.elitesDefeated += 1;
+    if (isBoss) this.runInventory.bossesDefeated += 1;
     this.runInventory.maxDepthReached = Math.max(this.runInventory.maxDepthReached, depth);
 
-    // 1. Always drop 1-2 Scrap Cubes (Elites drop 3)
-    const scrapClusters = isElite ? 3 : 1 + (Math.random() < 0.45 ? 1 : 0);
+    const mult = Math.max(1, dropMultiplier);
+
+    // 1. Scrap Cubes (doubled when Overclock Pylon is active; huge shower on Sector Bosses)
+    const baseScrapClusters = isBoss
+      ? 5
+      : isElite
+      ? 3
+      : 1 + (Math.random() < 0.45 ? 1 : 0);
+    const scrapClusters = Math.round(baseScrapClusters * mult);
+
     for (let i = 0; i < scrapClusters; i++) {
-      const amount = Math.round((10 + Math.random() * 10 + depth * 4) * (isElite ? 1.4 : 1));
+      const amount = Math.round(
+        (10 + Math.random() * 10 + depth * 4) * (isBoss ? 1.8 : isElite ? 1.4 : 1)
+      );
       this.spawnCurrencyDrop('SCRAP', amount, position);
     }
 
-    // 2. Elites always drop 1-2 glowing Data Cores (normal enemies 12% chance)
-    if (isElite || Math.random() < 0.12) {
-      const cores = isElite && depth >= 4 ? 2 : 1;
+    // 2. Data Cores (Bosses burst 3-5 bonus Data Cores; Elites drop 1-2; Grunts 12% * mult)
+    if (isBoss) {
+      const bossCoreCount = 3 + Math.min(3, Math.floor(depth / 5));
+      for (let c = 0; c < bossCoreCount; c++) {
+        this.spawnCurrencyDrop('DATA_CORE', 1, position);
+      }
+    } else if (isElite || Math.random() < 0.12 * mult) {
+      const cores = (isElite && depth >= 4 ? 2 : 1) * (mult > 1 ? 2 : 1);
       this.spawnCurrencyDrop('DATA_CORE', cores, position);
     }
 
-    // 3. Diablo-style Encrypted Gear Core drop (Elites: 100% guaranteed Rare+ drop; Grunts: 34% chance)
-    const gearChance = isElite ? 1.0 : 0.34;
-    if (Math.random() < gearChance) {
-      const slots = ['weapon', 'ability', 'armor'];
-      // Weight slightly toward weapons so gunplay feels rewarding
+    // 3. Diablo-style Encrypted Gear Core drops
+    const rollRandomSlot = () => {
       const slotRoll = Math.random();
-      const slot = slotRoll < 0.5 ? 'weapon' : slotRoll < 0.76 ? 'ability' : 'armor';
+      return slotRoll < 0.5 ? 'weapon' : slotRoll < 0.76 ? 'ability' : 'armor';
+    };
 
+    if (isBoss) {
+      // Guaranteed Epic/Legendary Gear Core drop (+ second Epic/Legendary core at Depth 10+)
+      const primaryRarity =
+        depth >= 10 || Math.random() < 0.42 ? 'LEGENDARY' : 'EPIC';
+      this.spawnGearDrop(generateGearItem(rollRandomSlot(), depth + 1, primaryRarity), position);
+
+      if (depth >= 10 || Math.random() < 0.5) {
+        const secondaryRarity = Math.random() < 0.35 ? 'LEGENDARY' : 'EPIC';
+        this.spawnGearDrop(generateGearItem(rollRandomSlot(), depth, secondaryRarity), position);
+      }
+      return;
+    }
+
+    const totalGearChance = (isElite ? 1.0 : 0.34) * mult;
+    const guaranteedDrops = Math.floor(totalGearChance);
+    const remainderChance = totalGearChance - guaranteedDrops;
+    const dropsToSpawn = guaranteedDrops + (Math.random() < remainderChance ? 1 : 0);
+
+    for (let g = 0; g < dropsToSpawn; g++) {
       let forcedRarity = null;
       if (isElite) {
         const r = Math.random();
-        forcedRarity = r < 0.48 ? 'RARE' : r < 0.84 ? 'EPIC' : 'LEGENDARY';
+        forcedRarity = r < 0.46 ? 'RARE' : r < 0.84 ? 'EPIC' : 'LEGENDARY';
       }
-
-      const gearItem = generateGearItem(slot, depth, forcedRarity);
+      const gearItem = generateGearItem(rollRandomSlot(), depth, forcedRarity);
       this.spawnGearDrop(gearItem, position);
     }
   }
@@ -293,6 +334,7 @@ export class LootManager {
       maxDepthReached: this.runInventory.maxDepthReached,
       enemiesDefeated: this.runInventory.enemiesDefeated,
       elitesDefeated: this.runInventory.elitesDefeated,
+      bossesDefeated: this.runInventory.bossesDefeated,
       scrapBanked: this.runInventory.scrap,
       dataCoresBanked: this.runInventory.dataCores,
       stashedItems: [...this.runInventory.stashedItems],
