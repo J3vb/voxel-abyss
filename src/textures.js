@@ -5,6 +5,8 @@
  * dark charcoal/slate beveled voxel masonry (#161c27 / #1f2737) with medium-density
  * crisp vertical circuit conduit traces, metallic floor grates, glowing trims,
  * molten lava hazard strips, and starfield skylights.
+ * Every generator also returns a grayscale `bumpMap` (use with `bumpScale: 0.03`) derived from
+ * the diffuse pixels so brick bevels, rivets and floor grate grooves catch directional light.
  */
 
 import * as THREE from 'three';
@@ -54,6 +56,44 @@ function configurePixelTexture(canvas, repeatX = 1, repeatY = 1, isColor = true)
   }
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Builds a grayscale height map from a diffuse canvas (luminance, contrast-stretched)
+ * so mortar grooves, bevels, rivets and grate slots read as relief under directional light.
+ */
+function createBumpFromCanvas(srcCanvas, repeatX = 1, repeatY = 1, gamma = 0.85) {
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+  const canvas = document.createElement('canvas');
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext('2d');
+  const src = srcCanvas.getContext('2d').getImageData(0, 0, w, h);
+  const out = ctx.createImageData(w, h);
+
+  let lo = 255;
+  let hi = 0;
+  const lum = new Float32Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    const r = src.data[i * 4];
+    const g = src.data[i * 4 + 1];
+    const b = src.data[i * 4 + 2];
+    const l = 0.299 * r + 0.587 * g + 0.114 * b;
+    lum[i] = l;
+    if (l < lo) lo = l;
+    if (l > hi) hi = l;
+  }
+  const span = Math.max(1, hi - lo);
+  for (let i = 0; i < w * h; i++) {
+    const v = Math.round(255 * Math.pow((lum[i] - lo) / span, gamma));
+    out.data[i * 4] = v;
+    out.data[i * 4 + 1] = v;
+    out.data[i * 4 + 2] = v;
+    out.data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(out, 0, 0);
+  return configurePixelTexture(canvas, repeatX, repeatY, false);
 }
 
 /**
@@ -209,6 +249,7 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
   };
 }
 
@@ -295,6 +336,7 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
   };
 }
 
@@ -352,6 +394,7 @@ export function createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repea
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
   };
 }
 
@@ -401,6 +444,7 @@ export function createMoltenLavaTextures(repeatX = 4, repeatY = 1) {
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
   };
 }
 
@@ -474,5 +518,6 @@ export function createStarfieldSkylightTextures(accentHex = '#00f2ff', repeatX =
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
   };
 }
