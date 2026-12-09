@@ -18,7 +18,10 @@
    - **Audio**: Synthesized in real time via the Web Audio API (`OscillatorNode`, `BiquadFilterNode`, white-noise `AudioBuffer`, `DynamicsCompressorNode`) in `src/audio.js`.
 3. **Strict Three.js GPU Memory Hygiene**
    - Every room transition (`VoxelWorld.clearEnvironment()`), wave reset (`EnemyManager.clearAll()`), FX reset (`CombatController.clearActiveEffects()`), and ground-loot clear (`LootManager.clearGroundDrops()`) **must** remove meshes/lights from the scene graph and call `.dispose()` on dynamically allocated `BufferGeometry`, `Material`, and `CanvasTexture` instances.
-4. **Sweet-Spot Lighting & HDR Bloom Calibration**
+4. **No Mid-Combat Light-Count Changes or Shader Compiles**
+   - Adding or removing a `THREE.Light` (or toggling its `visible`) changes the scene's light count, which makes Three.js recompile every lit shader on the next frame (~1s freeze). Only do this during room loads. To "spawn" a light mid-combat, pre-add it at `intensity = 0` and raise the intensity later.
+   - `VoxelWorld.loadDungeonRoom()` pre-builds the room-clear Cyber-Forge + Exit/Extraction Portal rigs, signs and pool lights hidden (`_prepareRoomClearSet`), then runs `_prewarmRoom()` (`renderer.compile` against the composer's render target). `spawnRoomClearPortals(depth)` only adds colliders/interactables and reveals them with a short scale-up.
+5. **Sweet-Spot Lighting & HDR Bloom Calibration**
    - `VoxelWorld` uses `ACESFilmicToneMapping` (`toneMappingExposure = 1.14`) and `UnrealBloomPass` calibrated to `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`.
    - Architectural slate/charcoal surfaces keep `emissiveIntensity <= 1.05` (with `#000000` emissive base outside circuit veins) so only true neon conduits, visors, projectiles, portals, and Diablo loot beams (`emissiveIntensity >= 1.25–2.45`) bloom.
 

@@ -48,6 +48,11 @@
 - **5 Procedural Room Layouts, Dynamic Spawn Nodes & Staggered Waves (`#7`)**: `CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, and `TIERED_FORTRESS` with 18–26 collider-validated `world.spawnNodes` (`>= 10m` player clearance), `0.8s` holographic warp-in beams, multi-tier ground elevation traversal, and **2 staggered waves** from Depth 4+.
 - **Shared Multi-Agent Rule Layer (`#5`)**: `ARCHITECTURE.md`, `CLAUDE.md`, `.agents/rules/project-rules.md`, `AGENTS.md`, and `STATUS.md`.
 
+### Perf — Zero-Hitch Room Clear
+- **Cause found**: the ~1s freeze when the last enemy died came from `spawnRoomClearPortals()` adding 2–3 new `PointLight`s (Forge + Portals). The light count went 6 → 8, so Three.js recompiled every lit shader (10 programs) on the next frame. Measured in headless Chromium (swiftshader): room-clear frame 1.2–1.6s vs ~0.35s normal frames; after the fix the clear frame is a normal frame and 0 new shader programs compile (checked at Depth 2, 3, 5 boss, 7).
+- **Fix (`src/world.js`)**: 3 pool `PointLight`s (1 Forge, 2 Portals) added at `intensity = 0` in `loadDungeonRoom()`; Forge/Portal rigs + sign sprites pre-built hidden (`_prepareRoomClearSet`); `_prewarmRoom()` runs `renderer.compile` against the composer render target and uploads sign textures; room clear now only adds colliders/interactables, raises light intensity and reveals with a 0.35s scale-up (`_popIn`). Gameplay, positions, colliders and interactables are unchanged.
+- **Not changed (measured, not needed)**: loot drops add no lights (beams are emissive meshes only); `src/models.js` already caches box/cylinder geometries; enemy shatter already shares one cube geometry, and a normal kill costs ~3ms with no new shaders, so no shatter-cube pool was added.
+
 ---
 
 ## Known Quirks, Watch-Items & Open TODOs
@@ -61,7 +66,9 @@
    - `CombatController._tryFireWeapon()` and `_detonateAoE()` currently apply `enemy.takeDamage()` directly during raycast/AoE evaluation, and `Math.random()` is unseeded for room Overclock Pylon spawning (`world.js`) and wave placement (`enemies.js`). Phase 5 should introduce deterministic entity IDs (`enemyId`, `pylonId`) and clean event hooks (`onShoot`, `onEnemyDamage`, `onRoomClear`, `onLootDrop`) so Host/Client PeerJS sync never diverges.
 4. **Cross-Module Underscore Helpers on `VoxelWorld`**:
    - `src/hub.js` calls `world._addBox(...)`, `world._trackMaterial(...)`, and adds directly to `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. Keep those properties/methods intact on `VoxelWorld` when refactoring `world.js`.
-5. **PointerLock Cooldown Guard**:
+5. **Light Count Is Frozen During Combat**:
+   - Never `add`/`remove` a light or toggle `light.visible` mid-room (see `ARCHITECTURE.md` pillar 4). Pre-add at `intensity = 0` during `loadDungeonRoom()` instead. Possible follow-up: Wave 2 enemies (Depth 4+) and first-time enemy archetypes can still compile shaders when they spawn mid-room.
+6. **PointerLock Cooldown Guard**:
    - Browsers reject `canvas.requestPointerLock()` if called immediately after the user presses `Escape`. `main.js` handles this with a caught promise and an `80–90ms` fallback check that surfaces `#pointer-overlay` (`CLICK TO RESUME POINTER LOCK`). Preserve this pattern for any new Co-op Lobby modal.
 
 ---
