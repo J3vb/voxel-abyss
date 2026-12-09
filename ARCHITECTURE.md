@@ -72,9 +72,14 @@ voxel-abyss/
   - `DEFAULT_PLAYER_STATS`
   - `STARTER_WEAPONS` (`PULSE_RIFLE`, `ARC_SCATTERGUN`, `RAIL_REVOLVER`)
   - `STARTER_WEAPON_ORDER`
+  - `MAX_CRIT_CHANCE` (`0.85`), `DIFFICULTY_SCALING`
+  - `getEnemyHpMultiplier(depth)`, `getEnemyDmgMultiplier(depth)`, `getEnemyProjectileSpeedMultiplier(depth)`
+  - `ELITE_AFFIXES` (`SHIELDED`, `HASTED`, `VOLATILE`, `BULWARK`), `ELITE_AFFIX_IDS`
+  - `ROOM_TEMPLATES` (`CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`), `ROOM_TEMPLATE_LABELS`
+  - `BIOME_SPAWN_TABLES` (`DATA_VAULT`, `ALIEN_SANCTUM`, `SLAG_FOUNDRY`, `REACTOR_CORE`)
 
 #### `src/textures.js`
-- **Role**: Procedural pixel-art `<canvas>` texture generator returning `{ map, emissiveMap }` pairs (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace`).
+- **Role**: Procedural pixel-art `<canvas>` texture generator returning `{ map, emissiveMap, bumpMap }` triples (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse).
 - **Imports**: `* as THREE from 'three'`
 - **Public Exports**:
   - `createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY = 1)`
@@ -91,19 +96,12 @@ voxel-abyss/
     - `ensureContext()`
     - `playShoot(type = 'pulse')` — `'pulse' | 'scatter' | 'rail'` (also accepts weapon/archetype IDs via substring match)
     - `playHit(isCrit = false)`
-    - `playDash()`
-    - `playJump()`
-    - `playStep()`
-    - `playInteract()`
-    - `playLightning()`
-    - `playCryoShatter()`
-    - `playBossSlam()`
-    - `playOverclock()`
-    - `playBlessingPick()`
+    - `playDash()`, `playJump()`, `playStep()`, `playInteract()`
+    - `playLightning()`, `playCryoShatter()`, `playBossSlam()`, `playOverclock()`, `playBlessingPick()`, `playWaveWarp()`
 
 #### `src/gear.js`
-- **Role**: Persistent meta-progression layer (`localStorage`), procedural Diablo-lite gear item generator, Armory upgrade/salvage economy, 3-branch permanent Cyber-Augment skill matrix, and unified player stat computation.
-- **Imports**: `{ DEFAULT_PLAYER_STATS, STARTER_WEAPONS } from './config.js'`
+- **Role**: Persistent meta-progression layer (`localStorage`), procedural Diablo-lite gear item generator, Armory upgrade/salvage economy, 3-branch permanent Cyber-Augment skill matrix, and unified player stat computation (enforcing `MAX_CRIT_CHANCE = 0.85`).
+- **Imports**: `{ DEFAULT_PLAYER_STATS, STARTER_WEAPONS, MAX_CRIT_CHANCE } from './config.js'`
 - **Public Exports**:
   - `RARITIES`, `RARITY_ORDER`, `ELEMENT_COLORS`
   - `WEAPON_ARCHETYPES`, `ABILITY_ARCHETYPES`, `ARMOR_ARCHETYPES`
@@ -127,6 +125,7 @@ voxel-abyss/
 - **Imports**: *None*.
 - **Public Exports**:
   - `BLESSING_SCHOOLS`, `BLESSING_RARITY_WEIGHTS`, `BLESSING_CATALOG`, `BLESSING_IDS`
+  - `computeVampiricSiphonStats(stacks = 1)` -> `{ shieldRestore, hastePct, hasteMult }` (diminishing returns above stack 2)
   - `class BlessingManager`
     - `onChange(fn)` -> unsubscribe function
     - `resetRun()`
@@ -143,21 +142,21 @@ voxel-abyss/
 
 #### `src/hub.js`
 - **Role**: Populates the 3D Nexus Station Observatory inside `VoxelWorld` with 4 interactive zones: Armory & Forge Pedestal (`ARMORY_TERMINAL`), Cyber-Augment Shrine (`AUGMENT_SHRINE`), Combat Target Range (`DUMMY_ALPHA`, `DUMMY_BETA` via internal `VoxelTargetDummy` class with live 3s rolling DPS board), and Rift Launch Portal (`RIFT_PORTAL`).
-- **Imports**: `* as THREE from 'three'`
+- **Imports**: `* as THREE from 'three'`, `./models.js`
 - **Public Exports**:
   - `buildNexusHub(world, mats)` -> `{ dummies: VoxelTargetDummy[], update(dt, elapsed) }`
-- **Cross-Module Contract with `VoxelWorld`**: Uses `world.envGroup`, `world.colliders`, `world.targetMeshes`, `world.interactables`, `world._addBox(...)`, `world._trackMaterial(...)`, `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. **Do not rename or remove these `VoxelWorld` members** without updating `src/hub.js`.
+- **Cross-Module Contract with `VoxelWorld`**: Uses `world.envGroup`, `world.colliders`, `world.targetMeshes`, `world.interactables`, `world._addBox(...)`, `world._trackMaterial(...)`, `world._trackRig(...)`, `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. **Do not rename or remove these `VoxelWorld` members** without updating `src/hub.js`.
 
 #### `src/world.js`
-- **Role**: Owns the `THREE.WebGLRenderer`, `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `UnrealBloomPass` + `OutputPass`), lighting rig, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, 4-biome procedural dungeon room construction, Optional Overclock Pylon, End-of-Room Cyber-Forge Anvil, and Standby/Active Exit & Extraction Portals.
-- **Imports**: `three`, `three/addons/postprocessing/*`, `./config.js`, `./textures.js`, `./hub.js`
+- **Role**: Owns the `THREE.WebGLRenderer`, `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `UnrealBloomPass` + `OutputPass`), lighting rig, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes` (18–26 collider-validated dynamic spawn points per room), 5 procedural room templates (`CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`), Optional Overclock Pylon, End-of-Room Cyber-Forge Anvil, and Standby/Active Exit & Extraction Portals.
+- **Imports**: `three`, `three/addons/postprocessing/*`, `./config.js`, `./textures.js`, `./hub.js`, `./models.js`
 - **Public Exports**:
   - `getBiomeKeyForDepth(depth = 1)` -> `'DATA_VAULT' | 'ALIEN_SANCTUM' | 'SLAG_FOUNDRY' | 'REACTOR_CORE'`
   - `class VoxelWorld`
     - `onResize()`
     - `clearEnvironment()` — disposes all tracked room geometries, materials, and textures and resets arrays/flags
     - `loadHub(biomeOverrideKey = 'NEXUS_HUB')` -> `BiomeConfig`
-    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null)` -> `BiomeConfig`
+    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null)` -> `BiomeConfig`
     - `loadEnvironment(biomeKey = 'NEXUS_HUB', layoutType = 'HUB')` -> `BiomeConfig`
     - `activateOverclockPylon()` -> `boolean`
     - `disableOverclockPylonIfUnused()`
@@ -167,8 +166,8 @@ voxel-abyss/
     - `update(dt)`, `render()`
 
 #### `src/combat.js`
-- **Role**: First-person kinematic controller (WASD, Sprint, Jump, Directional Dash with i-frames, sliding AABB collision with `0.42m` step-up), 25+ block 3D voxel firearm + gloved hand viewmodel, hitscan raycasting, all 12 Blessing combat hooks, `Q` Tactical Abilities (`SHOCK_GRENADE`, `PHASE_NOVA`, `AUTO_TURRET`), environmental lava hazard damage, 4s out-of-combat shield regen, and 3D floating damage/status sprites.
-- **Imports**: `* as THREE from 'three'`, `{ DEFAULT_PLAYER_STATS } from './config.js'`, `{ activeBlessingManager } from './blessings.js'`
+- **Role**: First-person kinematic controller (WASD, Sprint, Jump, Directional Dash with i-frames, sliding AABB collision with `0.42m` step-up), first-person 3D voxel weapon rigs (`src/models.js`), hitscan raycasting, all 12 Blessing combat hooks (with `85%` max Crit cap and Siphon diminishing returns), directional `BULWARK` / `SHIELDED` hit feedback, `Q` Tactical Abilities (`SHOCK_GRENADE`, `PHASE_NOVA`, `AUTO_TURRET`), environmental lava hazard damage, 4s out-of-combat shield regen, and 3D floating damage/status sprites.
+- **Imports**: `* as THREE from 'three'`, `{ DEFAULT_PLAYER_STATS, MAX_CRIT_CHANCE } from './config.js'`, `{ activeBlessingManager, computeVampiricSiphonStats } from './blessings.js'`, `./models.js`
 - **Public Exports**:
   - `class CombatController`
     - Constructor: `new CombatController(world, audio, gearManager, blessingManager = activeBlessingManager)`
@@ -187,26 +186,27 @@ voxel-abyss/
     - Callback hook: `combat.onPlayerDefeated = () => void`
 
 #### `src/enemies.js`
-- **Role**: Spawns, animates, steers, and disposes 4 procedural voxel enemy archetypes (`HOVER_DRONE`, `STALKER_HOUND`, `LASER_TURRET`, `HEAVY_GOLEM`) plus Depth-5n `SECTOR_BOSS` sovereigns (`THE CORE WARDEN` / `OBSIDIAN OVERLORD`) with 3 orbiting `BossShieldPylon` weakpoints, Aegis invulnerability dome, telegraphed Ground-Slam shockwave rings, enemy plasma projectiles, Overclock modifiers (`+35%` speed/damage), elemental `CRYO`/`BURN` status ticks, and 14–26 cube gravity-affected death shatter bursts.
-- **Imports**: `* as THREE from 'three'`
+- **Role**: Spawns, animates (`animateRig`), steers, and disposes 8 procedural voxel enemy archetypes (`HOVER_DRONE`, `STALKER_HOUND`, `LASER_TURRET`, `HEAVY_GOLEM`, `AEGIS_ORB`, `PHASE_BLINKER`, `SLAG_BOMBARDIER`, `SHOCK_SPIDER`) plus Depth-5n `SECTOR_BOSS` sovereigns (`THE CORE WARDEN` / `OBSIDIAN OVERLORD`) with 3 orbiting `BossShieldPylon` weakpoints, exponential difficulty scaling, 4 Elite Affixes (`SHIELDED`, `HASTED`, `VOLATILE`, `BULWARK`), `0.8s` holographic warp-in beams, multi-tier ground elevation traversal, 2 staggered waves from Depth 4+, arcing mortar shells, volatile death bombs, and rig-shatter death bursts.
+- **Imports**: `* as THREE from 'three'`, `./config.js`, `./models.js`
 - **Public Exports**:
-  - `ENEMY_TYPES` (`Object.freeze({ HOVER_DRONE, STALKER_HOUND, LASER_TURRET, HEAVY_GOLEM, SECTOR_BOSS })`)
+  - `ENEMY_TYPES` (`Object.freeze({ HOVER_DRONE, STALKER_HOUND, LASER_TURRET, HEAVY_GOLEM, AEGIS_ORB, PHASE_BLINKER, SLAG_BOMBARDIER, SHOCK_SPIDER, SECTOR_BOSS })`)
   - `class EnemyManager`
     - Constructor: `new EnemyManager(world, audio, onEnemyKilledCallback = null, onBossEventCallback = null)`
-    - `clearAll()`
-    - `applyOverclockModifiers()`
+    - `clearAll()`, `applyOverclockModifiers()`
     - `getActiveBoss()` -> `{ name, subtitle, hp, maxHp, activePylons, totalPylons, isShielded, accentHex } | null`
-    - `spawnWaveForDepth(depth, biomeAccent = '#1e78ff', playerSpawnPos)` -> `number` (spawned enemy count)
-    - `getAliveCount()` -> `number`
-    - `spawnShockwaveRing(origin, damage, colorHex = '#ff3d57')`
+    - `getWaveStatus()` -> `{ currentWave, totalWaves, pendingWave2Count }`
+    - `spawnWaveForDepth(depth, biomeAccent = '#1e78ff', playerSpawnPos, biomeKeyOverride = null)` -> `number` (total room enemy count including queued Wave 2)
+    - `getAliveCount()` -> `number` (`enemies.length + _pendingWave2Specs.length`)
+    - `spawnWarpInBeam(pos, colorHex, height)`, `spawnMortarShell(startPos, targetGroundPos, damage, flightDuration)`, `spawnVolatileDeathBomb(groundPos, damage)`
+    - `spawnShockwaveRing(origin, damage, colorHex = '#ff3d57', maxRadius = 23.5, speed = 13.5)`
     - `spawnEnemyProjectile(origin, targetPos, speed, damage, colorHex, size = 0.16)`
-    - `spawnShatterBurst(center, floorY, accentHex, count = 14, isLarge = false)`
+    - `spawnShatterBurst(...)`, `spawnRigShatter(...)`
     - `handleEnemyKilled(enemy)`, `harvestDeadEnemies()`
     - `update(dt, elapsed, combat)`
 
 #### `src/loot.js`
-- **Role**: Spawns physical 3D loot drops (`SCRAP` gold cubes, `DATA_CORE` cyan octahedrons, and `GEAR` encrypted voxel cubes with tall Diablo-style rarity light beams), handles `5.4m` currency auto-magnetism, computes ground-vs-equipped gear comparison deltas (`[E] Equip Now` / `[F] Send to Hub Stash`), tracks `runInventory`, and permanently banks run rewards into `GearManager` on extraction or defeat.
-- **Imports**: `* as THREE from 'three'`, `{ generateGearItem } from './gear.js'`
+- **Role**: Spawns physical 3D loot drops (`SCRAP` gold cubes, `DATA_CORE` cyan octahedrons, and `GEAR` encrypted voxel cubes with tall Diablo-style rarity light beams via `src/models.js`), handles `5.4m` currency auto-magnetism, computes ground-vs-equipped gear comparison deltas (`[E] Equip Now` / `[F] Send to Hub Stash`), tracks `runInventory`, and permanently banks run rewards into `GearManager` on extraction or defeat.
+- **Imports**: `* as THREE from 'three'`, `{ generateGearItem } from './gear.js'`, `./models.js`
 - **Public Exports**:
   - `BEAM_COLORS` (`Object.freeze({ COMMON, RARE, EPIC, LEGENDARY })`)
   - `class LootManager`
@@ -223,13 +223,12 @@ voxel-abyss/
     - `update(dt, elapsed, playerPos, onCurrencyPickup = null)`
 
 #### `src/main.js`
-- **Role**: Entry orchestrator (`class VoxelAbyssApp`, attached to `window.__voxelAbyss` on `DOMContentLoaded`). Manages `GAME_STATES` transitions, PointerLock lifecycle, modal rendering (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`), HUD synchronization, URL QA shortcuts (`?depth=N`, `?forge=1`, `?overclock=1`), and the fail-safe `requestAnimationFrame` loop.
+- **Role**: Entry orchestrator (`class VoxelAbyssApp`, attached to `window.__voxelAbyss` on `DOMContentLoaded`). Manages `GAME_STATES` transitions, PointerLock lifecycle, modal rendering (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`), HUD synchronization, URL QA shortcuts (`?depth=N`, `?forge=1`, `?overclock=1`, `?template=NAME`, `?affix=ID`), and the fail-safe `requestAnimationFrame` loop.
 - **Imports**: `./config.js`, `./audio.js`, `./gear.js`, `./blessings.js`, `./world.js`, `./combat.js`, `./enemies.js`, `./loot.js`
 - **Public Exports**: *None* (top-level application bootstrapper).
 
-#### `src/models.js` *(Designated Shared Rig Module — Phase 4.5 / Phase 5)*
-- **Role**: Canonical home for reusable procedural 3D voxel rig builders (3rd-person Co-op Exosuit Player Rigs, shared weapon/enemy/station voxel assemblies).
-- **Current Repo Status**: Inline procedural voxel rig builders currently exist inside `combat.js` (`_buildChunkyVoxelViewmodel`), `enemies.js` (`VoxelEnemy._buildArchetypeMesh`, `BossShieldPylon`), `hub.js` (`VoxelTargetDummy`), and `world.js` (`_buildCyberForgePedestal`, `_buildOverclockPylon`). Any new 3D rigs (especially Phase 5 co-op player avatars) or extracted model factories **must** be placed in `src/models.js` and return `{ root, animParts, hitMeshes?, flashable?, geometries, materials }` for deterministic disposal.
+#### `src/models.js` *(Centralized Shared Procedural Voxel Rig Factory)*
+- **Role**: Canonical home for PBR material tiers (`createCarbonMaterial`, `createGunmetalMaterial`, `createCoreMaterial`, `createTrimMaterial`, `createViewmodelMaterials`), articulated enemy rigs (`buildEnemyRig` across all 8 enemy archetypes + Sector Bosses), first-person weapon rigs (`buildWeaponRig`), Hub target dummy/vendor rigs (`buildTargetDummyRig`, `buildVendorTerminalRig`), Rift Portals & Cyber-Forge Anvils (`buildRiftPortalRig`, `buildForgeAnvilRig`), loot light beams (`buildLightBeam`), procedural animations (`animateRig`), death shatter extraction (`createShatterPieces`), and disposal (`disposeRig`). Phase 5's 3rd-person Co-op Exosuit Player Rig belongs here as well.
 
 ---
 

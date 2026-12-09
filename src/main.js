@@ -280,16 +280,18 @@ class VoxelAbyssApp {
     const biome = this.world.loadDungeonRoom(depth, biomeKey);
     this.setGameState(GAME_STATES.COMBAT);
 
+    const tplLabel = this.world.currentRoomTemplateLabel || 'CENTRAL CORE';
     document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
     this.ui.biomeName.textContent = `${biome.name}`;
-    this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} // ${biome.subtitle}`;
+    this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} · ${tplLabel}`;
 
     this.combat.resetSpawn(0, 0.05, 15.5, 0);
 
     const spawnedCount = this.enemies.spawnWaveForDepth(
       depth,
       biome.accentColor,
-      this.combat.position
+      this.combat.position,
+      biome.id
     );
     this._refreshCurrencyHud();
 
@@ -300,9 +302,9 @@ class VoxelAbyssApp {
         3.6
       );
     } else {
-      const shrineNote = this.world.hasOverclockPylon ? ' · OVERCLOCK PYLON DETECTED' : '';
+      const shrineNote = this.world.hasOverclockPylon ? ' · OVERCLOCK PYLON' : '';
       this.showToast(
-        `DEPTH ${depth} // ${biome.id.replace('_', ' ')} — ${spawnedCount} HOSTILES${shrineNote}`,
+        `DEPTH ${depth} [${tplLabel}] — ${spawnedCount} HOSTILES${shrineNote}`,
         2.8
       );
     }
@@ -422,11 +424,12 @@ class VoxelAbyssApp {
       this.roomCleared = false;
       const depth = Math.max(1, this.currentDepth);
       const biome = this.world.loadDungeonRoom(depth, biomeKey);
+      const tplLabel = this.world.currentRoomTemplateLabel || 'CENTRAL CORE';
       document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
       this.ui.biomeName.textContent = biome.name;
-      this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} // ${biome.subtitle}`;
-      this.enemies.spawnWaveForDepth(depth, biome.accentColor, this.combat.position);
-      this.showToast(`BIOME PREVIEW // ${biome.name}`);
+      this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} · ${tplLabel}`;
+      this.enemies.spawnWaveForDepth(depth, biome.accentColor, this.combat.position, biome.id);
+      this.showToast(`BIOME PREVIEW // ${biome.name} [${tplLabel}]`);
     }
   }
 
@@ -1126,11 +1129,16 @@ class VoxelAbyssApp {
 
       const alive = this.enemies.getAliveCount();
       const activeBoss = this.enemies.getActiveBoss();
+      const waveInfo = this.enemies.getWaveStatus();
 
       if (alive > 0) {
-        this.ui.enemiesRemaining.textContent = activeBoss
-          ? `SECTOR BOSS // ${activeBoss.name}`
-          : `HOSTILES: ${alive}`;
+        if (activeBoss) {
+          this.ui.enemiesRemaining.textContent = `SECTOR BOSS // ${activeBoss.name}`;
+        } else if (waveInfo.totalWaves > 1) {
+          this.ui.enemiesRemaining.textContent = `WAVE ${waveInfo.currentWave}/${waveInfo.totalWaves} · HOSTILES: ${alive}`;
+        } else {
+          this.ui.enemiesRemaining.textContent = `HOSTILES: ${alive}`;
+        }
         this.ui.enemiesRemaining.classList.remove('cleared');
       } else if (!this.world.isCyberForgeClaimed) {
         this.ui.enemiesRemaining.textContent = 'SECTOR CLEARED — IMPRINT FORGE BLESSING';

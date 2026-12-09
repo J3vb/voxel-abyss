@@ -4,7 +4,7 @@
  * and 3-Branch Permanent Cyber-Augment Tree saved automatically in localStorage.
  */
 
-import { DEFAULT_PLAYER_STATS, STARTER_WEAPONS } from './config.js';
+import { DEFAULT_PLAYER_STATS, STARTER_WEAPONS, MAX_CRIT_CHANCE } from './config.js';
 
 const STORAGE_KEY = 'voxel_abyss_profile_v2';
 
@@ -841,7 +841,7 @@ export class GearManager {
       }
     }
 
-    stats.critChance = Math.min(0.95, stats.critChance);
+    stats.critChance = Math.min(MAX_CRIT_CHANCE, stats.critChance);
 
     // 4. Final computed weapon & ability payloads
     const totalWeaponDamage = Math.max(

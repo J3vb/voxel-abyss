@@ -470,4 +470,31 @@ export class ProceduralAudio {
       osc.stop(start + 0.3);
     });
   }
+
+  /**
+   * Quantum rift reinforcement chime when Wave 2 warps in from flanking nodes.
+   */
+  playWaveWarp() {
+    const ctx = this.ensureContext();
+    if (!ctx) return;
+
+    const now = ctx.currentTime;
+    [392.0, 587.33, 880.0].forEach((freq, idx) => {
+      const t = now + idx * 0.085;
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq * 0.85, t);
+      osc.frequency.exponentialRampToValueAtTime(freq, t + 0.14);
+
+      gain.gain.setValueAtTime(0.24, t);
+      gain.gain.exponentialRampToValueAtTime(0.0008, t + 0.26);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(t);
+      osc.stop(t + 0.28);
+    });
+
+    this._spawnNoise(now, 0.28, 'bandpass', 620, 2200, 0.22, 1.8);
+  }
 }

@@ -7,8 +7,8 @@
  */
 
 import * as THREE from 'three';
-import { DEFAULT_PLAYER_STATS } from './config.js';
-import { activeBlessingManager } from './blessings.js';
+import { DEFAULT_PLAYER_STATS, MAX_CRIT_CHANCE } from './config.js';
+import { activeBlessingManager, computeVampiricSiphonStats } from './blessings.js';
 import { buildWeaponRig, createViewmodelMaterials, animateRig } from './models.js';
 
 const VIEWMODEL_ARCHETYPES = ['PULSE_RIFLE', 'ARC_SCATTERGUN', 'RAIL_REVOLVER'];
@@ -42,8 +42,9 @@ export class CombatController {
     this.isDead = false;
     this.onPlayerDefeated = null;
 
-    // Phase 4: In-run Blessing combat buff timers & counters
+    // Phase 4 / 4.5: In-run Blessing combat buff timers & counters
     this.siphonBuffTimer = 0;
+    this.siphonRestoreCooldown = 0;
     this.solarBuffTimer = 0;
     this.shotCounter = 0;
 
@@ -550,7 +551,7 @@ export class CombatController {
 
   /**
    * Called whenever an enemy is killed in combat to trigger kill-based Blessings:
-   * - Vampiric Siphon: Restores Shield & grants 4s movement + fire rate haste
+   * - Vampiric Siphon: Restores Shield (with diminishing returns above stack 2) & grants 4s haste
    * - Cryo Shatter: Killing a chilled enemy triggers an Ice Nova that damages & chills nearby foes
    */
   notifyEnemyKilled({ centerPos, position, wasChilled = false }) {
@@ -558,8 +559,11 @@ export class CombatController {
 
     const siphonStacks = this.blessings.getStacks('VAMPIRIC_SIPHON');
     if (siphonStacks > 0) {
-      const shieldRestore = 15 + (siphonStacks - 1) * 8;
-      this.shield = Math.min(this.stats.maxShield, this.shield + shieldRestore);
+      const { shieldRestore } = computeVampiricSiphonStats(siphonStacks);
+      if (this.siphonRestoreCooldown <= 0) {
+        this.shield = Math.min(this.stats.maxShield, this.shield + shieldRestore);
+        this.siphonRestoreCooldown = 0.35;
+      }
       this.siphonBuffTimer = 4.0;
     }
 
@@ -575,6 +579,7 @@ export class CombatController {
     this.damageFlashTimer = 0;
     this.muzzleFlashTimer = 0;
     this.siphonBuffTimer = 0;
+    this.siphonRestoreCooldown = 0;
     this.solarBuffTimer = 0;
     if (this.muzzleFlashGroup) this.muzzleFlashGroup.visible = false;
     if (this.muzzleLight) this.muzzleLight.intensity = 0;
@@ -714,6 +719,7 @@ export class CombatController {
     this._spawnImpactSparks(center, new THREE.Vector3(0, 1, 0), colorHex, true);
 
     const elem = overrideElement || (this.ability ? this.ability.element : 'VOLT');
+    const cappedCrit = Math.min(MAX_CRIT_CHANCE, this.stats.critChance);
     const seenTargets = new Set();
 
     for (const mesh of this.world.targetMeshes) {
@@ -728,14 +734,14 @@ export class CombatController {
         : new THREE.Vector3().setFromMatrixPosition(dummy.root.matrixWorld);
 
       if (targetPos.distanceTo(center) <= radius) {
-        const isCrit = Math.random() < this.stats.critChance;
+        const isCrit = Math.random() < cappedCrit;
         const dmg = Math.round(baseDamage * (isCrit ? this.stats.critMultiplier : 1));
         if (enemy) {
-          const res = enemy.takeDamage(dmg, elem);
+          const res = enemy.takeDamage(dmg, elem, { sourcePos: center, isAoE: true });
           if (res.shielded) {
             this.spawnFloatingStatusText(targetPos, 'SHIELDED', '#00f2ff');
           } else {
-            this.spawnFloatingDamageNumber(targetPos, dmg, isCrit, colorHex);
+            this.spawnFloatingDamageNumber(targetPos, res.damage ?? dmg, isCrit, colorHex);
           }
         } else {
           const res = dummy.takeDamage(dmg, this.world.elapsed);
@@ -1135,10 +1141,10 @@ export class CombatController {
     const staticStacks = b ? b.getStacks('STATIC_OVERLOAD') : 0;
     const solarStacks = b ? b.getStacks('SOLAR_FLARE_CORE') : 0;
 
-    // Vampiric Siphon fire rate haste
+    // Vampiric Siphon fire rate haste (diminishing returns above stack 2)
     const siphonHaste =
       this.siphonBuffTimer > 0 && siphonStacks > 0
-        ? 1 + 0.15 + (siphonStacks - 1) * 0.08
+        ? 1 + computeVampiricSiphonStats(siphonStacks).hasteBonus
         : 1.0;
 
     this.ammoByItemId[wId] = curAmmo - 1;
@@ -1281,8 +1287,11 @@ export class CombatController {
           glacialStacks > 0 && enemy && enemy.cryoTimer > 0
             ? 0.15 + (glacialStacks - 1) * 0.1
             : 0;
-        const isCrit =
-          isWeakpoint || Math.random() < this.stats.critChance + chillCritBonus;
+        const cappedCritChance = Math.min(
+          MAX_CRIT_CHANCE,
+          this.stats.critChance + chillCritBonus
+        );
+        const isCrit = isWeakpoint || Math.random() < cappedCritChance;
 
         if (isCrit) anyCrit = true;
         anyHit = true;
@@ -1333,18 +1342,27 @@ export class CombatController {
     for (const [target, info] of targetDamageAccumulator.entries()) {
       const numOrigin = info.hitPoint.clone().add(new THREE.Vector3(0, 0.25, 0));
       let wasShielded = false;
+      let dealtDamage = info.total;
 
       if (info.isEnemy) {
-        const res = target.takeDamage(info.total, resolvedElement);
+        const res = target.takeDamage(info.total, resolvedElement, {
+          sourcePos: this.position,
+          isAoE: false,
+        });
         if (res.shielded) {
           wasShielded = true;
           this.spawnFloatingStatusText(numOrigin, 'SHIELDED', '#00f2ff');
         } else {
-          // Apply secondary elemental imbues if player stacked both Cryo & Pyro blessings!
+          dealtDamage = res.damage ?? info.total;
           if ((cryoStacks > 0 || glacialStacks > 0) && infernoStacks > 0) {
-            target.applyElementalEffect('BURN', info.total);
+            target.applyElementalEffect('BURN', dealtDamage);
           }
-          this.spawnFloatingDamageNumber(numOrigin, info.total, info.isCrit, numColor);
+          const finalNumCol = res.shieldDamaged
+            ? '#29b6f6'
+            : res.bulwarkReduced
+            ? '#d1c4e9'
+            : numColor;
+          this.spawnFloatingDamageNumber(numOrigin, dealtDamage, info.isCrit, finalNumCol);
         }
       } else {
         target.takeDamage(info.total, this.world.elapsed);
@@ -1360,7 +1378,7 @@ export class CombatController {
           const maxChains = 2 + chainStacks;
           const arcDmg = Math.max(
             2,
-            Math.round(info.total * (0.55 + (chainStacks - 1) * 0.15))
+            Math.round(dealtDamage * (0.55 + (chainStacks - 1) * 0.15))
           );
           const visited = new Set([target]);
           let currentOrigin = info.isEnemy
@@ -1376,11 +1394,19 @@ export class CombatController {
             this._spawnLightningArc(currentOrigin, hop.pos);
 
             if (hop.isEnemy) {
-              const hopRes = hop.entity.takeDamage(arcDmg, 'VOLT');
+              const hopRes = hop.entity.takeDamage(arcDmg, 'VOLT', {
+                sourcePos: currentOrigin,
+                isAoE: true,
+              });
               if (hopRes.shielded) {
                 this.spawnFloatingStatusText(hop.pos, 'SHIELDED', '#00f2ff');
               } else {
-                this.spawnFloatingDamageNumber(hop.pos, arcDmg, false, '#00f2ff');
+                this.spawnFloatingDamageNumber(
+                  hop.pos,
+                  hopRes.damage ?? arcDmg,
+                  false,
+                  '#00f2ff'
+                );
               }
             } else {
               hop.entity.takeDamage(arcDmg, this.world.elapsed);
@@ -1624,15 +1650,23 @@ export class CombatController {
         if (tur.fireTimer <= 0) {
           tur.fireTimer = 0.3;
           this.audio.playShoot('pulse');
-          const isCrit = Math.random() < this.stats.critChance;
+          const isCrit = Math.random() < Math.min(MAX_CRIT_CHANCE, this.stats.critChance);
           const dmg = Math.round(tur.damage * (isCrit ? this.stats.critMultiplier : 1));
           this._spawnTracer(tur.group.position.clone(), nearest.pos, tur.color);
           if (nearest.isEnemy) {
-            const res = nearest.entity.takeDamage(dmg, 'KINETIC');
+            const res = nearest.entity.takeDamage(dmg, 'KINETIC', {
+              sourcePos: tur.group.position,
+              isAoE: false,
+            });
             if (res.shielded) {
               this.spawnFloatingStatusText(nearest.pos, 'SHIELDED', '#00f2ff');
             } else {
-              this.spawnFloatingDamageNumber(nearest.pos, dmg, isCrit, tur.color);
+              this.spawnFloatingDamageNumber(
+                nearest.pos,
+                res.damage ?? dmg,
+                isCrit,
+                tur.color
+              );
             }
           } else {
             nearest.entity.takeDamage(dmg, this.world.elapsed);
@@ -1758,6 +1792,9 @@ export class CombatController {
     if (this.siphonBuffTimer > 0) {
       this.siphonBuffTimer = Math.max(0, this.siphonBuffTimer - dt);
     }
+    if (this.siphonRestoreCooldown > 0) {
+      this.siphonRestoreCooldown = Math.max(0, this.siphonRestoreCooldown - dt);
+    }
     if (this.solarBuffTimer > 0) {
       this.solarBuffTimer = Math.max(0, this.solarBuffTimer - dt);
     }
@@ -1796,7 +1833,7 @@ export class CombatController {
           : 0;
         const siphonSpeedMult =
           this.siphonBuffTimer > 0 && siphonStacks > 0
-            ? 1 + 0.15 + (siphonStacks - 1) * 0.08
+            ? computeVampiricSiphonStats(siphonStacks).hasteMult
             : 1.0;
 
         const speedMult =

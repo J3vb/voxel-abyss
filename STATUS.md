@@ -41,18 +41,20 @@
 - Implemented monumental `4.4m` **Sector Bosses** every 5th Depth (`THE CORE WARDEN` / `OBSIDIAN OVERLORD`) with 3 orbiting `BossShieldPylon` weakpoints, Aegis invulnerability forcefield dome, dedicated top-of-screen Boss HP & Shield HUD bar, dual-cannon 5-bolt plasma fan barrages, and telegraphed Ground-Slam expanding shockwave rings (evadable via Jump or Dash).
 - Added optional risk/reward **Overclock Pylons** (`OVERCLOCK_PYLON` in 50% of non-boss rooms, or `?overclock=1`) granting enemies `+35%` speed & damage in exchange for `2x` Scrap & Encrypted Gear Core drops.
 
-### Phase 4.5 & Visual / Model Calibration + Shared Multi-Agent Rule Layer
-- Calibrated **Sweet-Spot HDR Bloom & Sculptural Voxel Lighting** (`UnrealBloomPass` `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`; beveled dark slate/charcoal pixel-art `<canvas>` masonry `#171d29..#293347` with crisp vertical circuit conduits and downward skylight `SpotLight` shafts).
-- Built chunky 25+ sub-block first-person 3D voxel firearm + gloved support hand viewmodel (`CombatController._buildChunkyVoxelViewmodel`) with dynamic rarity collar tinting, archetype barrel scaling, and dominant Blessing school energy vent coloring.
-- Established shared multi-agent documentation and rule layer (`ARCHITECTURE.md`, `CLAUDE.md`, `.agents/rules/project-rules.md`, `AGENTS.md`, `STATUS.md`) so Claude and Antigravity share identical architectural contracts.
+### Phase 4.5 — Exponential Scaling, Biome Enemies, Procedural Room Templates & `src/models.js` Rigs (`#5`, `#6`, `#7`)
+- **Centralized 3D Voxel Rig Factory (`src/models.js`, `#6`)**: Articulated PBR voxel rigs, bump-mapped surfaces, contact shadows, `animateRig(...)` animations, and `createShatterPieces(...)` death bursts across all weapons, 8 enemy archetypes + Sector Bosses + Aegis Shield Pylons, Hub stations/dummies, Rift Portals, Cyber-Forge Anvils, and loot light beams.
+- **Exponential Difficulty Scaling & 4 Elite Affixes (`#7`)**: `hp = 1.26^(depth-1)`, `dmg = 1.14^(depth-1)`, progressive projectile speed, `85%` max Crit cap, diminishing returns above stack 2 on `VAMPIRIC_SIPHON`, and 4 visible Elite Affixes from Depth 4+ (`25%–40%` of foes): `SHIELDED`, `HASTED`, `VOLATILE` (`1.2s` plasma death bomb), and `BULWARK` (`35%` frontal non-AoE reduction).
+- **4 Biome-Specific Signature Enemy Archetypes (`#7`)**: `AEGIS_ORB` (`DATA_VAULT`, `50%` ally DR tether), `PHASE_BLINKER` (`ALIEN_SANCTUM`, `6–8m` blink + 3-round burst), `SLAG_BOMBARDIER` (`SLAG_FOUNDRY`, parabolic molten mortar + `1.2s` orange ground warning ring), and `SHOCK_SPIDER` (`REACTOR_CORE`, pack sprinter + `3.8m` electric pulse).
+- **5 Procedural Room Layouts, Dynamic Spawn Nodes & Staggered Waves (`#7`)**: `CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, and `TIERED_FORTRESS` with 18–26 collider-validated `world.spawnNodes` (`>= 10m` player clearance), `0.8s` holographic warp-in beams, multi-tier ground elevation traversal, and **2 staggered waves** from Depth 4+.
+- **Shared Multi-Agent Rule Layer (`#5`)**: `ARCHITECTURE.md`, `CLAUDE.md`, `.agents/rules/project-rules.md`, `AGENTS.md`, and `STATUS.md`.
 
 ---
 
 ## Known Quirks, Watch-Items & Open TODOs
 
 1. **`src/models.js` Centralization Status**:
-   - Currently on `main`, procedural 3D voxel rigs are constructed inline inside `src/combat.js` (first-person firearm + gloved hand, deployed Auto-Turret), `src/enemies.js` (`VoxelEnemy` archetypes + `BossShieldPylon`), `src/hub.js` (`VoxelTargetDummy` + station holograms), and `src/world.js` (Cyber-Forge Anvil, Overclock Pylon, Quantum Portals).
-   - **Rule Going Forward**: `src/models.js` is the designated home for all centralized/shared procedural 3D rigs—starting with the **3rd-person Co-op Player Exosuit Rig** in Phase 5 (and any incremental extraction of existing rigs, keeping existing public module APIs intact).
+   - All weapons, all 8 enemy archetypes + Sector Bosses + Aegis Pylons, Hub Target Dummies & Vendor Terminals, Rift Portals, Cyber-Forge Anvils, and Loot Light Beams are centralized in `src/models.js`!
+   - **Phase 5 Next Step**: Add the **3rd-Person Co-op Player Exosuit Rig** (`buildPlayerRig`) directly inside `src/models.js`.
 2. **`GAME_STATES.TITLE` Currently Unused**:
    - `GAME_STATES.TITLE` exists in `src/config.js`, while `VoxelAbyssApp` currently boots directly into `GAME_STATES.HUB` with `#pointer-overlay` serving as the click-to-play gate. Phase 5 can either add a Co-op Comms Terminal inside Nexus Station (`HUB`) or utilize `TITLE` / a lobby modal for Host / Join Room Code flows.
 3. **Inline Combat -> Damage Side Effects (Phase 5 Prep)**:
