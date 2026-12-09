@@ -8,6 +8,10 @@
  *   - Depth 7-9:  SLAG_FOUNDRY (Molten Orange + glowing lava floor hazard strips)
  *   - Depth 10+:  REACTOR_CORE (Electric Violet/Magenta + central rotating reactor pillar)
  * and dynamic Room Clear Exit Rift / Extract to Hub Portals.
+ * Visual pass: soft PCF shadows (r187's PCFShadowMap is the soft Vogel-disk filter; the old
+ * PCFSoftShadowMap constant was removed and only logs a warning), procedural bump maps on all
+ * voxel surfaces, cool rim fill light, deeper FogExp2 haze in dungeon arenas, and multi-ring
+ * additive Rift Portals / Cyber-Forge rigs from `src/models.js`.
  */
 
 import * as THREE from 'three';
@@ -25,6 +29,16 @@ import {
   createStarfieldSkylightTextures,
 } from './textures.js';
 import { buildNexusHub } from './hub.js';
+import {
+  initRigEnvironment,
+  buildRiftPortalRig,
+  buildForgeAnvilRig,
+  animateRig,
+  createCarbonMaterial,
+  createGunmetalMaterial,
+} from './models.js';
+
+const SURFACE_BUMP_SCALE = 0.03;
 
 export function getBiomeKeyForDepth(depth = 1) {
   if (depth <= 3) return 'DATA_VAULT';
@@ -90,7 +104,8 @@ export class VoxelWorld {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.14;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    initRigEnvironment(this.renderer);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
@@ -139,10 +154,16 @@ export class VoxelWorld {
     this.dirLight.shadow.camera.bottom = -d;
     this.dirLight.shadow.bias = -0.0005;
     this.dirLight.shadow.normalBias = 0.02;
+    this.dirLight.shadow.radius = 3.0;
 
     this.fillDirLight = new THREE.DirectionalLight(0x6e85ad, 1.05);
     this.fillDirLight.position.set(-18, 20, -14);
     this.scene.add(this.fillDirLight);
+
+    // Cool low rim light from the far (north) end so dark enemy silhouettes get a bright edge
+    this.rimLight = new THREE.DirectionalLight(0x8fc4ff, 0.95);
+    this.rimLight.position.set(-6, 9, -30);
+    this.scene.add(this.rimLight);
 
     this.viewmodelLight = new THREE.PointLight(0xd8e6ff, 1.35, 3.6, 1.4);
     this.viewmodelLight.position.set(0.32, 0.3, 0.18);
@@ -234,7 +255,17 @@ export class VoxelWorld {
   _trackTexturePair(pair) {
     if (pair.map) this._disposableTextures.add(pair.map);
     if (pair.emissiveMap) this._disposableTextures.add(pair.emissiveMap);
+    if (pair.bumpMap) this._disposableTextures.add(pair.bumpMap);
     return pair;
+  }
+
+  /**
+   * Registers a `src/models.js` rig's own geometries/materials for disposal on room change.
+   */
+  _trackRig(rig) {
+    for (const g of rig.ownedGeometries) this._disposableGeometries.add(g);
+    for (const m of rig.ownedMaterials) this._disposableMaterials.add(m);
+    return rig;
   }
 
   _trackMaterial(mat) {
@@ -665,6 +696,8 @@ export class VoxelWorld {
         map: floorTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: floorTex.emissiveMap,
+        bumpMap: floorTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
         emissiveIntensity: 0.65,
         roughness: 0.74,
         metalness: 0.34,
@@ -679,6 +712,8 @@ export class VoxelWorld {
         map: platTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: platTex.emissiveMap,
+        bumpMap: platTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
         emissiveIntensity: 0.72,
         roughness: 0.68,
         metalness: 0.38,
@@ -693,6 +728,8 @@ export class VoxelWorld {
         map: perimeterWallTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: perimeterWallTex.emissiveMap,
+        bumpMap: perimeterWallTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
         emissiveIntensity: 1.05, // sweet-spot wall emissiveIntensity
         roughness: 0.65,
         metalness: 0.32,
@@ -707,6 +744,8 @@ export class VoxelWorld {
         map: pillarTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: pillarTex.emissiveMap,
+        bumpMap: pillarTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
         emissiveIntensity: 1.05, // sweet-spot pillar emissiveIntensity
         roughness: 0.62,
         metalness: 0.36,
@@ -729,6 +768,8 @@ export class VoxelWorld {
         map: trimLongTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: trimLongTex.emissiveMap,
+        bumpMap: trimLongTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
         emissiveIntensity: 1.15,
         roughness: 0.36,
         metalness: 0.3,
@@ -743,6 +784,8 @@ export class VoxelWorld {
         map: trimShortTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: trimShortTex.emissiveMap,
+        bumpMap: trimShortTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
         emissiveIntensity: 1.18,
         roughness: 0.36,
         metalness: 0.3,
@@ -800,18 +843,21 @@ export class VoxelWorld {
     };
   }
 
-  _applyBiomeAtmosphere(biome) {
+  _applyBiomeAtmosphere(biome, isDungeon = false) {
     const fogColor = new THREE.Color(biome.fogColor).lerp(new THREE.Color('#0f141e'), 0.38);
     const lightColor = new THREE.Color(biome.lightColor);
 
+    // Dungeon arenas get a slightly deeper depth haze so dark enemy silhouettes separate from the far walls
     this.scene.background = fogColor;
-    this.scene.fog = new THREE.FogExp2(fogColor, biome.fogDensity * 0.64);
+    this.scene.fog = new THREE.FogExp2(fogColor, biome.fogDensity * (isDungeon ? 0.8 : 0.64));
 
     this.ambientLight.color.setHex(0x2f3c52).lerp(lightColor, 0.26);
-    this.hemiLight.color.setHex(0x34435c).lerp(lightColor, 0.3);
+    this.hemiLight.color.setHex(0x3a4c68).lerp(lightColor, 0.3);
     this.hemiLight.groundColor.setHex(0x0f131c);
     this.dirLight.color.setHex(0xdce8fa).lerp(lightColor, 0.3);
     this.fillDirLight.color.setHex(0x5a6e91).lerp(lightColor, 0.22);
+    this.rimLight.color.setHex(0x8fc4ff).lerp(lightColor, 0.35);
+    this.rimLight.intensity = isDungeon ? 1.05 : 0.8;
   }
 
   /**
@@ -824,7 +870,7 @@ export class VoxelWorld {
     this.currentDepth = 0;
 
     this.clearEnvironment();
-    this._applyBiomeAtmosphere(biome);
+    this._applyBiomeAtmosphere(biome, false);
     const mats = this._createBiomeMaterials(biome);
     this._activeMats = mats;
 
@@ -953,7 +999,7 @@ export class VoxelWorld {
     this.currentDepth = cleanDepth;
 
     this.clearEnvironment();
-    this._applyBiomeAtmosphere(biome);
+    this._applyBiomeAtmosphere(biome, true);
     const mats = this._createBiomeMaterials(biome);
     this._activeMats = mats;
 
@@ -1347,6 +1393,8 @@ export class VoxelWorld {
         map: lavaTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: lavaTex.emissiveMap,
+        bumpMap: lavaTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
         emissiveIntensity: 1.75,
         roughness: 0.35,
       })
@@ -1397,6 +1445,7 @@ export class VoxelWorld {
     this._animatedCallbacks.push((dt) => {
       lavaTex.map.offset.x += dt * 0.14;
       lavaTex.emissiveMap.offset.x += dt * 0.14;
+      lavaTex.bumpMap.offset.x += dt * 0.14;
     });
   }
 
@@ -1505,63 +1554,45 @@ export class VoxelWorld {
       promptLabel,
       activeSignLines,
       standbySignLines,
+      iconStyle = 'CHEVRON',
     }) => {
       const colA = new THREE.Color(primaryHex);
-      const colB = new THREE.Color(secondaryHex);
-      const matA = this._trackMaterial(
-        new THREE.MeshStandardMaterial({
-          color: colA,
-          emissive: colA,
-          emissiveIntensity: 0.35, // Standby until Cyber-Forge blessing is picked
-          roughness: 0.25,
-        })
-      );
-      const matB = this._trackMaterial(
-        new THREE.MeshStandardMaterial({
-          color: colB,
-          emissive: colB,
-          emissiveIntensity: 0.3,
-          roughness: 0.25,
-        })
-      );
 
       this._addBox({ x, y: y + 0.2, z, w: 3.4, h: 0.4, d: 2.2, material: mats.slateMat });
+      for (const side of [-1, 1]) {
+        this._addBox({
+          x: x + side * 1.45,
+          y: y + 0.46,
+          z,
+          w: 0.3,
+          h: 0.12,
+          d: 1.9,
+          material: mats.trimShortMat,
+          collide: false,
+          raycast: false,
+          castShadow: false,
+        });
+      }
 
-      const portalGrp = new THREE.Group();
-      portalGrp.position.set(x, y + 2.05, z);
-      this.envGroup.add(portalGrp);
-
-      const mkRing = (rad, thick, mat, segs) => {
-        const rg = new THREE.Group();
-        for (let i = 0; i < segs; i++) {
-          const ang = (i / segs) * Math.PI * 2;
-          const segLen = (2 * Math.PI * rad) / segs;
-          const g = new THREE.BoxGeometry(segLen * 0.9, thick, thick);
-          this._disposableGeometries.add(g);
-          const m = new THREE.Mesh(g, mat);
-          m.position.set(Math.cos(ang) * rad, Math.sin(ang) * rad, 0);
-          m.rotation.z = ang + Math.PI * 0.5;
-          rg.add(m);
-        }
-        portalGrp.add(rg);
-        return rg;
-      };
-
-      const outerR = mkRing(1.25, 0.14, matA, 10);
-      const innerR = mkRing(0.85, 0.11, matB, 8);
-
-      const discGeom = new THREE.CylinderGeometry(1.1, 1.1, 0.05, 14);
-      this._disposableGeometries.add(discGeom);
-      const discMat = this._trackMaterial(
-        new THREE.MeshBasicMaterial({
-          color: colA,
-          transparent: true,
-          opacity: 0.07, // Dim standby aperture
+      // Multi-ring rotating Rift Portal rig with layered additive event horizon & rising motes
+      const portalRig = this._trackRig(
+        buildRiftPortalRig({
+          radius: 1.25,
+          primaryHex,
+          secondaryHex,
+          iconStyle,
+          standbyLevel: 0.2,
+          gunmetal: mats.slateMat,
         })
       );
-      const disc = new THREE.Mesh(discGeom, discMat);
-      disc.rotation.x = Math.PI * 0.5;
-      portalGrp.add(disc);
+      portalRig.root.position.set(x, y + 2.05, z);
+      this.envGroup.add(portalRig.root);
+
+      const matA = portalRig.meta.ringA;
+      const matB = portalRig.meta.ringB;
+      matA.emissiveIntensity = 0.35; // Standby until Cyber-Forge blessing is picked
+      matB.emissiveIntensity = 0.3;
+      const discMat = portalRig.meta.horizonMat;
 
       const sign = createPortalSignSprite(standbySignLines, '#6e85ad');
       sign.sprite.position.set(x, y + 4.1, z + 0.2);
@@ -1591,10 +1622,8 @@ export class VoxelWorld {
       };
       this._exitPortalsController.push(portalCtrl);
 
-      this._animatedCallbacks.push((dt) => {
-        const spin = portalCtrl.active ? 1.0 : 0.22;
-        outerR.rotation.z += dt * 0.95 * spin;
-        innerR.rotation.z -= dt * 1.55 * spin;
+      this._animatedCallbacks.push((dt, elapsed) => {
+        animateRig(portalRig, { active: portalCtrl.active, time: elapsed }, dt);
       });
     };
 
@@ -1616,6 +1645,7 @@ export class VoxelWorld {
         ? `CONFRONT SECTOR BOSS AT DEPTH ${nextDepth} // ${nextBiome.id}`
         : `DESCEND TO DEPTH ${nextDepth} // ${nextBiome.id}`,
       activeSignLines: [nextTitle, `[E] ${nextBiome.name}`],
+      iconStyle: isNextBoss ? 'SKULL' : 'CHEVRON',
       standbySignLines: [`${nextTitle} [LOCKED]`, 'IMPRINT CYBER-FORGE BLESSING FIRST'],
     });
 
@@ -1629,6 +1659,7 @@ export class VoxelWorld {
         id: 'EXTRACT_HUB_PORTAL',
         promptLabel: 'EXTRACT & BANK LOOT TO NEXUS STATION',
         activeSignLines: ['SAFE EXTRACTION BEACON', '[E] BANK LOOT & RETURN TO HUB'],
+      iconStyle: 'BEACON',
         standbySignLines: ['EXTRACTION BEACON [STANDBY]', 'IMPRINT CYBER-FORGE BLESSING FIRST'],
       });
     }
@@ -1644,13 +1675,8 @@ export class VoxelWorld {
     const forgeGold = new THREE.Color('#ffb800');
     const forgeCyan = new THREE.Color('#00f2ff');
 
-    const anvilDarkMat = this._trackMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0x1b2333,
-        roughness: 0.45,
-        metalness: 0.68,
-      })
-    );
+    const anvilDarkMat = this._trackMaterial(createGunmetalMaterial(0x4a5568));
+    const anvilCarbonMat = this._trackMaterial(createCarbonMaterial(0x1b2230));
     const forgeGlowMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         color: forgeGold,
@@ -1698,28 +1724,30 @@ export class VoxelWorld {
       castShadow: false,
     });
 
-    // Floating Holographic Blessing Prism + Orbiting Voxel Runes
-    const holoGroup = new THREE.Group();
-    holoGroup.position.set(x, y + 1.85, z);
-    this.envGroup.add(holoGroup);
-
-    const prismGeom = new THREE.OctahedronGeometry(0.38, 0);
-    this._disposableGeometries.add(prismGeom);
-    const prismMesh = new THREE.Mesh(prismGeom, holoCrystalMat);
-    holoGroup.add(prismMesh);
-
-    const haloRingGeom = new THREE.BoxGeometry(0.95, 0.08, 0.95);
-    this._disposableGeometries.add(haloRingGeom);
+    // Anvil horn, heel, rivets, coolant pipes, ember vents + floating holographic Blessing prism rig
     const haloMat = this._trackMaterial(
       new THREE.MeshBasicMaterial({
         color: forgeGold,
-        wireframe: true,
         transparent: true,
         opacity: 0.9,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
       })
     );
-    const haloMesh = new THREE.Mesh(haloRingGeom, haloMat);
-    holoGroup.add(haloMesh);
+    const forgeRig = this._trackRig(
+      buildForgeAnvilRig({
+        carbon: anvilCarbonMat,
+        gunmetal: anvilDarkMat,
+        glow: forgeGlowMat,
+        crystal: holoCrystalMat,
+        halo: haloMat,
+      })
+    );
+    forgeRig.root.position.set(x, y, z);
+    this.envGroup.add(forgeRig.root);
+    const holoGroup = forgeRig.pivots.holo;
+    const prismMesh = forgeRig.meta.prismMesh;
+    const haloMesh = forgeRig.pivots.halo;
 
     const forgeLight = new THREE.PointLight(forgeGold, 7.5, 13, 1.45);
     forgeLight.position.set(x, y + 2.1, z + 0.4);
@@ -1753,12 +1781,7 @@ export class VoxelWorld {
     };
 
     this._animatedCallbacks.push((dt, elapsed) => {
-      if (!this.isCyberForgeActive) return;
-      prismMesh.rotation.y += dt * 2.2;
-      prismMesh.rotation.x = Math.sin(elapsed * 2.4) * 0.25;
-      haloMesh.rotation.y -= dt * 1.5;
-      haloMesh.rotation.z = Math.cos(elapsed * 2.0) * 0.22;
-      holoGroup.position.y = y + 1.85 + Math.sin(elapsed * 3.4) * 0.1;
+      animateRig(forgeRig, { active: this.isCyberForgeActive, time: elapsed }, dt);
     });
   }
 

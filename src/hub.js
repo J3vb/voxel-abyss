@@ -9,9 +9,29 @@
  *   3) Combat Target Range (Side alcove with 2 chunky voxel Target Dummies,
  *      floating HP bars, white hit-flash, and live DPS readout)
  *   4) Rift Launch Portal (Far north platform with multi-ring rotating quantum portal)
+ * Visual pass: Target Dummies, vendor terminals (screens, consoles, server cabinets, floating
+ * holographic voxel icons) and the Rift Portal (multi-ring frames, layered additive horizon,
+ * rising motes) are articulated rigs from `src/models.js`, driven by `animateRig(...)`.
  */
 
 import * as THREE from 'three';
+import {
+  buildTargetDummyRig,
+  buildVendorTerminalRig,
+  buildRiftPortalRig,
+  animateRig,
+  createCarbonMaterial,
+  createGunmetalMaterial,
+  createTrimMaterial,
+  createCoreMaterial,
+  createHoloMaterial,
+} from './models.js';
+
+function trackRig(world, rig) {
+  for (const g of rig.ownedGeometries) world._disposableGeometries.add(g);
+  for (const m of rig.ownedMaterials) world._disposableMaterials.add(m);
+  return rig;
+}
 
 function createWorldLabelSprite(lines, borderColor = '#00f2ff', widthPx = 360, heightPx = 104) {
   const canvas = document.createElement('canvas');
@@ -81,36 +101,13 @@ class VoxelTargetDummy {
     world.envGroup.add(this.root);
 
     // Base & body materials (cloneable for white flash)
-    this.matArmor = world._trackMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0x2c3648,
-        roughness: 0.52,
-        metalness: 0.48,
-      })
-    );
-    this.matDarkJoint = world._trackMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0x181e29,
-        roughness: 0.72,
-        metalness: 0.3,
-      })
-    );
-    this.matVisor = world._trackMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0xff6a00,
-        emissive: 0xff5500,
-        emissiveIntensity: 1.9,
-        roughness: 0.2,
-      })
-    );
-    this.matChestCore = world._trackMaterial(
-      new THREE.MeshStandardMaterial({
-        color: 0x00f2ff,
-        emissive: 0x00d8ff,
-        emissiveIntensity: 1.6,
-        roughness: 0.25,
-      })
-    );
+    this.matArmor = world._trackMaterial(createGunmetalMaterial(0x6d7a92));
+    this.matDarkJoint = world._trackMaterial(createCarbonMaterial(0x181e29));
+    this.matVisor = world._trackMaterial(createCoreMaterial('#ff6a00', 1.9));
+    this.matVisor.emissive.set(0xff5500);
+    this.matChestCore = world._trackMaterial(createCoreMaterial('#00f2ff', 1.6));
+    this.matChestCore.emissive.set(0x00d8ff);
+    this.matTrim = world._trackMaterial(createTrimMaterial(0xffb800, 0.85, 0xff9900));
     this.matFlashWhite = world._trackMaterial(
       new THREE.MeshBasicMaterial({
         color: 0xffffff,
@@ -121,6 +118,7 @@ class VoxelTargetDummy {
     this.root.add(this.bodyGroup);
 
     this.flashableMeshes = [];
+    this._hitImpulse = 0;
     this._buildVoxelMechDummy(world);
     this._buildFloatingHpBar(world);
 
@@ -151,29 +149,31 @@ class VoxelTargetDummy {
     return mesh;
   }
 
-  _buildVoxelMechDummy() {
-    // Heavy Pedestal Plinth
-    this._addPart(1.3, 0.22, 1.3, 0, 0.11, 0, this.matDarkJoint, false, false);
-    this._addPart(0.95, 0.16, 0.95, 0, 0.28, 0, this.matArmor, false, false);
-
-    // Chunky Mech Legs
-    this._addPart(0.34, 0.72, 0.38, -0.28, 0.72, 0, this.matArmor);
-    this._addPart(0.34, 0.72, 0.38, 0.28, 0.72, 0, this.matArmor);
-    this._addPart(0.76, 0.24, 0.44, 0, 1.14, 0, this.matDarkJoint);
-
-    // Armored Voxel Torso + Glowing Target Core
-    this._addPart(1.04, 0.78, 0.62, 0, 1.62, 0, this.matArmor);
-    this._addPart(0.34, 0.3, 0.66, 0, 1.64, 0, this.matChestCore, false, true);
-
-    // Broad Voxel Pauldrons & Arms
-    this._addPart(0.36, 0.38, 0.52, -0.72, 1.82, 0, this.matArmor);
-    this._addPart(0.36, 0.38, 0.52, 0.72, 1.82, 0, this.matArmor);
-    this._addPart(0.26, 0.58, 0.3, -0.72, 1.36, 0.08, this.matDarkJoint);
-    this._addPart(0.26, 0.58, 0.3, 0.72, 1.36, 0.08, this.matDarkJoint);
-
-    // Voxel Head + Glowing Weakpoint Visor (Headshots guarantee CRIT!)
-    this._addPart(0.54, 0.46, 0.5, 0, 2.26, 0, this.matArmor, true);
-    this._addPart(0.42, 0.14, 0.54, 0, 2.28, 0.02, this.matVisor, true);
+  /**
+   * Articulated mech dummy rig: plinth, legs, sprung torso with scoring frame, pauldrons, arms,
+   * back battery & antenna, and a visor head (head/visor/sensors = guaranteed-CRIT weakpoints).
+   */
+  _buildVoxelMechDummy(world) {
+    this.rig = trackRig(
+      world,
+      buildTargetDummyRig({
+        carbon: this.matDarkJoint,
+        gunmetal: this.matArmor,
+        trim: this.matTrim,
+        core: this.matChestCore,
+        visor: this.matVisor,
+      })
+    );
+    this.bodyGroup.add(this.rig.root);
+    for (const mesh of this.rig.parts) {
+      mesh.userData.dummyTarget = this;
+      if (!mesh.userData.noHit) {
+        this.world.targetMeshes.push(mesh);
+      }
+      if (!mesh.userData.noFlash) {
+        this.flashableMeshes.push({ mesh, origMat: mesh.material });
+      }
+    }
   }
 
   _buildFloatingHpBar(world) {
@@ -255,6 +255,7 @@ class VoxelTargetDummy {
     this.hitEvents.push({ time: nowSec, amount: dmg });
     this.flashTimer = 0.085;
     this.hitJolt = 0.14;
+    this._hitImpulse = Math.min(1.5, this._hitImpulse + 0.6);
 
     for (const item of this.flashableMeshes) {
       item.mesh.material = this.matFlashWhite;
@@ -292,10 +293,9 @@ class VoxelTargetDummy {
 
     if (this.hitJolt > 0) {
       this.hitJolt = Math.max(0, this.hitJolt - dt * 1.1);
-      this.bodyGroup.rotation.x = -this.hitJolt;
-    } else {
-      this.bodyGroup.rotation.x = 0;
     }
+    animateRig(this.rig, { time: nowSec, hitJolt: this.hitJolt, hitImpulse: this._hitImpulse }, dt);
+    this._hitImpulse = 0;
 
     const dps = this.getRollingDps(nowSec);
     this._redrawHpCanvas(dps);
@@ -323,7 +323,6 @@ export function buildNexusHub(world, mats) {
 
   const cyanNeon = mkMat(0x00f2ff, 0x00e5ff, 1.75);
   const goldNeon = mkMat(0xffb800, 0xffa000, 1.8);
-  const violetNeon = mkMat(0xd500f9, 0xc400ff, 1.8);
   const emeraldNeon = mkMat(0x00ff88, 0x00e676, 1.75);
   const goldTrimLow = mkMat(0xffb800, 0xffa000, 0.85, 0.4);
   const violetTrimLow = mkMat(0xd500f9, 0xc400ff, 0.85, 0.4);
@@ -361,24 +360,23 @@ export function buildNexusHub(world, mats) {
   world._addBox({ x: armX, y: 1.15, z: armZ, w: 1.35, h: 1.0, d: 1.35, material: mats.pillarMat });
   world._addBox({ x: armX, y: 1.7, z: armZ, w: 1.55, h: 0.16, d: 1.55, material: darkSlate });
 
-  // Floating Holographic Voxel Rifle Icon above Armory Pedestal
-  const holoGun = new THREE.Group();
-  holoGun.position.set(armX, 2.55, armZ);
-  world.envGroup.add(holoGun);
-
-  const addHoloBox = (grp, w, h, d, px, py, pz, mat) => {
-    const g = new THREE.BoxGeometry(w, h, d);
-    world._disposableGeometries.add(g);
-    const m = new THREE.Mesh(g, mat);
-    m.position.set(px, py, pz);
-    grp.add(m);
-    return m;
-  };
-
-  addHoloBox(holoGun, 0.22, 0.26, 1.15, 0, 0, 0, cyanNeon);
-  addHoloBox(holoGun, 0.16, 0.16, 0.55, 0, 0.05, -0.75, goldNeon);
-  addHoloBox(holoGun, 0.18, 0.34, 0.22, 0, -0.24, 0.26, goldNeon);
-  addHoloBox(holoGun, 0.16, 0.32, 0.2, 0, -0.24, -0.18, cyanNeon);
+  // Vendor terminal dressing: console deck, holo screen, server cabinets, cables + floating holo rifle
+  const terminalCarbon = world._trackMaterial(createCarbonMaterial(0x1a202c));
+  const terminalMetal = world._trackMaterial(createGunmetalMaterial(0x6a7790));
+  const armoryRig = trackRig(
+    world,
+    buildVendorTerminalRig('ARMORY', {
+      carbon: terminalCarbon,
+      gunmetal: terminalMetal,
+      trim: goldTrimLow,
+      core: goldNeon,
+      holo: world._trackMaterial(createHoloMaterial('#00f2ff', 0.32)),
+      holoAlt: world._trackMaterial(createHoloMaterial('#ffb800', 0.55)),
+    })
+  );
+  armoryRig.root.position.set(armX, 0, armZ);
+  armoryRig.root.rotation.y = Math.PI * 0.5;
+  world.envGroup.add(armoryRig.root);
 
   const armSign = createWorldLabelSprite(
     ['ARMORY & FORGE', '[E] EQUIP · UPGRADE · STASH'],
@@ -448,18 +446,21 @@ export function buildNexusHub(world, mats) {
 
   world._addBox({ x: shrX, y: 1.05, z: shrZ, w: 1.2, h: 0.85, d: 1.2, material: mats.pillarMat });
 
-  // Floating Neural Helix / Core Icon
-  const holoShrine = new THREE.Group();
-  holoShrine.position.set(shrX, 2.5, shrZ);
-  world.envGroup.add(holoShrine);
-
-  const coreGeom = new THREE.OctahedronGeometry(0.45, 0);
-  world._disposableGeometries.add(coreGeom);
-  const shrineCore = new THREE.Mesh(coreGeom, emeraldNeon);
-  holoShrine.add(shrineCore);
-
-  const shrineRing1 = addHoloBox(holoShrine, 1.15, 0.08, 1.15, 0, 0, 0, violetNeon);
-  const shrineRing2 = addHoloBox(holoShrine, 0.9, 0.9, 0.08, 0, 0, 0, cyanNeon);
+  // Vendor terminal dressing + floating neural core with orbiting voxel helix
+  const shrineRig = trackRig(
+    world,
+    buildVendorTerminalRig('AUGMENT', {
+      carbon: terminalCarbon,
+      gunmetal: terminalMetal,
+      trim: violetTrimLow,
+      core: emeraldNeon,
+      holo: world._trackMaterial(createHoloMaterial('#d500f9', 0.4)),
+      holoAlt: world._trackMaterial(createHoloMaterial('#00f2ff', 0.5)),
+    })
+  );
+  shrineRig.root.position.set(shrX, 0, shrZ);
+  shrineRig.root.rotation.y = -Math.PI * 0.5;
+  world.envGroup.add(shrineRig.root);
 
   const shrSign = createWorldLabelSprite(
     ['CYBER-AUGMENT SHRINE', '[E] PERMANENT SKILL MATRIX'],
@@ -623,49 +624,20 @@ export function buildNexusHub(world, mats) {
     material: mats.pillarMat,
   });
 
-  // Multi-Ring Rotating Quantum Portal Assembly
-  const portalGroup = new THREE.Group();
-  portalGroup.position.set(prtX, prtY + 2.55, prtZ);
-  world.envGroup.add(portalGroup);
-
-  const makeVoxelRing = (radius, thickness, mat, segs = 12) => {
-    const ring = new THREE.Group();
-    for (let i = 0; i < segs; i++) {
-      const ang = (i / segs) * Math.PI * 2;
-      const segLen = (2 * Math.PI * radius) / segs;
-      const b = addHoloBox(
-        ring,
-        segLen * 0.92,
-        thickness,
-        thickness,
-        Math.cos(ang) * radius,
-        Math.sin(ang) * radius,
-        0,
-        mat
-      );
-      b.rotation.z = ang + Math.PI * 0.5;
-    }
-    portalGroup.add(ring);
-    return ring;
-  };
-
-  const outerPortalRing = makeVoxelRing(1.55, 0.16, cyanNeon, 12);
-  const midPortalRing = makeVoxelRing(1.15, 0.13, violetNeon, 10);
-  const innerPortalRing = makeVoxelRing(0.75, 0.11, goldNeon, 8);
-
-  // Translucent event-horizon core disc
-  const horizonGeom = new THREE.CylinderGeometry(1.38, 1.38, 0.06, 16);
-  world._disposableGeometries.add(horizonGeom);
-  const horizonMat = world._trackMaterial(
-    new THREE.MeshBasicMaterial({
-      color: 0x00e5ff,
-      transparent: true,
-      opacity: 0.32,
+  // Multi-Ring Rotating Quantum Portal rig (layered additive horizon, rising motes, holo icon)
+  const portalRig = trackRig(
+    world,
+    buildRiftPortalRig({
+      radius: 1.55,
+      primaryHex: '#00f2ff',
+      secondaryHex: '#d500f9',
+      tertiaryHex: '#ffb800',
+      iconStyle: 'CHEVRON',
+      gunmetal: darkSlate,
     })
   );
-  const horizonMesh = new THREE.Mesh(horizonGeom, horizonMat);
-  horizonMesh.rotation.x = Math.PI * 0.5;
-  portalGroup.add(horizonMesh);
+  portalRig.root.position.set(prtX, prtY + 2.55, prtZ);
+  world.envGroup.add(portalRig.root);
 
   const portalSign = createWorldLabelSprite(
     ['RIFT LAUNCH PORTAL', '[E] DEPLOY TO ABYSS // DEPTH 1'],
@@ -691,25 +663,9 @@ export function buildNexusHub(world, mats) {
 
   // Track hub animation callback
   animated.push((dt, elapsed) => {
-    // Armory floating voxel rifle
-    holoGun.rotation.y += dt * 1.15;
-    holoGun.position.y = 2.55 + Math.sin(elapsed * 2.3) * 0.11;
-
-    // Shrine neural core & rings
-    shrineCore.rotation.y -= dt * 1.4;
-    shrineCore.rotation.x = Math.sin(elapsed * 1.9) * 0.35;
-    shrineRing1.rotation.y += dt * 1.6;
-    shrineRing1.rotation.x = Math.PI * 0.25 + Math.sin(elapsed * 1.5) * 0.2;
-    shrineRing2.rotation.z -= dt * 1.8;
-    holoShrine.position.y = 2.5 + Math.cos(elapsed * 2.4) * 0.1;
-
-    // Rift Quantum Portal counter-rotating rings
-    outerPortalRing.rotation.z += dt * 0.75;
-    midPortalRing.rotation.z -= dt * 1.25;
-    midPortalRing.rotation.y = Math.sin(elapsed * 1.4) * 0.28;
-    innerPortalRing.rotation.z += dt * 1.95;
-    innerPortalRing.rotation.x = Math.cos(elapsed * 1.7) * 0.32;
-    horizonMat.opacity = 0.24 + 0.12 * Math.sin(elapsed * 3.4);
+    animateRig(armoryRig, { time: elapsed }, dt);
+    animateRig(shrineRig, { time: elapsed }, dt);
+    animateRig(portalRig, { time: elapsed, active: true }, dt);
 
     // Update Target Dummies & Aggregate Live Range DPS Board
     let totalDps = 0;

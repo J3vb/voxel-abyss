@@ -9,10 +9,13 @@
  *   supporting `[E] Equip Now` or `[F] Send to Hub Stash`.
  * - Run Inventory tracks all loot collected during the current run so extracting or dying
  *   permanently banks Scrap, Data Cores, and Stashed Gear into `src/gear.js` (`localStorage`).
+ * Visual pass: rarity beams are layered additive-blended translucent cylinders (`depthWrite: false`)
+ * with a floor halo and rising particle motes (`buildLightBeam` in `src/models.js`); drops cast shadows.
  */
 
 import * as THREE from 'three';
 import { generateGearItem } from './gear.js';
+import { buildLightBeam, animateRig, disposeRig } from './models.js';
 
 export const BEAM_COLORS = Object.freeze({
   COMMON: '#e2ecf8',
@@ -49,8 +52,6 @@ export class LootManager {
     this._coreGeom = new THREE.OctahedronGeometry(0.28, 0);
     this._gearBoxGeom = new THREE.BoxGeometry(0.46, 0.46, 0.46);
     this._gearFrameGeom = new THREE.BoxGeometry(0.54, 0.54, 0.54);
-    this._beamGeom = new THREE.CylinderGeometry(0.055, 0.16, 6.2, 8, 1, true);
-    this._ringGeom = new THREE.RingGeometry(0.32, 0.46, 16);
   }
 
   resetRunInventory(startDepth = 1) {
@@ -79,6 +80,9 @@ export class LootManager {
     this.lootGroup.remove(drop.root);
     for (const m of drop.materials) {
       m.dispose();
+    }
+    if (drop.rigs) {
+      for (const r of drop.rigs) disposeRig(r);
     }
   }
 
@@ -176,23 +180,23 @@ export class LootManager {
       roughness: 0.25,
     });
     const mesh = new THREE.Mesh(isCore ? this._coreGeom : this._scrapGeom, mat);
+    mesh.castShadow = true;
     root.add(mesh);
 
-    // Mini subtle vertical spire on Data Cores
+    // Mini layered additive spire on Data Cores
     const materials = [mat];
+    const rigs = [];
     if (isCore) {
-      const spireMat = new THREE.MeshBasicMaterial({
-        color: 0x00f2ff,
-        transparent: true,
-        opacity: 0.28,
-        side: THREE.DoubleSide,
-        depthWrite: false,
+      const spire = buildLightBeam({
+        colorHex: '#00f2ff',
+        height: 2.6,
+        radius: 0.09,
+        intensity: 0.55,
+        motes: 6,
+        ring: false,
       });
-      const spire = new THREE.Mesh(this._beamGeom, spireMat);
-      spire.scale.set(0.55, 0.42, 0.55);
-      spire.position.y = 1.3;
-      root.add(spire);
-      materials.push(spireMat);
+      root.add(spire.root);
+      rigs.push(spire);
     }
 
     this.lootGroup.add(root);
@@ -205,6 +209,7 @@ export class LootManager {
       root,
       coreMesh: mesh,
       materials,
+      rigs,
       vel: new THREE.Vector3(Math.cos(angle) * speed, 4.8 + Math.random() * 1.8, Math.sin(angle) * speed),
       grounded: false,
       phase: Math.random() * Math.PI * 2,
@@ -228,6 +233,7 @@ export class LootManager {
       metalness: 0.65,
     });
     const coreMesh = new THREE.Mesh(this._gearBoxGeom, coreMat);
+    coreMesh.castShadow = true;
     root.add(coreMesh);
 
     const frameMat = new THREE.MeshBasicMaterial({
@@ -239,33 +245,18 @@ export class LootManager {
     const frameMesh = new THREE.Mesh(this._gearFrameGeom, frameMat);
     coreMesh.add(frameMesh);
 
-    // Tall Diablo-style Vertical Rarity Light Beam
+    // Tall Diablo-style layered additive rarity light beam + floor halo + rising motes
     const beamHeightScale =
       item.rarity === 'LEGENDARY' ? 1.35 : item.rarity === 'EPIC' ? 1.15 : 0.92;
-    const beamMat = new THREE.MeshBasicMaterial({
-      color: beamCol,
-      transparent: true,
-      opacity: item.rarity === 'COMMON' ? 0.22 : 0.36,
-      side: THREE.DoubleSide,
-      depthWrite: false,
+    const beam = buildLightBeam({
+      colorHex: beamHex,
+      height: 6.2 * beamHeightScale + 0.4,
+      radius: 0.16,
+      intensity: item.rarity === 'COMMON' ? 0.62 : 1.0,
+      motes: item.rarity === 'LEGENDARY' ? 22 : item.rarity === 'EPIC' ? 16 : 10,
     });
-    const beamMesh = new THREE.Mesh(this._beamGeom, beamMat);
-    beamMesh.scale.set(1, beamHeightScale, 1);
-    beamMesh.position.y = 3.1 * beamHeightScale;
-    root.add(beamMesh);
-
-    // Floor puddle halo ring
-    const ringMat = new THREE.MeshBasicMaterial({
-      color: beamCol,
-      transparent: true,
-      opacity: 0.65,
-      side: THREE.DoubleSide,
-      depthWrite: false,
-    });
-    const ringMesh = new THREE.Mesh(this._ringGeom, ringMat);
-    ringMesh.rotation.x = Math.PI * 0.5;
-    ringMesh.position.y = -0.36;
-    root.add(ringMesh);
+    beam.root.position.y = -0.4;
+    root.add(beam.root);
 
     this.lootGroup.add(root);
 
@@ -277,8 +268,9 @@ export class LootManager {
       beamHex,
       root,
       coreMesh,
-      ringMesh,
-      materials: [coreMat, frameMat, beamMat, ringMat],
+      ringMesh: null,
+      materials: [coreMat, frameMat],
+      rigs: [beam],
       vel: new THREE.Vector3(Math.cos(angle) * speed, 5.4, Math.sin(angle) * speed),
       grounded: false,
       phase: Math.random() * Math.PI * 2,
@@ -459,6 +451,9 @@ export class LootManager {
       // Spin & hover bob
       d.coreMesh.rotation.y += dt * (d.type === 'GEAR' ? 1.8 : 2.8);
       d.coreMesh.position.y = Math.sin(elapsed * 3.2 + d.phase) * 0.08;
+      if (d.rigs) {
+        for (const r of d.rigs) animateRig(r, { time: elapsed + d.phase }, dt);
+      }
 
       if (d.type === 'SCRAP' || d.type === 'DATA_CORE') {
         const dist = d.root.position.distanceTo(playerChest);
