@@ -661,10 +661,74 @@ export function buildNexusHub(world, mats) {
     radius: 4.2,
   });
 
+  // =========================================================================
+  // 5. SQUAD CO-OP TERMINAL (Right beside Rift Launch Portal: X = 5.5, Y = 2.4, Z = -14.8)
+  // =========================================================================
+  const coopX = 5.5;
+  const coopY = prtY;
+  const coopZ = -14.8;
+
+  world._addBox({
+    x: coopX,
+    y: coopY + 0.14,
+    z: coopZ,
+    w: 2.6,
+    h: 0.28,
+    d: 2.6,
+    material: darkSlate,
+  });
+  world._addBox({
+    x: coopX,
+    y: coopY + 0.85,
+    z: coopZ,
+    w: 1.15,
+    h: 0.82,
+    d: 1.15,
+    material: mats.pillarMat,
+  });
+
+  const coopRig = trackRig(
+    world,
+    buildVendorTerminalRig('COOP', {
+      carbon: terminalCarbon,
+      gunmetal: terminalMetal,
+      trim: cyanNeon,
+      core: emeraldNeon,
+      holo: world._trackMaterial(createHoloMaterial('#00f2ff', 0.42)),
+      holoAlt: world._trackMaterial(createHoloMaterial('#00ff88', 0.55)),
+    })
+  );
+  coopRig.root.position.set(coopX, coopY, coopZ);
+  coopRig.root.rotation.y = -0.36;
+  world.envGroup.add(coopRig.root);
+
+  const coopSign = createWorldLabelSprite(
+    ['SQUAD CO-OP TERMINAL', '[E] HOST · INVITE · JOIN (2-4P)'],
+    '#00ff88',
+    420,
+    104
+  );
+  coopSign.sprite.position.set(coopX, coopY + 3.55, coopZ);
+  world._disposableTextures.add(coopSign.tex);
+  world._disposableMaterials.add(coopSign.mat);
+  world.envGroup.add(coopSign.sprite);
+
+  const coopLight = new THREE.PointLight(0x00ff88, 4.8, 12, 1.55);
+  coopLight.position.set(coopX, coopY + 2.8, coopZ + 0.5);
+  world.envGroup.add(coopLight);
+
+  world.interactables.push({
+    id: 'COOP_TERMINAL',
+    label: 'OPEN SQUAD CO-OP TERMINAL [HOST / JOIN 2-4P]',
+    position: new THREE.Vector3(coopX, coopY + 1.2, coopZ + 0.6),
+    radius: 3.6,
+  });
+
   // Track hub animation callback
   animated.push((dt, elapsed) => {
     animateRig(armoryRig, { time: elapsed }, dt);
     animateRig(shrineRig, { time: elapsed }, dt);
+    animateRig(coopRig, { time: elapsed }, dt);
     animateRig(portalRig, { time: elapsed, active: true }, dt);
 
     // Update Target Dummies & Aggregate Live Range DPS Board
@@ -681,8 +745,14 @@ export function buildNexusHub(world, mats) {
 
   return {
     dummies,
+    setCoopStatusLines(lines) {
+      if (Array.isArray(lines) && lines.length >= 1) {
+        coopSign.redraw(lines);
+      }
+    },
     update(dt, elapsed) {
       for (const fn of animated) fn(dt, elapsed);
     },
   };
 }
+

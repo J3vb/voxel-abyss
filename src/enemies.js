@@ -174,6 +174,11 @@ function shuffleInPlace(arr) {
   return arr;
 }
 
+export function getSquadScalingMultiplier(playerCount = 1) {
+  const extraPlayers = Math.max(0, Math.min(3, Math.floor(playerCount || 1) - 1));
+  return 1 + 0.55 * extraPlayers;
+}
+
 /**
  * Orbiting Shield Crystal Pylon protecting a Sector Boss's Aegis Invulnerability Dome.
  */
@@ -183,6 +188,7 @@ class BossShieldPylon {
     this.manager = boss.manager;
     this.world = boss.world;
     this.index = index;
+    this.netId = `${boss.netId}_pylon_${index}`;
     this.baseAngle = (index / totalCount) * Math.PI * 2;
 
     this.name = `AEGIS PYLON 0${index + 1}`;
@@ -387,17 +393,20 @@ class BossShieldPylon {
 }
 
 class VoxelEnemy {
-  constructor(manager, type, depth, spawnPos, biomeAccent, affixId = null) {
+  constructor(manager, type, depth, spawnPos, biomeAccent, affixId = null, options = {}) {
     this.manager = manager;
     this.world = manager.world;
     this.type = type;
     this.depth = depth;
+    this.netId = options.netId || `en_${++manager._netSeq}`;
+    const squadHpMult = Math.max(1, Number(options.squadHpMult) || 1);
 
     const base = BASE_ARCHETYPES[type] || BASE_ARCHETYPES.HOVER_DRONE;
 
     // Phase 4.5 Exponential Depth Scaling: hp = 1.26^(depth-1), dmg = 1.14^(depth-1)
     const rawHpMult = getEnemyHpMultiplier(depth);
-    const hpScale = base.isBoss ? Math.pow(1.22, Math.max(0, depth - 1)) : rawHpMult;
+    const hpScale =
+      (base.isBoss ? Math.pow(1.22, Math.max(0, depth - 1)) : rawHpMult) * squadHpMult;
     const dmgScale = getEnemyDmgMultiplier(depth);
     this.projSpeedMult = getEnemyProjectileSpeedMultiplier(depth);
 
@@ -446,6 +455,7 @@ class VoxelEnemy {
     // Aegis Support Orb 50% damage reduction buff state
     this.aegisProtectedTimer = 0;
     this._wasAegisProtected = false;
+    this._activeTetherAllyId = null;
 
     this.accentHex = this.isBoss
       ? bossTier % 2 === 1
@@ -456,6 +466,9 @@ class VoxelEnemy {
       : base.accent || biomeAccent;
 
     this.position = spawnPos.clone();
+    this._netTargetPos = spawnPos.clone();
+    this._netTargetYaw = 0;
+    this._netTetherTargetId = null;
     this.verticalVel = 0;
     this.velocity = new THREE.Vector3();
     this.phase = Math.random() * Math.PI * 2;
@@ -1447,7 +1460,16 @@ class VoxelEnemy {
       }
     }
 
-    const toPlayer = new THREE.Vector3().subVectors(playerPos, this.position);
+    const targetActor = this.manager._selectNearestTargetPlayer(this.position, combat);
+    const activeTargetPos = targetActor ? targetActor.position : playerPos;
+    const activeTargetVel =
+      targetActor && targetActor.velocity
+        ? targetActor.velocity
+        : combat && combat.velocity
+        ? combat.velocity
+        : new THREE.Vector3();
+
+    const toPlayer = new THREE.Vector3().subVectors(activeTargetPos, this.position);
     const flatToPlayer = new THREE.Vector3(toPlayer.x, 0, toPlayer.z);
     const dist = Math.max(0.001, flatToPlayer.length());
     const dirToPlayer = flatToPlayer.clone().divideScalar(dist);
@@ -1455,7 +1477,7 @@ class VoxelEnemy {
     const targetYaw = Math.atan2(dirToPlayer.x, dirToPlayer.z);
     this.root.rotation.y = targetYaw;
 
-    const playerAimPos = playerPos.clone().add(new THREE.Vector3(0, 1.25, 0));
+    const playerAimPos = activeTargetPos.clone().add(new THREE.Vector3(0, 1.25, 0));
     const anim = this._animState;
 
     // --- Archetype-specific AI & `src/models.js` Rig Animations ---
@@ -1516,6 +1538,7 @@ class VoxelEnemy {
       }
 
       if (nearestAlly) {
+        this._activeTetherAllyId = nearestAlly.netId;
         nearestAlly.aegisProtectedTimer = 0.25;
         const orbCenter = this.getCenterWorldPos();
         const allyCenter = nearestAlly.getCenterWorldPos();
@@ -1541,6 +1564,7 @@ class VoxelEnemy {
         const wish = orbitTangent.addScaledVector(toAlly, pull).normalize();
         this._steerAndMove(wish, this.speed * slowMult, dt);
       } else {
+        this._activeTetherAllyId = null;
         this.aegisTetherMesh.visible = false;
         const strafeVec = new THREE.Vector3(-dirToPlayer.z, 0, dirToPlayer.x).multiplyScalar(
           this.strafeSign
@@ -1646,14 +1670,14 @@ class VoxelEnemy {
         this.root.updateMatrixWorld(true);
         const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
 
-        const pVel = combat && combat.velocity ? combat.velocity : new THREE.Vector3();
-        const predX = THREE.MathUtils.clamp(playerPos.x + pVel.x * 0.62, -18.5, 18.5);
-        const predZ = THREE.MathUtils.clamp(playerPos.z + pVel.z * 0.62, -18.5, 18.5);
+        const pVel = activeTargetVel;
+        const predX = THREE.MathUtils.clamp(activeTargetPos.x + pVel.x * 0.62, -18.5, 18.5);
+        const predZ = THREE.MathUtils.clamp(activeTargetPos.z + pVel.z * 0.62, -18.5, 18.5);
         let impactY = 0;
         for (const c of this.world.colliders) {
           if (
             c.max.y > 0.05 &&
-            c.max.y <= playerPos.y + 1.4 &&
+            c.max.y <= activeTargetPos.y + 1.4 &&
             predX >= c.min.x &&
             predX <= c.max.x &&
             predZ >= c.min.z &&
@@ -1697,9 +1721,19 @@ class VoxelEnemy {
             3.9,
             15.5
           );
-          const vDelta = Math.abs(playerPos.y - this.position.y);
-          if (dist <= 3.85 && vDelta < 1.8 && combat && !combat.isDead) {
-            combat.takePlayerDamage(this.damage, this.position);
+          const vDelta = Math.abs(activeTargetPos.y - this.position.y);
+          if (dist <= 3.85 && vDelta < 1.8) {
+            if (!targetActor || targetActor.isLocal) {
+              if (combat && !combat.isDead) {
+                combat.takePlayerDamage(this.damage, this.position);
+              }
+            } else if (this.manager.onRemotePlayerMeleeDamage) {
+              this.manager.onRemotePlayerMeleeDamage(
+                targetActor.peerId,
+                this.damage,
+                this.position
+              );
+            }
           }
         }
       } else {
@@ -1720,7 +1754,7 @@ class VoxelEnemy {
           this._resolveDepenetration();
         }
 
-        const vDelta = Math.abs(playerPos.y - this.position.y);
+        const vDelta = Math.abs(activeTargetPos.y - this.position.y);
         if (dist <= 3.65 && vDelta < 1.9 && this.spiderPulseCooldown <= 0) {
           this.spiderPulseTimer = 0.48;
         }
@@ -1748,12 +1782,20 @@ class VoxelEnemy {
         this.lungeTimer = 0.22;
       }
 
-      const verticalDelta = Math.abs(playerPos.y - this.position.y);
+      const verticalDelta = Math.abs(activeTargetPos.y - this.position.y);
       if (dist <= 2.2 && verticalDelta < 1.8 && this.attackCooldown <= 0) {
         this.attackCooldown = 1.05;
         anim.fireImpulse = 1;
-        if (combat && !combat.isDead) {
-          combat.takePlayerDamage(this.damage, this.position);
+        if (!targetActor || targetActor.isLocal) {
+          if (combat && !combat.isDead) {
+            combat.takePlayerDamage(this.damage, this.position);
+          }
+        } else if (this.manager.onRemotePlayerMeleeDamage) {
+          this.manager.onRemotePlayerMeleeDamage(
+            targetActor.peerId,
+            this.damage,
+            this.position
+          );
         }
       }
     } else if (this.type === ENEMY_TYPES.LASER_TURRET) {
@@ -1926,6 +1968,123 @@ class VoxelEnemy {
     this.root.position.copy(this.position);
   }
 
+  /**
+   * Smoothly interpolates and animates a Client Replica enemy driven by Host `ENEMY_SYNC`.
+   */
+  updateReplica(dt, elapsed) {
+    if (this.dead) return;
+
+    if (this.flashTimer > 0) {
+      this.flashTimer -= dt;
+      if (this.flashTimer <= 0) {
+        for (const item of this.flashable) {
+          item.mesh.material = item.origMat;
+        }
+      }
+    }
+    if (this.hitJolt > 0) {
+      this.hitJolt = Math.max(0, this.hitJolt - dt * 1.4);
+    }
+
+    const prevPos = this.position.clone();
+    const snapDistSq = this.position.distanceToSquared(this._netTargetPos);
+    if (snapDistSq > 36) {
+      this.position.copy(this._netTargetPos);
+    } else {
+      this.position.lerp(this._netTargetPos, Math.min(1, dt * 15));
+    }
+
+    let dyaw = this._netTargetYaw - this.root.rotation.y;
+    while (dyaw > Math.PI) dyaw -= Math.PI * 2;
+    while (dyaw < -Math.PI) dyaw += Math.PI * 2;
+    this.root.rotation.y += dyaw * Math.min(1, dt * 15);
+    this.root.position.copy(this.position);
+
+    if (this.warpInTimer > 0) {
+      this.warpInTimer = Math.max(0, this.warpInTimer - dt);
+      const t = 1 - this.warpInTimer / DIFFICULTY_SCALING.warpInDuration;
+      const sx = THREE.MathUtils.lerp(0.18, 1.0, t);
+      const sy = THREE.MathUtils.lerp(1.32, 1.0, t);
+      this.bodyGroup.scale.set(sx, sy, sx);
+    } else if (this.bodyGroup.scale.x !== 1) {
+      this.bodyGroup.scale.set(1, 1, 1);
+    }
+
+    const nowProtected = this.aegisProtectedTimer > 0;
+    if (this.aegisWardRing) {
+      this.aegisWardRing.visible = nowProtected;
+      if (nowProtected) this.aegisWardRing.rotation.z += dt * 2.2;
+    }
+    if (nowProtected !== this._wasAegisProtected) {
+      this._wasAegisProtected = nowProtected;
+      if (!this.isBoss) {
+        if (nowProtected) this.hudSprite.visible = true;
+        this._redrawHpBar();
+      }
+    }
+
+    if (this.affixAuraRing) {
+      this.affixAuraRing.rotation.z += dt * 1.5;
+      this.affixAuraMat.opacity = 0.52 + Math.sin(elapsed * 5.0 + this.phase) * 0.22;
+    }
+    if (this.affixShieldShell && this.affixShieldShell.visible) {
+      this.affixShieldShell.rotation.y += dt * 1.1;
+    }
+
+    if (this.type === ENEMY_TYPES.AEGIS_ORB && this.aegisTetherMesh) {
+      this.rig.root.position.y = 1.75 + Math.sin(elapsed * 3.6 + this.phase) * 0.14;
+      const ally = this._netTetherTargetId
+        ? this.manager.enemies.find((e) => e.netId === this._netTetherTargetId && !e.dead)
+        : null;
+      if (ally) {
+        const orbCenter = this.getCenterWorldPos();
+        const allyCenter = ally.getCenterWorldPos();
+        const delta = new THREE.Vector3().subVectors(allyCenter, orbCenter);
+        const len = Math.max(0.2, delta.length());
+        this.aegisTetherMesh.visible = true;
+        this.aegisTetherMesh.scale.set(1, 1, len);
+        this.aegisTetherMesh.position.copy(orbCenter).addScaledVector(delta, 0.5);
+        this.aegisTetherMesh.lookAt(allyCenter);
+        this.aegisTetherMat.opacity = 0.62 + Math.sin(elapsed * 12) * 0.24;
+      } else {
+        this.aegisTetherMesh.visible = false;
+      }
+    }
+
+    if (this.isBoss) {
+      for (const pylon of this.pylons) {
+        if (!pylon.dead) pylon.updateOrbit(dt, elapsed);
+      }
+      if (this.shieldDomeMesh) {
+        const shielded = this.isShielded();
+        this.shieldDomeMesh.visible = shielded;
+        this.shieldWireMesh.visible = shielded;
+        if (shielded) {
+          this.shieldWireMesh.rotation.y += dt * 0.65;
+          this.shieldWireMesh.rotation.x = Math.sin(elapsed * 1.3) * 0.15;
+        }
+      }
+      if (this.slamTelegraphMesh) {
+        if (this.slamTelegraphTimer > 0) {
+          const progress = 1 - Math.max(0, Math.min(1, this.slamTelegraphTimer / 1.15));
+          this.slamTelegraphMesh.visible = true;
+          this.slamTelegraphMesh.scale.setScalar(0.55 + progress * 0.75);
+          this.slamTelegraphMat.opacity = 0.5 + progress * 0.35;
+        } else {
+          this.slamTelegraphMesh.visible = false;
+        }
+      }
+    }
+
+    const movedSpeed = prevPos.distanceTo(this.position) / Math.max(0.001, dt);
+    const anim = this._animState;
+    anim.time = elapsed;
+    anim.moveSpeed = movedSpeed > 0.35 ? 1 : 0;
+    anim.slowMult = this.cryoTimer > 0 ? 0.55 : 1.0;
+    anim.hitJolt = this.hitJolt;
+    animateRig(this.rig, anim, dt);
+  }
+
   dispose() {
     disposeRig(this.rig);
     if (this.pylons && this.pylons.length > 0) {
@@ -1971,6 +2130,17 @@ export class EnemyManager {
     this.onEnemyKilledCallback = onEnemyKilledCallback;
     this.onBossEventCallback = onBossEventCallback;
 
+    // Phase 5 Co-op Multiplayer hooks
+    this._netSeq = 0;
+    this.isClientReplica = false;
+    this._suppressFxBroadcast = false;
+    this._remotePendingWave2Count = 0;
+    this._recentlyKilledIds = new Set();
+    this.getTargetPlayersCallback = null;
+    this.onAttackFxBroadcast = null;
+    this.onAuthoritativeKillBroadcast = null;
+    this.onRemotePlayerMeleeDamage = null;
+
     this.enemyGroup = new THREE.Group();
     this.world.scene.add(this.enemyGroup);
 
@@ -1983,12 +2153,53 @@ export class EnemyManager {
     this.shatterCubes = [];
 
     this._pendingWave2Specs = [];
-    this._waveContext = { depth: 1, biomeAccent: '#1e78ff', biomeKey: 'DATA_VAULT' };
+    this._waveContext = {
+      depth: 1,
+      biomeAccent: '#1e78ff',
+      biomeKey: 'DATA_VAULT',
+      playerCount: 1,
+      squadHpMult: 1,
+    };
     this._currentWave = 1;
     this._totalWaves = 1;
 
     this._sharedCubeGeom = new THREE.BoxGeometry(0.22, 0.22, 0.22);
     this._sharedProjGeom = new THREE.BoxGeometry(1, 1, 1);
+  }
+
+  _selectNearestTargetPlayer(fromPos, fallbackCombat) {
+    if (typeof this.getTargetPlayersCallback === 'function') {
+      const candidates = this.getTargetPlayersCallback();
+      if (Array.isArray(candidates) && candidates.length > 0) {
+        let bestActive = null;
+        let bestActiveDistSq = Infinity;
+        let bestAny = null;
+        let bestAnyDistSq = Infinity;
+
+        for (const c of candidates) {
+          if (!c || !c.position || c.isDead) continue;
+          const dSq = fromPos.distanceToSquared(c.position);
+          if (dSq < bestAnyDistSq) {
+            bestAnyDistSq = dSq;
+            bestAny = c;
+          }
+          if (!c.isDowned && dSq < bestActiveDistSq) {
+            bestActiveDistSq = dSq;
+            bestActive = c;
+          }
+        }
+        if (bestActive || bestAny) return bestActive || bestAny;
+      }
+    }
+    if (!fallbackCombat) return null;
+    return {
+      peerId: 'LOCAL',
+      isLocal: true,
+      position: fallbackCombat.position,
+      velocity: fallbackCombat.velocity,
+      isDowned: Boolean(fallbackCombat.isDowned),
+      isDead: Boolean(fallbackCombat.isDead),
+    };
   }
 
   clearAll() {
@@ -1997,6 +2208,9 @@ export class EnemyManager {
     }
     this.enemies.length = 0;
     this._pendingWave2Specs.length = 0;
+    this._remotePendingWave2Count = 0;
+    this._recentlyKilledIds.clear();
+    this._netSeq = 0;
     this._currentWave = 1;
     this._totalWaves = 1;
 
@@ -2054,6 +2268,7 @@ export class EnemyManager {
     for (const e of this.enemies) {
       if (e.isBoss && !e.dead) {
         return {
+          netId: e.netId,
           name: e.name,
           subtitle: e.bossSubtitle,
           hp: e.hp,
@@ -2072,12 +2287,17 @@ export class EnemyManager {
     return {
       currentWave: this._currentWave,
       totalWaves: this._totalWaves,
-      pendingWave2Count: this._pendingWave2Specs.length,
+      pendingWave2Count: this.isClientReplica
+        ? this._remotePendingWave2Count
+        : this._pendingWave2Specs.length,
     };
   }
 
   getAliveCount() {
-    return this.enemies.length + this._pendingWave2Specs.length;
+    return (
+      this.enemies.length +
+      (this.isClientReplica ? this._remotePendingWave2Count : this._pendingWave2Specs.length)
+    );
   }
 
   _isSpawnPositionValid(
@@ -2297,7 +2517,11 @@ export class EnemyManager {
       this._waveContext.depth,
       pos,
       this._waveContext.biomeAccent,
-      spec.affixId
+      spec.affixId,
+      {
+        netId: spec.netId || undefined,
+        squadHpMult: this._waveContext.squadHpMult || 1,
+      }
     );
     if (this.world.isOverclockActive) {
       enemy.applyOverclock();
@@ -2312,17 +2536,33 @@ export class EnemyManager {
     depth,
     biomeAccent = '#1e78ff',
     playerSpawnPos = new THREE.Vector3(0, 0, 15.5),
-    biomeKeyOverride = null
+    biomeKeyOverride = null,
+    playerCount = 1
   ) {
     this.clearAll();
     const biomeKey = biomeKeyOverride || this.world.currentBiomeKey || 'DATA_VAULT';
-    this._waveContext = { depth, biomeAccent, biomeKey };
+    const squadMult = getSquadScalingMultiplier(playerCount);
+    this._waveContext = {
+      depth,
+      biomeAccent,
+      biomeKey,
+      playerCount: Math.max(1, Math.floor(playerCount || 1)),
+      squadHpMult: 1,
+    };
     const placedList = [];
 
     if (depth % 5 === 0) {
       let bossPos = new THREE.Vector3(0, 0, -1.5);
       for (const anchor of BOSS_COURT_ANCHORS) {
-        if (this._isSpawnPositionValid(anchor, ENEMY_TYPES.SECTOR_BOSS, placedList, playerSpawnPos, 9.0)) {
+        if (
+          this._isSpawnPositionValid(
+            anchor,
+            ENEMY_TYPES.SECTOR_BOSS,
+            placedList,
+            playerSpawnPos,
+            9.0
+          )
+        ) {
           bossPos = anchor.clone();
           break;
         }
@@ -2333,7 +2573,8 @@ export class EnemyManager {
         depth,
         bossPos,
         biomeAccent,
-        null
+        null,
+        { squadHpMult: squadMult }
       );
       this.enemies.push(boss);
       this.spawnWarpInBeam(bossPos, boss.accentHex, 6.5);
@@ -2347,7 +2588,8 @@ export class EnemyManager {
     const forcedAffix = ELITE_AFFIXES[urlAffix] ? urlAffix : null;
 
     const specs = [];
-    const eliteCount = depth >= 7 ? 2 : 1;
+    const soloEliteCount = depth >= 7 ? 2 : 1;
+    const eliteCount = Math.min(4, Math.max(1, Math.round(soloEliteCount * Math.sqrt(squadMult))));
     for (let e = 0; e < eliteCount; e++) {
       specs.push({
         type: ENEMY_TYPES.HEAVY_GOLEM,
@@ -2355,14 +2597,20 @@ export class EnemyManager {
       });
     }
 
-    const baseSlots = Math.min(12, 5 + Math.floor(depth * 0.95));
+    const soloBaseSlots = Math.min(12, 5 + Math.floor(depth * 0.95));
+    const rawScaledSlots = Math.round(soloBaseSlots * squadMult);
+    const baseSlots = Math.min(20, rawScaledSlots);
+    // Any excess beyond the 20-grunt cap folds into grunt HP so 4-player difficulty stays proportional
+    this._waveContext.squadHpMult =
+      rawScaledSlots > 20 ? rawScaledSlots / 20 : 1 + 0.15 * Math.max(0, playerCount - 1);
+
     for (let i = 0; i < baseSlots; i++) {
       const rolledType = this._rollBiomeEnemyType(biomeKey);
       specs.push({
         type: rolledType,
         affixId: this._rollEliteAffixForDepth(depth, i === 0 ? forcedAffix : null),
       });
-      if (rolledType === ENEMY_TYPES.SHOCK_SPIDER && specs.length < 16) {
+      if (rolledType === ENEMY_TYPES.SHOCK_SPIDER && specs.length < 22) {
         specs.push({
           type: ENEMY_TYPES.SHOCK_SPIDER,
           affixId: this._rollEliteAffixForDepth(depth, null),
@@ -2458,6 +2706,20 @@ export class EnemyManager {
   }
 
   spawnMortarShell(startPos, targetGroundPos, damage, flightDuration = 1.2) {
+    if (!this.isClientReplica && !this._suppressFxBroadcast && this.onAttackFxBroadcast) {
+      this.onAttackFxBroadcast({
+        kind: 'MORTAR',
+        sx: Number(startPos.x.toFixed(2)),
+        sy: Number(startPos.y.toFixed(2)),
+        sz: Number(startPos.z.toFixed(2)),
+        tx: Number(targetGroundPos.x.toFixed(2)),
+        ty: Number(targetGroundPos.y.toFixed(2)),
+        tz: Number(targetGroundPos.z.toFixed(2)),
+        damage,
+        duration: flightDuration,
+      });
+    }
+
     const blastRadius = 3.4;
     const geoms = [];
     const mats = [];
@@ -2521,6 +2783,16 @@ export class EnemyManager {
   }
 
   spawnVolatileDeathBomb(groundPos, damage) {
+    if (!this.isClientReplica && !this._suppressFxBroadcast && this.onAttackFxBroadcast) {
+      this.onAttackFxBroadcast({
+        kind: 'VOLATILE',
+        ox: Number(groundPos.x.toFixed(2)),
+        oy: Number(groundPos.y.toFixed(2)),
+        oz: Number(groundPos.z.toFixed(2)),
+        damage,
+      });
+    }
+
     const fuseTime = ELITE_AFFIXES.VOLATILE.fuseTime;
     const blastRadius = ELITE_AFFIXES.VOLATILE.blastRadius;
     const group = new THREE.Group();
@@ -2593,6 +2865,19 @@ export class EnemyManager {
     maxRadius = 23.5,
     speed = 13.5
   ) {
+    if (!this.isClientReplica && !this._suppressFxBroadcast && this.onAttackFxBroadcast) {
+      this.onAttackFxBroadcast({
+        kind: 'RING',
+        ox: Number(origin.x.toFixed(2)),
+        oy: Number(origin.y.toFixed(2)),
+        oz: Number(origin.z.toFixed(2)),
+        damage,
+        colorHex,
+        maxRadius,
+        speed,
+      });
+    }
+
     const geom = new THREE.TorusGeometry(1.0, 0.14, 8, 36);
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex),
@@ -2613,11 +2898,27 @@ export class EnemyManager {
       maxRadius,
       speed,
       damage,
-      hitPlayer: maxRadius <= 4.2,
+      hitPlayer: maxRadius <= 4.2 && !this.isClientReplica,
     });
   }
 
   spawnEnemyProjectile(origin, targetPos, speed, damage, colorHex, size = 0.16) {
+    if (!this.isClientReplica && !this._suppressFxBroadcast && this.onAttackFxBroadcast) {
+      this.onAttackFxBroadcast({
+        kind: 'PROJ',
+        ox: Number(origin.x.toFixed(2)),
+        oy: Number(origin.y.toFixed(2)),
+        oz: Number(origin.z.toFixed(2)),
+        tx: Number(targetPos.x.toFixed(2)),
+        ty: Number(targetPos.y.toFixed(2)),
+        tz: Number(targetPos.z.toFixed(2)),
+        speed: Number(speed.toFixed(2)),
+        damage,
+        colorHex,
+        size,
+      });
+    }
+
     const dir = new THREE.Vector3().subVectors(targetPos, origin).normalize();
     const mat = new THREE.MeshBasicMaterial({
       color: new THREE.Color(colorHex),
@@ -2760,6 +3061,29 @@ export class EnemyManager {
     enemy.dispose();
     this.audio.playShoot('scatter');
 
+    if (!this.isClientReplica && this.onAuthoritativeKillBroadcast) {
+      this.onAuthoritativeKillBroadcast({
+        netId: enemy.netId,
+        pos: {
+          x: Number(dropPos.x.toFixed(2)),
+          y: Number(dropPos.y.toFixed(2)),
+          z: Number(dropPos.z.toFixed(2)),
+        },
+        centerPos: {
+          x: Number(center.x.toFixed(2)),
+          y: Number(center.y.toFixed(2)),
+          z: Number(center.z.toFixed(2)),
+        },
+        isElite,
+        isBoss,
+        wasChilled,
+        depth: enemy.depth,
+        enemyType: enemy.type,
+        affixId: enemy.affixId,
+        accent,
+      });
+    }
+
     if (this.onEnemyKilledCallback) {
       this.onEnemyKilledCallback({
         position: dropPos,
@@ -2770,6 +3094,293 @@ export class EnemyManager {
         depth: enemy.depth,
         enemyType: enemy.type,
         affixId: enemy.affixId,
+      });
+    }
+  }
+
+  /**
+   * Serializes authoritative enemy & Boss state on Host (~20Hz) for connected Clients.
+   */
+  serializeSyncSnapshot() {
+    return {
+      depth: this._waveContext.depth,
+      biomeAccent: this._waveContext.biomeAccent,
+      currentWave: this._currentWave,
+      totalWaves: this._totalWaves,
+      pendingWave2Count: this._pendingWave2Specs.length,
+      boss: this.getActiveBoss(),
+      enemies: this.enemies
+        .filter((e) => e && !e.dead)
+        .map((e) => ({
+          id: e.netId,
+          t: e.type,
+          af: e.affixId,
+          oc: e.isOverclocked ? 1 : 0,
+          x: Number(e.position.x.toFixed(2)),
+          y: Number(e.position.y.toFixed(2)),
+          z: Number(e.position.z.toFixed(2)),
+          ry: Number(e.root.rotation.y.toFixed(2)),
+          hp: e.hp,
+          mhp: e.maxHp,
+          sh: e.affixShield,
+          msh: e.maxAffixShield,
+          wi: Number(e.warpInTimer.toFixed(2)),
+          ag: e.aegisProtectedTimer > 0 ? 1 : 0,
+          at: e._activeTetherAllyId || null,
+          st: Number((e.slamTelegraphTimer || 0).toFixed(2)),
+          py: e.isBoss
+            ? e.pylons.map((p) => ({
+                id: p.netId,
+                hp: p.hp,
+                mhp: p.maxHp,
+                d: p.dead ? 1 : 0,
+              }))
+            : undefined,
+        })),
+    };
+  }
+
+  /**
+   * Reconciles a Host `ENEMY_SYNC` / `BOSS_SYNC` snapshot on a connected Client.
+   */
+  applyHostSyncSnapshot(snap) {
+    if (!snap || !Array.isArray(snap.enemies)) return;
+    this.isClientReplica = true;
+    this._waveContext.depth = snap.depth || this._waveContext.depth || 1;
+    this._waveContext.biomeAccent = snap.biomeAccent || this._waveContext.biomeAccent;
+    this._currentWave = snap.currentWave || 1;
+    this._totalWaves = snap.totalWaves || 1;
+    this._remotePendingWave2Count = snap.pendingWave2Count || 0;
+
+    const liveIds = new Set();
+
+    for (const item of snap.enemies) {
+      if (!item || !item.id || this._recentlyKilledIds.has(item.id)) continue;
+      liveIds.add(item.id);
+
+      let enemy = this.enemies.find((e) => e.netId === item.id);
+      if (!enemy) {
+        const spawnPos = new THREE.Vector3(item.x || 0, item.y || 0, item.z || 0);
+        enemy = new VoxelEnemy(
+          this,
+          item.t,
+          this._waveContext.depth,
+          spawnPos,
+          this._waveContext.biomeAccent,
+          item.af || null,
+          { netId: item.id }
+        );
+        enemy.root.rotation.y = item.ry || 0;
+        enemy._netTargetYaw = item.ry || 0;
+        enemy.warpInTimer = typeof item.wi === 'number' ? item.wi : 0;
+        this.enemies.push(enemy);
+        if (enemy.warpInTimer > 0.15) {
+          const beamHex = enemy.affix ? enemy.affix.color : enemy.accentHex;
+          this.spawnWarpInBeam(spawnPos, beamHex, Math.max(3.8, enemy.height + 1.8));
+        }
+      }
+
+      enemy._netTargetPos.set(item.x || 0, item.y || 0, item.z || 0);
+      enemy._netTargetYaw = item.ry || 0;
+      enemy.maxHp = item.mhp || enemy.maxHp;
+      const hpChanged = enemy.hp !== item.hp || enemy.affixShield !== (item.sh || 0);
+      enemy.hp = typeof item.hp === 'number' ? item.hp : enemy.hp;
+      enemy.maxAffixShield = item.msh || enemy.maxAffixShield;
+      enemy.affixShield = typeof item.sh === 'number' ? item.sh : enemy.affixShield;
+      if (enemy.affixShield <= 0 && enemy.affixShieldShell) {
+        enemy.affixShieldShell.visible = false;
+      }
+      enemy.aegisProtectedTimer = item.ag ? 0.3 : 0;
+      enemy._netTetherTargetId = item.at || null;
+      enemy.slamTelegraphTimer = item.st || 0;
+
+      if (item.oc && !enemy.isOverclocked) {
+        enemy.applyOverclock();
+      }
+
+      if (hpChanged && !enemy.isBoss) {
+        if (enemy.hp < enemy.maxHp || (enemy.maxAffixShield > 0 && enemy.affixShield < enemy.maxAffixShield)) {
+          enemy.hudSprite.visible = true;
+        }
+        enemy._redrawHpBar();
+      }
+
+      if (enemy.isBoss && Array.isArray(item.py)) {
+        for (const pSnap of item.py) {
+          const pylon = enemy.pylons.find((p) => p.netId === pSnap.id);
+          if (!pylon) continue;
+          if (pSnap.d && !pylon.dead) {
+            pylon.dead = true;
+            const burstCenter = pylon.getCenterWorldPos();
+            this.spawnRigShatter(pylon.rig, 0.2, burstCenter, 10, false);
+            this.spawnShatterBurst(burstCenter, 0.2, '#00f2ff', 8);
+            this.audio.playCryoShatter();
+            pylon.dispose();
+            enemy.onPylonDestroyed();
+          } else if (!pylon.dead) {
+            pylon.maxHp = pSnap.mhp || pylon.maxHp;
+            if (pylon.hp !== pSnap.hp) {
+              pylon.hp = pSnap.hp;
+              pylon._redrawHpBar();
+            }
+          }
+        }
+      }
+    }
+
+    for (let i = this.enemies.length - 1; i >= 0; i--) {
+      const existing = this.enemies[i];
+      if (!liveIds.has(existing.netId)) {
+        existing.dispose();
+        this.enemies.splice(i, 1);
+      }
+    }
+  }
+
+  /**
+   * Spawns a Host-broadcast enemy projectile, shockwave, mortar shell, or volatile bomb on a Client.
+   */
+  applyRemoteAttackFx(fx) {
+    if (!fx || !fx.kind) return;
+    this._suppressFxBroadcast = true;
+    try {
+      if (fx.kind === 'PROJ') {
+        this.spawnEnemyProjectile(
+          new THREE.Vector3(fx.ox, fx.oy, fx.oz),
+          new THREE.Vector3(fx.tx, fx.ty, fx.tz),
+          fx.speed || 20,
+          fx.damage || 12,
+          fx.colorHex || '#00f2ff',
+          fx.size || 0.16
+        );
+      } else if (fx.kind === 'RING') {
+        if (fx.maxRadius > 10) {
+          this.audio.playBossSlam();
+        } else {
+          this.audio.playLightning();
+        }
+        this.spawnShockwaveRing(
+          new THREE.Vector3(fx.ox, fx.oy, fx.oz),
+          fx.damage || 18,
+          fx.colorHex || '#ff3d57',
+          fx.maxRadius || 23.5,
+          fx.speed || 13.5
+        );
+      } else if (fx.kind === 'MORTAR') {
+        this.spawnMortarShell(
+          new THREE.Vector3(fx.sx, fx.sy, fx.sz),
+          new THREE.Vector3(fx.tx, fx.ty, fx.tz),
+          fx.damage || 22,
+          fx.duration || 1.2
+        );
+      } else if (fx.kind === 'VOLATILE') {
+        this.spawnVolatileDeathBomb(
+          new THREE.Vector3(fx.ox, fx.oy, fx.oz),
+          fx.damage || 26
+        );
+      }
+    } finally {
+      this._suppressFxBroadcast = false;
+    }
+  }
+
+  /**
+   * Resolves a remote Client's `ENEMY_DAMAGE` hit claim authoritatively on the Host.
+   */
+  applyAuthoritativeDamageClaim(claim) {
+    if (!claim || !claim.targetId || this.isClientReplica) {
+      return { hit: false, killed: false, damage: 0 };
+    }
+
+    let target = this.enemies.find((e) => e && !e.dead && e.netId === claim.targetId);
+    if (!target) {
+      for (const e of this.enemies) {
+        if (e && e.isBoss && Array.isArray(e.pylons)) {
+          const pylon = e.pylons.find((p) => p && !p.dead && p.netId === claim.targetId);
+          if (pylon) {
+            target = pylon;
+            break;
+          }
+        }
+      }
+    }
+
+    if (!target || target.dead) {
+      return { hit: false, killed: false, damage: 0 };
+    }
+
+    const srcVec = claim.sourcePos
+      ? new THREE.Vector3(claim.sourcePos.x || 0, claim.sourcePos.y || 0, claim.sourcePos.z || 0)
+      : null;
+
+    const res = target.takeDamage(Math.max(1, Number(claim.amount) || 1), claim.element || 'KINETIC', {
+      isAoE: Boolean(claim.isAoE),
+      sourcePos: srcVec,
+    });
+    this.harvestDeadEnemies();
+    return {
+      hit: true,
+      killed: Boolean(res && res.killed),
+      damage: (res && res.damage) || 0,
+    };
+  }
+
+  /**
+   * Handles an authoritative `ENEMY_KILLED` broadcast on a Client: shatters the replica rig
+   * and triggers personal instanced local loot roll (`onEnemyKilledCallback`).
+   */
+  applyRemoteKill(killPacket) {
+    if (!killPacket || !killPacket.netId) return;
+    if (this._recentlyKilledIds.has(killPacket.netId)) return;
+    this._recentlyKilledIds.add(killPacket.netId);
+
+    const dropPos = new THREE.Vector3(
+      killPacket.pos?.x || 0,
+      killPacket.pos?.y || 0,
+      killPacket.pos?.z || 0
+    );
+    const center = new THREE.Vector3(
+      killPacket.centerPos?.x || dropPos.x,
+      killPacket.centerPos?.y || dropPos.y + 1.0,
+      killPacket.centerPos?.z || dropPos.z
+    );
+    const isElite = Boolean(killPacket.isElite);
+    const isBoss = Boolean(killPacket.isBoss);
+    const accent = killPacket.accent || '#00f2ff';
+
+    const idx = this.enemies.findIndex((e) => e.netId === killPacket.netId);
+    if (idx !== -1) {
+      const enemy = this.enemies[idx];
+      this.enemies.splice(idx, 1);
+      this.spawnRigShatter(
+        enemy.rig,
+        dropPos.y,
+        center,
+        isBoss ? 30 : isElite ? 22 : 14,
+        isBoss || isElite
+      );
+      enemy.dispose();
+    }
+
+    this.spawnShatterBurst(
+      center,
+      dropPos.y,
+      accent,
+      isBoss ? 12 : isElite ? 8 : 6,
+      isBoss || isElite
+    );
+    this.audio.playShoot('scatter');
+
+    if (this.onEnemyKilledCallback) {
+      this.onEnemyKilledCallback({
+        position: dropPos,
+        centerPos: center,
+        isElite,
+        isBoss,
+        wasChilled: Boolean(killPacket.wasChilled),
+        depth: killPacket.depth || this._waveContext.depth || 1,
+        enemyType: killPacket.enemyType || 'HOVER_DRONE',
+        affixId: killPacket.affixId || null,
       });
     }
   }
@@ -2787,21 +3398,30 @@ export class EnemyManager {
     if (!combat || combat.isDead) return;
     const playerPos = combat.position;
 
-    for (let i = this.enemies.length - 1; i >= 0; i--) {
-      if (combat.isDead || i >= this.enemies.length) return;
-      const e = this.enemies[i];
-      if (!e) continue;
-
-      if (e.dead) {
-        this.handleEnemyKilled(e);
-      } else {
-        e.update(dt, elapsed, playerPos, combat);
-        if (combat.isDead) return;
+    if (this.isClientReplica) {
+      for (let i = this.enemies.length - 1; i >= 0; i--) {
+        const e = this.enemies[i];
+        if (e && !e.dead) {
+          e.updateReplica(dt, elapsed);
+        }
       }
-    }
+    } else {
+      for (let i = this.enemies.length - 1; i >= 0; i--) {
+        if (combat.isDead || i >= this.enemies.length) return;
+        const e = this.enemies[i];
+        if (!e) continue;
 
-    this.harvestDeadEnemies();
-    this._triggerStaggeredWave2IfReady(playerPos);
+        if (e.dead) {
+          this.handleEnemyKilled(e);
+        } else {
+          e.update(dt, elapsed, playerPos, combat);
+          if (combat.isDead) return;
+        }
+      }
+
+      this.harvestDeadEnemies();
+      this._triggerStaggeredWave2IfReady(playerPos);
+    }
 
     for (let i = this.warpBeams.length - 1; i >= 0; i--) {
       const wb = this.warpBeams[i];

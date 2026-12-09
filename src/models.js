@@ -38,6 +38,7 @@ export const RIG_KINDS = Object.freeze({
   FORGE_ANVIL: 'FORGE_ANVIL',
   RIFT_PORTAL: 'RIFT_PORTAL',
   LIGHT_BEAM: 'LIGHT_BEAM',
+  PLAYER_AVATAR: 'PLAYER_AVATAR',
 });
 
 const TAU = Math.PI * 2;
@@ -1424,6 +1425,19 @@ export function buildVendorTerminalRig(kind, mats) {
       p.castShadow = false;
       rig.parts.push(p);
     }
+  } else if (kind === 'COOP') {
+    const icon = piv(rig, iconRoot, 'icon', 0, 0, 0);
+    // Twin linked Breacher visor nodes + orbiting squad ring
+    for (const side of [-1, 1]) {
+      part(rig, icon, 0.28, 0.28, 0.28, side * 0.34, 0.14, 0, m.holo, { shadow: false, noHit: true });
+      part(rig, icon, 0.22, 0.08, 0.31, side * 0.34, 0.16, 0.02, m.core, { shadow: false, noHit: true });
+      part(rig, icon, 0.36, 0.34, 0.22, side * 0.34, -0.22, 0, m.holoAlt || m.holo, { shadow: false, noHit: true });
+    }
+    part(rig, icon, 0.42, 0.06, 0.06, 0, 0.14, 0, m.core, { shadow: false, noHit: true });
+    const ring = piv(rig, icon, 'ring', 0, -0.04, 0);
+    ring.rotation.x = Math.PI * 0.5;
+    setRest(ring);
+    voxelRing(rig, ring, 0.82, 0.05, 0.05, 16, m.core, m.holo, { noHit: true, fill: 0.65 });
   } else {
     buildNeuralIcon(rig, iconRoot, m.holo, m.holoAlt || m.holo, m.core);
   }
@@ -2106,6 +2120,54 @@ function animBeam(rig, s, dt, time) {
   updateMotes(rig, dt);
 }
 
+function animPlayerAvatar(rig, s, dt, time) {
+  const a = rig.anim;
+  const p = rig.pivots;
+  const isDowned = Boolean(s.downed);
+  const isDashing = Boolean(s.isDashing);
+  const pitch = THREE.MathUtils.clamp(s.aimPitch ?? 0, -0.95, 0.95);
+
+  const w = walkGait(
+    rig,
+    { ...s, moveSpeed: isDowned ? (s.moveSpeed ?? 0) * 0.35 : s.moveSpeed ?? 0 },
+    dt,
+    isDashing ? 16 : 10.5
+  );
+  const ph = a.phase;
+
+  // Smooth kneel/crawl posture when DOWNED vs upright Breacher combat stance
+  a.extra.downBlend = damp(a.extra.downBlend ?? 0, isDowned ? 1 : 0, 10, dt);
+  const db = a.extra.downBlend;
+
+  const bob = Math.abs(Math.sin(ph)) * 0.045 * w * (1 - db);
+  p.hips.position.y = THREE.MathUtils.lerp(0.92 + bob, 0.46, db);
+
+  if (db > 0.5) {
+    p.hipL.rotation.x = damp(p.hipL.rotation.x, 1.05, 10, dt);
+    p.kneeL.rotation.x = damp(p.kneeL.rotation.x, -1.35, 10, dt);
+    p.hipR.rotation.x = damp(p.hipR.rotation.x, -0.35, 10, dt);
+    p.kneeR.rotation.x = damp(p.kneeR.rotation.x, -1.25, 10, dt);
+  } else {
+    p.hipL.rotation.x = Math.sin(ph) * 0.52 * w;
+    p.hipR.rotation.x = Math.sin(ph + Math.PI) * 0.52 * w;
+    p.kneeL.rotation.x = -Math.max(0, Math.sin(ph + Math.PI * 0.5)) * 0.58 * w;
+    p.kneeR.rotation.x = -Math.max(0, Math.sin(ph + Math.PI * 1.5)) * 0.58 * w;
+  }
+
+  const dashLean = isDashing ? -0.24 : 0;
+  p.torso.rotation.x = damp(p.torso.rotation.x, dashLean - db * 0.48 + pitch * 0.18, 12, dt);
+  p.torso.rotation.y = Math.sin(ph) * 0.05 * w * (1 - db);
+
+  p.head.rotation.x = damp(p.head.rotation.x, pitch * 0.68 + db * 0.25, 14, dt);
+  p.head.rotation.y = Math.sin(time * 1.2 + a.seed) * 0.04 * (1 - w);
+
+  const armAim = isDowned ? -0.45 : pitch * 0.82 + a.kick * 0.22;
+  p.gunArms.rotation.x = damp(p.gunArms.rotation.x, armAim, 16, dt);
+  p.gunArms.position.z = a.kick * 0.06;
+
+  pulseCores(rig, isDashing ? 1.65 : isDowned ? 0.55 + Math.sin(time * 7) * 0.25 : 1.0 + a.kick * 0.45);
+}
+
 const ANIMATORS = {
   HOVER_DRONE: animDrone,
   SLAG_BOMBARDIER: animDrone,
@@ -2124,6 +2186,7 @@ const ANIMATORS = {
   FORGE_ANVIL: animForge,
   VENDOR_TERMINAL: animTerminal,
   LIGHT_BEAM: animBeam,
+  PLAYER_AVATAR: animPlayerAvatar,
 };
 
 /**
@@ -2131,7 +2194,7 @@ const ANIMATORS = {
  * state: {
  *   time, moveSpeed (0..1+), strafe (-1..1), telegraph (0..1), fireImpulse (one-frame 0..1),
  *   slamImpulse (bool), hitJolt, aimPitch, slowMult, reload (0..1 or -1), blink (0..1),
- *   active (portals/forge), hitImpulse (dummies)
+ *   active (portals/forge), hitImpulse (dummies), isDashing, downed
  * }
  */
 export function animateRig(rig, state = {}, dt = 1 / 60) {
@@ -2147,3 +2210,298 @@ export function animateRig(rig, state = {}, dt = 1 / 60) {
   const fn = ANIMATORS[rig.kind];
   if (fn) fn(rig, s, step, time);
 }
+
+// ---------------------------------------------------------------------------
+// 3RD-PERSON CO-OP BREACHER PLAYER AVATAR RIG (Phase 5)
+// ---------------------------------------------------------------------------
+
+const AVATAR_WEAPONS = ['PULSE_RIFLE', 'ARC_SCATTERGUN', 'RAIL_REVOLVER'];
+
+/**
+ * Builds a detailed 3D cyber-voxel Breacher character model for remote co-op teammates:
+ * - Articulated walking legs, armored torso + dorsal dash thrusters, glowing visor helmet,
+ *   and held 3D voxel weapon (`PULSE_RIFLE` | `ARC_SCATTERGUN` | `RAIL_REVOLVER`) facing `-Z`.
+ * - Includes floating overhead Nameplate + Shield/HP bar sprite and 3.0m 3D Downed/Revive ring.
+ */
+export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE_RIFLE') {
+  const carbon = createCarbonMaterial(0x1b2230);
+  const gunmetal = createGunmetalMaterial(0x637089);
+  const trim = createTrimMaterial(accentColor, 0.9, accentColor);
+  const visor = createCoreMaterial(accentColor, 2.05);
+  const core = createCoreMaterial(accentColor, 1.75);
+  const glove = createCarbonMaterial(0x131720);
+
+  const mats = { carbon, gunmetal, trim, visor, core, glove };
+  const rig = makeRig(RIG_KINDS.PLAYER_AVATAR, mats);
+  rig.ownedMaterials.push(carbon, gunmetal, trim, visor, core, glove);
+
+  // Pelvis & Articulated Armored Walking Legs (facing local -Z to match camera yaw)
+  const hips = piv(rig, rig.root, 'hips', 0, 0.92, 0);
+  part(rig, hips, 0.46, 0.18, 0.28, 0, 0, 0, carbon);
+  part(rig, hips, 0.24, 0.14, 0.31, 0, -0.02, 0, gunmetal);
+
+  for (const side of [-1, 1]) {
+    const tag = side < 0 ? 'L' : 'R';
+    const hip = piv(rig, hips, `hip${tag}`, side * 0.16, -0.06, 0);
+    part(rig, hip, 0.18, 0.42, 0.2, 0, -0.2, 0, gunmetal);
+    part(rig, hip, 0.2, 0.12, 0.22, 0, -0.38, -0.02, carbon);
+    part(rig, hip, 0.08, 0.08, 0.04, 0, -0.38, -0.13, trim, { shadow: false });
+
+    const knee = piv(rig, hip, `knee${tag}`, 0, -0.42, 0);
+    part(rig, knee, 0.16, 0.38, 0.18, 0, -0.19, 0, carbon);
+    part(rig, knee, 0.18, 0.22, 0.2, 0, -0.24, 0.01, gunmetal);
+    // Chunky Breacher Boot extending slightly toward -Z
+    part(rig, knee, 0.2, 0.12, 0.3, 0, -0.4, -0.04, glove);
+    part(rig, knee, 0.18, 0.04, 0.06, 0, -0.36, -0.19, trim, { shadow: false });
+  }
+
+  // Armored Breacher Torso, Chest Reactor Core, Stepped Pauldrons & Dorsal Thruster Pack
+  const torso = piv(rig, hips, 'torso', 0, 0.08, 0);
+  part(rig, torso, 0.44, 0.22, 0.26, 0, 0.12, 0, carbon);
+  part(rig, torso, 0.56, 0.42, 0.34, 0, 0.42, 0, gunmetal);
+  part(rig, torso, 0.44, 0.26, 0.06, 0, 0.44, -0.18, carbon);
+  // Glowing front chest reactor cell & collar trim
+  part(rig, torso, 0.18, 0.14, 0.06, 0, 0.44, -0.2, core, { shadow: false });
+  part(rig, torso, 0.52, 0.06, 0.32, 0, 0.64, 0, trim);
+
+  // Dorsal Exo-Dash Jump Pack
+  part(rig, torso, 0.38, 0.38, 0.16, 0, 0.42, 0.22, carbon);
+  part(rig, torso, 0.32, 0.12, 0.18, 0, 0.54, 0.23, gunmetal);
+  for (const side of [-1, 1]) {
+    part(rig, torso, 0.1, 0.16, 0.1, side * 0.11, 0.24, 0.26, gunmetal);
+    part(rig, torso, 0.08, 0.06, 0.08, side * 0.11, 0.15, 0.26, core, { shadow: false });
+    // Stepped Shoulder Pauldrons
+    part(rig, torso, 0.22, 0.2, 0.32, side * 0.38, 0.54, 0, gunmetal);
+    part(rig, torso, 0.24, 0.05, 0.34, side * 0.38, 0.65, 0, trim, { shadow: false });
+  }
+
+  // Tactical Breacher Helmet & Glowing Panoramic Visor (facing -Z)
+  const head = piv(rig, torso, 'head', 0, 0.72, 0);
+  part(rig, head, 0.18, 0.1, 0.18, 0, 0.04, 0, carbon);
+  part(rig, head, 0.34, 0.32, 0.36, 0, 0.22, 0, gunmetal);
+  part(rig, head, 0.36, 0.08, 0.38, 0, 0.36, 0, carbon);
+  // Glowing Panoramic Visor across -Z helmet face
+  part(rig, head, 0.28, 0.11, 0.05, 0, 0.22, -0.18, visor, { shadow: false });
+  for (const side of [-1, 1]) {
+    part(rig, head, 0.06, 0.14, 0.14, side * 0.19, 0.22, 0.02, carbon);
+  }
+  // Right-side comms whip antenna
+  part(rig, head, 0.03, 0.24, 0.03, 0.17, 0.46, 0.1, gunmetal, { shadow: false });
+  part(rig, head, 0.05, 0.05, 0.05, 0.17, 0.58, 0.1, core, { shadow: false });
+
+  // Dual Arms & Held 3D Weapon Mount (pitches cleanly with remote player's aimPitch)
+  const gunArms = piv(rig, torso, 'gunArms', 0, 0.48, 0);
+  // Right firing arm
+  part(rig, gunArms, 0.14, 0.28, 0.14, 0.34, -0.12, -0.04, carbon, { rx: 0.55 });
+  part(rig, gunArms, 0.13, 0.13, 0.26, 0.26, -0.18, -0.24, glove, { ry: 0.18 });
+  // Left support arm reaching across to barrel shroud
+  part(rig, gunArms, 0.14, 0.28, 0.14, -0.34, -0.12, -0.06, carbon, { rx: 0.65 });
+  part(rig, gunArms, 0.13, 0.13, 0.32, -0.14, -0.18, -0.34, glove, { ry: -0.38 });
+
+  attachContact(rig, 0.72, accentColor, 0.52);
+  rig.meta.coreMats.push(core, visor);
+  finalizeRig(rig);
+
+  // Attach swappable 3rd-person weapon rigs onto gunArms
+  const weaponMats = createViewmodelMaterials();
+  weaponMats.core.color.set(accentColor);
+  weaponMats.core.emissive.set(accentColor);
+  const weaponMount = new THREE.Group();
+  weaponMount.position.set(0.18, -0.14, -0.38);
+  weaponMount.scale.setScalar(1.52);
+  gunArms.add(weaponMount);
+
+  const weaponRigs = {};
+  for (const arch of AVATAR_WEAPONS) {
+    const wRig = buildWeaponRig(arch, weaponMats, { withHand: false });
+    wRig.root.visible = false;
+    weaponMount.add(wRig.root);
+    weaponRigs[arch] = wRig;
+  }
+
+  const muzzleTip = new THREE.Object3D();
+  muzzleTip.position.set(0, 0.025, -0.58);
+  weaponMount.add(muzzleTip);
+
+  // 3.0m Co-op Downed / Revive Floor Ring (hidden unless downed === true)
+  const reviveGroup = new THREE.Group();
+  reviveGroup.position.y = 0.06;
+  reviveGroup.visible = false;
+  rig.root.add(reviveGroup);
+
+  const revOuterGeom = new THREE.RingGeometry(2.82, 3.0, 36);
+  const revOuterMat = new THREE.MeshBasicMaterial({
+    color: 0xff5252,
+    transparent: true,
+    opacity: 0.85,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const revOuterMesh = new THREE.Mesh(revOuterGeom, revOuterMat);
+  revOuterMesh.rotation.x = Math.PI * 0.5;
+  reviveGroup.add(revOuterMesh);
+
+  const revFillGeom = new THREE.CircleGeometry(2.95, 36);
+  const revFillMat = new THREE.MeshBasicMaterial({
+    color: 0x00ff88,
+    transparent: true,
+    opacity: 0.28,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const revFillMesh = new THREE.Mesh(revFillGeom, revFillMat);
+  revFillMesh.rotation.x = Math.PI * 0.5;
+  revFillMesh.scale.setScalar(0.01);
+  reviveGroup.add(revFillMesh);
+
+  // Floating Nameplate + Shield/HP Bar Sprite
+  const hudCanvas = document.createElement('canvas');
+  hudCanvas.width = 288;
+  hudCanvas.height = 92;
+  const hudCtx = hudCanvas.getContext('2d');
+  const hudTex = new THREE.CanvasTexture(hudCanvas);
+  hudTex.colorSpace = THREE.SRGBColorSpace;
+  hudTex.minFilter = THREE.LinearFilter;
+  const hudMat = new THREE.SpriteMaterial({
+    map: hudTex,
+    transparent: true,
+    depthWrite: false,
+    depthTest: false,
+  });
+  const hudSprite = new THREE.Sprite(hudMat);
+  hudSprite.renderOrder = 950;
+  hudSprite.position.set(0, 2.34, 0);
+  hudSprite.scale.set(2.15, 0.68, 1);
+  rig.root.add(hudSprite);
+
+  let currentWeaponId = '';
+  let lastHudSignature = '';
+
+  const setWeapon = (nextWeaponId = 'PULSE_RIFLE') => {
+    const resolved = AVATAR_WEAPONS.includes(nextWeaponId) ? nextWeaponId : 'PULSE_RIFLE';
+    if (resolved === currentWeaponId) return;
+    currentWeaponId = resolved;
+    for (const arch of AVATAR_WEAPONS) {
+      weaponRigs[arch].root.visible = arch === resolved;
+    }
+  };
+
+  const setElementTint = (hex = accentColor) => {
+    if (!hex) return;
+    weaponMats.core.color.set(hex);
+    weaponMats.core.emissive.set(hex);
+    core.color.set(hex);
+    core.emissive.set(hex);
+  };
+
+  const updateHud = ({
+    name = 'BREACHER',
+    hp = 100,
+    maxHp = 100,
+    shield = 75,
+    maxShield = 75,
+    downed = false,
+    reviveProgress = 0,
+    isHost = false,
+  } = {}) => {
+    const cleanHp = Math.max(0, Math.ceil(hp));
+    const cleanShield = Math.max(0, Math.ceil(shield));
+    const revPct = Math.round(clamp01(reviveProgress) * 100);
+    const sig = `${name}|${cleanHp}/${maxHp}|${cleanShield}/${maxShield}|${downed ? 1 : 0}|${revPct}|${isHost ? 1 : 0}`;
+    if (sig === lastHudSignature) return;
+    lastHudSignature = sig;
+
+    const w = hudCanvas.width;
+    const h = hudCanvas.height;
+    hudCtx.clearRect(0, 0, w, h);
+
+    hudCtx.fillStyle = 'rgba(7, 12, 22, 0.88)';
+    hudCtx.fillRect(8, 8, w - 16, h - 16);
+    hudCtx.strokeStyle = downed ? '#ff5252' : accentColor;
+    hudCtx.lineWidth = 2.5;
+    hudCtx.strokeRect(8, 8, w - 16, h - 16);
+
+    hudCtx.textAlign = 'center';
+    hudCtx.font = '700 17px "Chakra Petch", sans-serif';
+    hudCtx.fillStyle = downed ? '#ff8a80' : '#eef6ff';
+    const crown = isHost ? '★ ' : '';
+    const statusTag = downed
+      ? revPct > 0
+        ? ` [REVIVING ${revPct}%]`
+        : ' [DOWNED]'
+      : '';
+    hudCtx.fillText(`${crown}${String(name).slice(0, 14).toUpperCase()}${statusTag}`, w * 0.5, 29);
+
+    const bx = 20;
+    const bw = w - 40;
+
+    // Shield bar
+    const sPct = maxShield > 0 ? clamp01(cleanShield / maxShield) : 0;
+    hudCtx.fillStyle = 'rgba(41, 182, 246, 0.18)';
+    hudCtx.fillRect(bx, 43, bw, 11);
+    hudCtx.fillStyle = '#29b6f6';
+    hudCtx.fillRect(bx, 43, bw * sPct, 11);
+
+    // HP / Revive progress bar
+    const hPct = downed
+      ? clamp01(reviveProgress)
+      : maxHp > 0
+      ? clamp01(cleanHp / maxHp)
+      : 0;
+    hudCtx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+    hudCtx.fillRect(bx, 60, bw, 14);
+    hudCtx.fillStyle = downed ? '#ffb800' : '#00ff88';
+    hudCtx.fillRect(bx, 60, bw * hPct, 14);
+
+    hudTex.needsUpdate = true;
+  };
+
+  setWeapon(weaponId);
+  updateHud({ name: 'BREACHER' });
+
+  return {
+    root: rig.root,
+    rig,
+    muzzleTip,
+    reviveGroup,
+    setWeapon,
+    setElementTint,
+    updateHud,
+    getMuzzleWorldPos(out = new THREE.Vector3()) {
+      rig.root.updateMatrixWorld(true);
+      return muzzleTip.getWorldPosition(out);
+    },
+    update(state = {}, dt = 1 / 60) {
+      animateRig(rig, state, dt);
+      const isDowned = Boolean(state.downed);
+      reviveGroup.visible = isDowned;
+      if (isDowned) {
+        const prog = clamp01(state.reviveProgress ?? 0);
+        const t = state.time ?? rig.anim.t;
+        revOuterMat.color.setHex(prog > 0.01 ? 0x00ff88 : 0xff5252);
+        revOuterMat.opacity = 0.55 + Math.sin(t * 7.5) * 0.3;
+        revFillMesh.visible = prog > 0.01;
+        revFillMesh.scale.setScalar(Math.max(0.02, prog));
+        hudSprite.position.y = 1.78;
+      } else {
+        hudSprite.position.y = 2.34;
+      }
+    },
+    dispose() {
+      for (const arch of AVATAR_WEAPONS) {
+        disposeRig(weaponRigs[arch]);
+      }
+      for (const m of Object.values(weaponMats)) {
+        if (m && typeof m.dispose === 'function') m.dispose();
+      }
+      revOuterGeom.dispose();
+      revOuterMat.dispose();
+      revFillGeom.dispose();
+      revFillMat.dispose();
+      hudTex.dispose();
+      hudMat.dispose();
+      disposeRig(rig);
+    },
+  };
+}
+

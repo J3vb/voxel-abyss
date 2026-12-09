@@ -632,8 +632,15 @@ kbd {
 .hud {
   position: fixed;
   inset: 0;
-  z-index: 10;
   pointer-events: none;
+}
+
+.hud > * {
+  z-index: 10;
+}
+
+.hud > .hud-top-right {
+  z-index: 32;
 }
 
 .hud-top-left {
@@ -1606,13 +1613,381 @@ kbd {
   color: var(--chip-color, var(--neon-cyan));
 }
 
+/* ==========================================================================
+   Phase 5: 2–4 Player Squad Co-op Modal, HUD Pill, Roster & Revive Banner
+   ========================================================================== */
+
+.coop-window {
+  width: min(820px, 95vw);
+}
+
+.coop-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.15rem;
+}
+
+.coop-callsign-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  background: rgba(14, 21, 34, 0.85);
+  border: 1px solid rgba(0, 242, 255, 0.2);
+  padding: 0.72rem 0.95rem;
+}
+
+.coop-callsign-row .section-heading {
+  margin: 0;
+}
+
+.coop-text-input {
+  background: rgba(6, 10, 18, 0.95);
+  border: 1px solid rgba(0, 242, 255, 0.35);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.86rem;
+  font-weight: 700;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  padding: 0.48rem 0.75rem;
+  outline: none;
+  user-select: text;
+  -webkit-user-select: text;
+  transition: border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.coop-text-input:focus {
+  border-color: var(--neon-cyan);
+  box-shadow: 0 0 14px rgba(0, 242, 255, 0.25);
+}
+
+.coop-actions-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+}
+
+.coop-action-card {
+  background: var(--card-surface);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-top: 2px solid var(--neon-cyan);
+  padding: 1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.78rem;
+}
+
+.coop-card-desc {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  color: var(--text-muted);
+  line-height: 1.45;
+  margin: 0;
+}
+
+.coop-card-desc code {
+  color: var(--neon-cyan);
+  background: rgba(0, 242, 255, 0.1);
+  padding: 0.08rem 0.3rem;
+}
+
+.coop-primary-btn {
+  padding: 0.62rem 0.9rem;
+  font-size: 0.78rem;
+  border-color: var(--neon-cyan);
+  color: var(--neon-cyan);
+  background: rgba(0, 242, 255, 0.12);
+}
+
+.coop-primary-btn:hover:not(:disabled) {
+  background: rgba(0, 242, 255, 0.24);
+}
+
+.coop-active-room-box {
+  background: rgba(6, 12, 22, 0.92);
+  border: 1px solid rgba(0, 255, 136, 0.4);
+  padding: 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+}
+
+.coop-code-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.coop-code-label {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  letter-spacing: 0.12em;
+  color: var(--text-muted);
+}
+
+.coop-code-badge {
+  font-family: var(--font-mono);
+  font-size: 1.38rem;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: var(--emerald-green);
+  text-shadow: 0 0 12px rgba(0, 255, 136, 0.35);
+}
+
+.coop-share-btns {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.coop-share-btns .cyber-action-btn {
+  flex: 1;
+}
+
+.coop-join-row {
+  display: flex;
+  gap: 0.55rem;
+  margin-top: auto;
+}
+
+.coop-code-input {
+  width: 112px;
+  text-align: center;
+  font-size: 1.05rem;
+  letter-spacing: 0.22em;
+}
+
+.coop-join-btn {
+  flex: 1;
+  padding: 0.55rem 0.85rem;
+  border-color: var(--emerald-green);
+  color: var(--emerald-green);
+  background: rgba(0, 255, 136, 0.1);
+}
+
+.coop-join-btn:hover:not(:disabled) {
+  background: rgba(0, 255, 136, 0.22);
+}
+
+.coop-roster-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 0.6rem;
+}
+
+.coop-roster-member {
+  background: rgba(14, 21, 34, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  border-left: 3px solid var(--member-accent, var(--neon-cyan));
+  padding: 0.58rem 0.78rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+}
+
+.coop-member-role {
+  font-size: 0.64rem;
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+}
+
+/* Top-Right HUD Co-op Status Pill & Quick Copy Link Button */
+.coop-hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  pointer-events: auto;
+}
+
+.coop-hud-btn,
+.coop-copy-mini-btn {
+  appearance: none;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.42rem;
+  padding: 0.36rem 0.64rem;
+  background: rgba(10, 16, 28, 0.88);
+  border: 1px solid rgba(0, 242, 255, 0.35);
+  color: var(--text-primary);
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  clip-path: polygon(0 0, calc(100% - 6px) 0, 100% 6px, 100% 100%, 0 100%);
+  transition: border-color 0.14s ease, background 0.14s ease;
+}
+
+.coop-hud-btn:hover,
+.coop-copy-mini-btn:hover {
+  border-color: var(--neon-cyan);
+  background: rgba(0, 242, 255, 0.16);
+}
+
+.coop-copy-mini-btn {
+  border-color: rgba(0, 255, 136, 0.5);
+  color: var(--emerald-green);
+}
+
+.coop-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #6f829e;
+  box-shadow: 0 0 6px rgba(111, 130, 158, 0.5);
+}
+
+.coop-status-dot.online {
+  background: var(--emerald-green);
+  box-shadow: 0 0 9px rgba(0, 255, 136, 0.85);
+}
+
+.coop-status-dot.connecting {
+  background: var(--cyber-gold);
+  box-shadow: 0 0 9px rgba(255, 184, 0, 0.85);
+}
+
+/* Top-Left HUD Squad Teammates Vitals Strip */
+.hud-squad-roster {
+  margin-top: 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 230px;
+}
+
+.squad-hud-card {
+  background: rgba(8, 13, 22, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  border-left: 3px solid var(--member-accent, var(--neon-cyan));
+  padding: 0.34rem 0.55rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+
+.squad-hud-top {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-family: var(--font-mono);
+  font-size: 0.64rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+}
+
+.squad-hud-tag {
+  font-size: 0.58rem;
+  padding: 0.06rem 0.3rem;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.squad-hud-tag.downed {
+  color: #ff5252;
+  background: rgba(255, 61, 87, 0.2);
+}
+
+.squad-hud-tag.ready {
+  color: var(--emerald-green);
+  background: rgba(0, 255, 136, 0.16);
+}
+
+.squad-hud-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.squad-mini-track {
+  height: 4px;
+  background: rgba(255, 255, 255, 0.1);
+  overflow: hidden;
+}
+
+.squad-mini-fill {
+  height: 100%;
+  transition: width 0.12s linear;
+}
+
+.squad-mini-fill.shield {
+  background: var(--neon-cyan);
+}
+
+.squad-mini-fill.hp {
+  background: var(--emerald-green);
+}
+
+.squad-mini-fill.hp.downed {
+  background: #ff3d57;
+}
+
+/* Center Co-op Downed / Revive Progress Banner & Draft Squad Wait Banner */
+.hud-revive-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 11.4rem;
+  transform: translateX(-50%);
+  width: min(360px, 86vw);
+  background: rgba(10, 14, 24, 0.94);
+  border: 1px solid #ff3d57;
+  padding: 0.55rem 0.85rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.38rem;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75);
+  z-index: 16;
+}
+
+.revive-banner-label {
+  font-family: var(--font-mono);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.09em;
+  text-align: center;
+  color: #ff6b81;
+}
+
+.revive-banner-track {
+  height: 7px;
+  background: rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.revive-banner-fill {
+  height: 100%;
+  background: var(--emerald-green);
+  transition: width 0.08s linear;
+}
+
+.hud-draft-wait-banner {
+  position: fixed;
+  left: 50%;
+  top: 6.2rem;
+  transform: translateX(-50%);
+  background: rgba(9, 15, 26, 0.93);
+  border: 1px solid var(--neon-cyan);
+  color: var(--neon-cyan);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.11em;
+  padding: 0.45rem 1.05rem;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.65);
+  z-index: 15;
+}
+
 .hidden {
   opacity: 0 !important;
   pointer-events: none !important;
 }
 
 @media (max-width: 900px) {
-  .armory-grid {
+  .armory-grid,
+  .coop-actions-grid,
+  .coop-roster-list {
     grid-template-columns: 1fr;
   }
 

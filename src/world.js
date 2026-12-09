@@ -40,6 +40,17 @@ import {
 
 const SURFACE_BUMP_SCALE = 0.03;
 
+export function createSeededRng(seedInt = 1337) {
+  let a = (Number(seedInt) >>> 0) || 1;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
 export function getBiomeKeyForDepth(depth = 1) {
   if (depth <= 3) return 'DATA_VAULT';
   if (depth <= 6) return 'ALIEN_SANCTUM';
@@ -196,6 +207,7 @@ export class VoxelWorld {
     // Phase 4 / 4.5: Cyber-Forge Pedestal, Overclock Pylon & Procedural Room Template state
     this.isCyberForgeActive = false;
     this.isCyberForgeClaimed = false;
+    this.areExitPortalsActive = false;
     this._cyberForgeController = null;
     this._exitPortalsController = [];
     this.hasOverclockPylon = false;
@@ -251,6 +263,7 @@ export class VoxelWorld {
     this._roomExitSpawned = false;
     this.isCyberForgeActive = false;
     this.isCyberForgeClaimed = false;
+    this.areExitPortalsActive = false;
     this._cyberForgeController = null;
     this._exitPortalsController = [];
     this.hasOverclockPylon = false;
@@ -993,7 +1006,7 @@ export class VoxelWorld {
    * 5 randomized architectural templates (`CENTRAL_CORE`, `TWIN_CATWALKS`,
    * `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`) with 16+ dynamic spawn nodes.
    */
-  loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null) {
+  loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null) {
     const cleanDepth = Math.max(1, Math.round(depth));
     const resolvedKey =
       biomeKeyOverride && BIOMES[biomeKeyOverride]
@@ -1005,19 +1018,28 @@ export class VoxelWorld {
     this.currentLayoutType = 'COMBAT';
     this.currentDepth = cleanDepth;
 
-    // Pick procedural room template (supports ?template=NAME override & avoids immediate repeats)
+    const resolvedSeed =
+      roomOptions && Number.isFinite(roomOptions.seed)
+        ? roomOptions.seed >>> 0
+        : ((Math.random() * 0x7fffffff) | 1) >>> 0;
+    this.currentRoomSeed = resolvedSeed;
+    const rng = createSeededRng(resolvedSeed);
+
+    // Pick procedural room template (supports roomOptions.template, ?template=NAME override & avoids repeats)
     const urlTemplate =
       typeof window !== 'undefined'
         ? new URLSearchParams(window.location.search).get('template')
         : null;
     let chosenTemplate = null;
-    if (templateOverride && ROOM_TEMPLATES.includes(templateOverride)) {
+    if (roomOptions && roomOptions.template && ROOM_TEMPLATES.includes(roomOptions.template)) {
+      chosenTemplate = roomOptions.template;
+    } else if (templateOverride && ROOM_TEMPLATES.includes(templateOverride)) {
       chosenTemplate = templateOverride;
     } else if (urlTemplate && ROOM_TEMPLATES.includes(urlTemplate.toUpperCase())) {
       chosenTemplate = urlTemplate.toUpperCase();
     } else {
       const pool = ROOM_TEMPLATES.filter((t) => t !== this._lastRoomTemplate);
-      chosenTemplate = pool[Math.floor(Math.random() * pool.length)] || ROOM_TEMPLATES[0];
+      chosenTemplate = pool[Math.floor(rng() * pool.length)] || ROOM_TEMPLATES[0];
     }
 
     this.currentRoomTemplate = chosenTemplate;
@@ -1081,7 +1103,8 @@ export class VoxelWorld {
       wallHeight,
       mats,
       isBossRoom,
-      biome
+      biome,
+      rng
     );
 
     // 5. Biome-Specific Architectural Setpieces
@@ -1092,11 +1115,15 @@ export class VoxelWorld {
       this._buildCentralReactorPillar(wallHeight, mats, suspendReactor);
     }
 
-    // 6. Phase 4: Optional Overclock Pylon (50% of non-boss rooms, near player entrance)
+    // 6. Phase 4 / 5: Optional Overclock Pylon (deterministic across Co-op squad!)
     const forceOverclock =
       typeof window !== 'undefined' &&
       new URLSearchParams(window.location.search).get('overclock') === '1';
-    if (!isBossRoom && (forceOverclock || Math.random() < 0.5)) {
+    const spawnOverclock =
+      roomOptions && typeof roomOptions.hasOverclockPylon === 'boolean'
+        ? roomOptions.hasOverclockPylon
+        : !isBossRoom && (forceOverclock || rng() < 0.5);
+    if (!isBossRoom && spawnOverclock) {
       this._buildOverclockPylon(mats);
     }
 
@@ -1150,6 +1177,20 @@ export class VoxelWorld {
     return pl;
   }
 
+  /**
+   * Returns a deterministic descriptor of the active dungeon room so a Co-op Host
+   * can broadcast `LAUNCH_RUN` and all peers generate identical 3D geometry & colliders.
+   */
+  getRoomDescriptor() {
+    return {
+      depth: this.currentDepth,
+      biomeKey: this.currentBiomeKey,
+      template: this.currentRoomTemplate,
+      seed: this.currentRoomSeed || 1337,
+      hasOverclockPylon: Boolean(this.hasOverclockPylon),
+    };
+  }
+
   _addCoverBlock(x, baseY, z, w, h, d, mats) {
     this._addBox({
       x,
@@ -1175,13 +1216,13 @@ export class VoxelWorld {
   }
 
   /**
-   * Builds one of 5 distinct procedural room geometry templates with randomized cover pods,
+   * Builds one of 5 distinct procedural room geometry templates with seeded randomized cover pods,
    * ramps, and multi-tier elevation changes, returning template-specific spawn candidates.
    */
-  _buildRoomTemplateGeometry(template, wallHeight, mats, isBossRoom, biome) {
+  _buildRoomTemplateGeometry(template, wallHeight, mats, isBossRoom, biome, rng = Math.random) {
     const candidates = [];
     const northPlatY = 2.4;
-    const jit = (amt = 0.7) => (Math.random() - 0.5) * 2 * amt;
+    const jit = (amt = 0.7) => (rng() - 0.5) * 2 * amt;
 
     // Always include North Citadel Mezzanine vantage ledges
     candidates.push(
@@ -1191,7 +1232,6 @@ export class VoxelWorld {
     );
 
     if (template === 'TWIN_CATWALKS') {
-      // Twin long North-South elevated catwalk bridges (Y = 2.4) flanking a sunken central canyon
       for (const side of [-1, 1]) {
         const cx = side * 9.6;
         this._addBox({
@@ -1203,7 +1243,6 @@ export class VoxelWorld {
           d: 19.6,
           material: mats.platMat,
         });
-        // Inner glowing trim strip along canyon overlook
         this._addBox({
           x: cx - side * 2.22,
           y: northPlatY - 0.14,
@@ -1216,7 +1255,6 @@ export class VoxelWorld {
           raycast: false,
           castShadow: false,
         });
-        // North bridge tie-in wing joining catwalk flush to North Mezzanine
         this._addBox({
           x: side * 9.8,
           y: northPlatY * 0.5,
@@ -1226,7 +1264,6 @@ export class VoxelWorld {
           d: 4.6,
           material: mats.platMat,
         });
-        // South assault staircase ascending onto each catwalk
         this._buildVoxelRamp({
           startX: cx,
           startZ: 12.9,
@@ -1240,15 +1277,12 @@ export class VoxelWorld {
           trimMaterial: mats.trimShortMat,
         });
 
-        // Catwalk pillars rising to skylight ceiling
         this._buildSteppedPillar(side * 9.6, -8.2, wallHeight, mats);
         this._buildSteppedPillar(side * 9.6, 3.2, wallHeight, mats);
 
-        //Randomized low parapet cover pods atop catwalks
-        const parapetZ = Math.random() < 0.5 ? -4.8 : 0.4;
+        const parapetZ = rng() < 0.5 ? -4.8 : 0.4;
         this._addCoverBlock(cx - side * 1.4, northPlatY, parapetZ, 0.7, 0.95, 2.4, mats);
 
-        // Elevated Catwalk & Outer Flank Trench Spawn Nodes
         candidates.push(
           { x: cx, y: northPlatY, z: -5.6, zone: 'LEDGE' },
           { x: cx, y: northPlatY, z: -1.4, zone: 'LEDGE' },
@@ -1259,7 +1293,6 @@ export class VoxelWorld {
         );
       }
 
-      // Central North Mezzanine staircase from canyon floor
       this._buildVoxelRamp({
         startX: 0,
         startZ: -6.7,
@@ -1273,7 +1306,6 @@ export class VoxelWorld {
         trimMaterial: mats.trimShortMat,
       });
 
-      // Randomized canyon & outer-trench cover blocks
       const canyonCoverPool = isBossRoom
         ? [
             { x: -15.8, z: 1.5, w: 2.6, h: 1.15, d: 1.0 },
@@ -1282,7 +1314,7 @@ export class VoxelWorld {
         : [
             { x: -3.4 + jit(0.5), z: 2.6 + jit(0.5), w: 2.8, h: 1.15, d: 1.0 },
             { x: 3.4 + jit(0.5), z: -1.8 + jit(0.5), w: 2.8, h: 1.15, d: 1.0 },
-            { x: (Math.random() < 0.5 ? -1 : 1) * 2.4, z: -4.6, w: 2.6, h: 1.1, d: 1.0 },
+            { x: (rng() < 0.5 ? -1 : 1) * 2.4, z: -4.6, w: 2.6, h: 1.1, d: 1.0 },
             { x: -16.0, z: 1.2 + jit(0.8), w: 2.8, h: 1.15, d: 1.0 },
             { x: 16.0, z: -5.2 + jit(0.8), w: 2.8, h: 1.15, d: 1.0 },
           ];
@@ -1302,7 +1334,6 @@ export class VoxelWorld {
     }
 
     if (template === 'PILLAR_LABYRINTH') {
-      // Twin North Mezzanine staircases leaving central sightline distinct
       for (const side of [-1, 1]) {
         this._buildVoxelRamp({
           startX: side * 5.0,
@@ -1318,7 +1349,6 @@ export class VoxelWorld {
         });
       }
 
-      // 8-slot pillar matrix with randomized jitter & 1-2 omitted outer pillars each run
       const innerX = isBossRoom ? 9.2 : 6.8;
       const pillarSlots = [
         { x: -innerX, z: -8.4, core: true },
@@ -1330,13 +1360,12 @@ export class VoxelWorld {
         { x: -14.2, z: 7.4, core: false },
         { x: 14.2, z: 7.4, core: false },
       ];
-      const omitIdx = Math.floor(Math.random() * 4) + 4;
+      const omitIdx = Math.floor(rng() * 4) + 4;
       pillarSlots.forEach((slot, idx) => {
         if (idx === omitIdx) return;
         this._buildSteppedPillar(slot.x + jit(0.45), slot.z + jit(0.45), wallHeight, mats);
       });
 
-      // Raised Central Watchtower Platform (Y = 1.5) in non-boss rooms with East/West ramps
       if (!isBossRoom) {
         const towerY = 1.5;
         this._addBox({
@@ -1368,7 +1397,6 @@ export class VoxelWorld {
         );
       }
 
-      // Corner sniper pods (Y = 1.8) in NW & NE alcoves with south stairs
       const podY = 1.8;
       for (const side of [-1, 1]) {
         const px = side * 16.0;
@@ -1396,7 +1424,6 @@ export class VoxelWorld {
         candidates.push({ x: px, y: podY, z: -13.6, zone: 'LEDGE' });
       }
 
-      // Randomized L-shaped cover bunkers
       const bunkerConfigs = [
         { x: -10.6 + jit(0.6), z: -1.2 + jit(0.6) },
         { x: 10.6 + jit(0.6), z: -1.2 + jit(0.6) },
@@ -1404,7 +1431,7 @@ export class VoxelWorld {
         { x: 10.4 + jit(0.6), z: 8.6 + jit(0.5) },
       ];
       bunkerConfigs.forEach((bk, idx) => {
-        if (Math.random() < 0.8 || idx < 2) {
+        if (rng() < 0.8 || idx < 2) {
           this._addCoverBlock(bk.x, 0, bk.z, 2.6, 1.15, 0.9, mats);
           this._addCoverBlock(
             bk.x + (bk.x < 0 ? -0.95 : 0.95),
@@ -1436,7 +1463,6 @@ export class VoxelWorld {
     }
 
     if (template === 'SUNKEN_ARENA') {
-      // Wrap-around U-shaped upper amphitheater galleries (Y = 2.4) encircling a wide central combat pit
       for (const side of [-1, 1]) {
         const gx = side * 15.8;
         this._addBox({
@@ -1460,7 +1486,6 @@ export class VoxelWorld {
           raycast: false,
           castShadow: false,
         });
-        // North gallery corner bridge joining seamlessly into North Mezzanine
         this._addBox({
           x: side * 10.4,
           y: northPlatY * 0.5,
@@ -1470,7 +1495,6 @@ export class VoxelWorld {
           d: 8.2,
           material: mats.platMat,
         });
-        // South gallery staircase ascending from entrance flanks
         this._buildVoxelRamp({
           startX: gx,
           startZ: 14.9,
@@ -1483,7 +1507,6 @@ export class VoxelWorld {
           stepMaterial: mats.platMat,
           trimMaterial: mats.trimShortMat,
         });
-        // Mid-gallery pit ramp descending sideways into the central arena
         this._buildVoxelRamp({
           startX: side * 7.8,
           startZ: -8.6,
@@ -1497,11 +1520,10 @@ export class VoxelWorld {
           trimMaterial: mats.trimShortMat,
         });
 
-        //Randomized gallery parapet cover
         this._addCoverBlock(
           gx - side * 2.4,
           northPlatY,
-          (Math.random() < 0.5 ? -3.2 : 2.8),
+          rng() < 0.5 ? -3.2 : 2.8,
           0.75,
           1.0,
           2.8,
@@ -1517,7 +1539,6 @@ export class VoxelWorld {
         );
       }
 
-      // Central North Mezzanine grand staircase
       this._buildVoxelRamp({
         startX: 0,
         startZ: -6.7,
@@ -1531,17 +1552,15 @@ export class VoxelWorld {
         trimMaterial: mats.trimShortMat,
       });
 
-      // 4 Sunken Pit Corner Pillars
       for (const [px, pz] of [[-9.2, -4.6], [9.2, -4.6], [-9.2, 5.8], [9.2, 5.8]]) {
         this._buildSteppedPillar(px, pz, wallHeight, mats);
       }
 
-      // Randomized pit cover blocks
       if (!isBossRoom) {
         const pitCovers = [
           { x: -4.4 + jit(0.6), z: 1.8 + jit(0.6), w: 3.0, h: 1.15, d: 1.0 },
           { x: 4.4 + jit(0.6), z: 1.8 + jit(0.6), w: 3.0, h: 1.15, d: 1.0 },
-          { x: (Math.random() < 0.5 ? -3.2 : 3.2), z: -3.2, w: 2.8, h: 1.15, d: 1.0 },
+          { x: rng() < 0.5 ? -3.2 : 3.2, z: -3.2, w: 2.8, h: 1.15, d: 1.0 },
         ];
         for (const cv of pitCovers) {
           this._addCoverBlock(cv.x, 0, cv.z, cv.w, cv.h, cv.d, mats);
@@ -1565,7 +1584,6 @@ export class VoxelWorld {
       const midY = 1.2;
 
       if (!isBossRoom) {
-        // Full-width Mid Bastion Terrace (Y = 1.2) ascending from South Floor (Y = 0) to North Citadel (Y = 2.4)
         this._addBox({
           x: 0,
           y: midY * 0.5,
@@ -1588,7 +1606,6 @@ export class VoxelWorld {
           castShadow: false,
         });
 
-        // 3 Parallel Assault Ramps from South Floor (Y = 0) -> Mid Bastion (Y = 1.2)
         for (const rx of [-7.6, 0.0, 7.6]) {
           this._buildVoxelRamp({
             startX: rx,
@@ -1605,7 +1622,6 @@ export class VoxelWorld {
           });
         }
 
-        // Twin Upper Staircases from Mid Bastion (baseY = 1.2) -> North Mezzanine (Y = 2.4)
         for (const side of [-1, 1]) {
           this._buildVoxelRamp({
             startX: side * 5.0,
@@ -1622,9 +1638,8 @@ export class VoxelWorld {
           });
         }
 
-        // Randomized crenellated battlements on Mid Bastion + South Approach
         for (const bx of [-3.8, 3.8]) {
-          if (Math.random() < 0.85) {
+          if (rng() < 0.85) {
             this._addCoverBlock(bx + jit(0.4), midY, -0.6, 2.5, 1.05, 0.85, mats);
           }
         }
@@ -1639,7 +1654,6 @@ export class VoxelWorld {
           { x: 0.0, y: midY, z: -2.2, zone: 'LEDGE' }
         );
       } else {
-        // Boss Room Variant: Split Left & Right Bastion Terraces (Y = 1.2) keeping Boss center court open
         for (const side of [-1, 1]) {
           const bx = side * 12.2;
           this._addBox({
@@ -1679,7 +1693,6 @@ export class VoxelWorld {
         });
       }
 
-      // Fortress flank pillars & outer flank alleys
       for (const [px, pz] of [[-12.6, -10.2], [12.6, -10.2], [-12.6, 5.2], [12.6, 5.2]]) {
         this._buildSteppedPillar(px, pz, wallHeight, mats);
       }
@@ -1700,7 +1713,7 @@ export class VoxelWorld {
       return candidates;
     }
 
-    // Default Template: CENTRAL_CORE (Stepped outer pillars, central raised tactical dais + flank decks)
+    // Default Template: CENTRAL_CORE
     for (const [px, pz] of [[-9.6, -7.4], [9.6, -7.4], [-9.6, 7.2], [9.6, 7.2]]) {
       this._buildSteppedPillar(px + jit(0.35), pz + jit(0.35), wallHeight, mats);
     }
@@ -1763,7 +1776,6 @@ export class VoxelWorld {
       );
     }
 
-    // Central raised 2-step dais in non-boss, non-Reactor-ground rooms
     if (!isBossRoom && biome.id !== 'REACTOR_CORE') {
       const daisY = 0.72;
       this._addBox({
@@ -1795,7 +1807,6 @@ export class VoxelWorld {
       );
     }
 
-    // Randomized tactical cover barricades
     const coreCovers = [
       { x: -5.2 + jit(0.5), z: 4.4 + jit(0.4), w: 3.2, h: 1.15, d: 1.0 },
       { x: 5.2 + jit(0.5), z: 4.4 + jit(0.4), w: 3.2, h: 1.15, d: 1.0 },
@@ -1803,7 +1814,7 @@ export class VoxelWorld {
       { x: 5.4 + jit(0.5), z: -4.2 + jit(0.4), w: 2.8, h: 1.15, d: 0.95 },
     ];
     coreCovers.forEach((cv, idx) => {
-      if (idx < 2 || Math.random() < 0.7) {
+      if (idx < 2 || rng() < 0.7) {
         this._addCoverBlock(cv.x, 0, cv.z, cv.w, cv.h, cv.d, mats);
       }
     });
@@ -2621,11 +2632,11 @@ export class VoxelWorld {
   }
 
   /**
-   * Powers down the End-of-Room Cyber-Forge once a Blessing card is selected
-   * and activates the Exit Rift Portal (plus Safe Extraction Beacon if present).
+   * Powers down the local Cyber-Forge pedestal after the local player selects their Blessing,
+   * optionally placing the Exit Rift Portal in a "Waiting for Squad (X/Y Ready)..." state until
+   * all squadmates finish their draft.
    */
-  powerDownCyberForgeAndActivatePortals() {
-    if (this.isCyberForgeClaimed) return;
+  claimLocalCyberForge(readyCount = 1, totalCount = 1) {
     this.isCyberForgeActive = false;
     this.isCyberForgeClaimed = true;
 
@@ -2637,7 +2648,54 @@ export class VoxelWorld {
       fc.holoGroup.visible = false;
       fc.forgeGlowMat.emissiveIntensity = 0.28;
       fc.forgeLight.intensity = 1.1;
-      fc.sign.updateLines(
+    }
+
+    if (readyCount >= totalCount) {
+      this.activateExitPortalsOnly();
+    } else {
+      this.updateCyberForgeSquadWait(readyCount, totalCount);
+    }
+  }
+
+  /**
+   * Updates 3D Cyber-Forge and Standby Rift Portal signs with live squad draft readiness.
+   */
+  updateCyberForgeSquadWait(readyCount = 1, totalCount = 2) {
+    if (this.areExitPortalsActive) return;
+    if (readyCount >= totalCount && this.isCyberForgeClaimed) {
+      this.activateExitPortalsOnly();
+      return;
+    }
+
+    const waitLine = `WAITING FOR SQUAD (${readyCount}/${totalCount} READY)...`;
+    if (this._cyberForgeController) {
+      const fc = this._cyberForgeController;
+      if (this.isCyberForgeClaimed) {
+        fc.sign.updateLines(['BLESSING IMPRINTED', waitLine], '#00f2ff');
+      } else {
+        fc.sign.updateLines(
+          [`CYBER-FORGE // SQUAD ${readyCount}/${totalCount} READY`, '[E] DRAFT 1 OF 3 BLESSINGS'],
+          '#ffb800'
+        );
+      }
+    }
+
+    for (const pc of this._exitPortalsController) {
+      if (!pc.active) {
+        pc.sign.updateLines(['RIFT PORTAL // STANDBY', waitLine], '#8fa6c9');
+      }
+    }
+  }
+
+  /**
+   * Unlocks and illuminates the Exit Rift Portal (and Safe Extraction Beacon if present).
+   */
+  activateExitPortalsOnly() {
+    if (this.areExitPortalsActive) return;
+    this.areExitPortalsActive = true;
+
+    if (this._cyberForgeController && this.isCyberForgeClaimed) {
+      this._cyberForgeController.sign.updateLines(
         ['CYBER-FORGE DEPLETED', 'BLESSING IMPRINTED — EXIT RIFT ACTIVE'],
         '#00ff88'
       );
@@ -2650,8 +2708,18 @@ export class VoxelWorld {
       pc.discMat.opacity = 0.34;
       pc.pl.intensity = 7.2;
       pc.sign.updateLines(pc.activeSignLines, pc.primaryHex);
-      this.interactables.push(pc.interactEntry);
+      if (!this.interactables.includes(pc.interactEntry)) {
+        this.interactables.push(pc.interactEntry);
+      }
     }
+  }
+
+  /**
+   * Powers down the End-of-Room Cyber-Forge once a Blessing card is selected
+   * and activates the Exit Rift Portal (plus Safe Extraction Beacon if present).
+   */
+  powerDownCyberForgeAndActivatePortals() {
+    this.claimLocalCyberForge(1, 1);
   }
 
   loadEnvironment(biomeKey = 'NEXUS_HUB', layoutType = 'HUB') {
