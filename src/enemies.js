@@ -1,11 +1,11 @@
 /**
  * src/enemies.js
- * Phase 4.5 Procedural 3D Cyber-Voxel Enemy System:
- * - Exponential Depth Scaling (`hp = 1.26^(depth-1)`, `dmg = 1.14^(depth-1)`, faster projectiles)
- * - 4 Elite Affixes from Depth 4+ (`SHIELDED`, `HASTED`, `VOLATILE`, `BULWARK`) with colored auras & HP bar tags
- * - 8 Distinct Archetypes + Sector Bosses:
- *   Core: Hover Drone, Stalker Hound, Laser Turret, Heavy Cyber-Golem [ELITE], Sector Boss
- *   Biome Signatures:
+ * Phase 4.5 + Visual Rig Pass Procedural 3D Cyber-Voxel Enemy System:
+ * - Articulated PBR voxel rigs, contact shadows, `animateRig(...)` cycles, and `spawnRigShatter(...)`
+ *   powered by `src/models.js` across all 8 enemy archetypes + Sector Bosses + Aegis Shield Pylons.
+ * - Exponential Depth Scaling (`hp = 1.26^(depth-1)`, `dmg = 1.14^(depth-1)`, faster projectiles).
+ * - 4 Elite Affixes from Depth 4+ (`SHIELDED`, `HASTED`, `VOLATILE`, `BULWARK`) with colored auras & HP bar tags.
+ * - 4 Biome-Specific Signature Archetypes:
  *   * Aegis Support Orb (`DATA_VAULT`)   - Tethers glowing 50% damage-resistance beam to nearest ally
  *   * Phase Blinker (`ALIEN_SANCTUM`)    - Teleports 6-8m with particle flash & fires 3-round plasma bursts
  *   * Slag Bombardier (`SLAG_FOUNDRY`)   - Lobs arcing molten mortar shells with 1.2s orange impact warning rings
@@ -24,6 +24,16 @@ import {
   ELITE_AFFIX_IDS,
   BIOME_SPAWN_TABLES,
 } from './config.js';
+import {
+  buildEnemyRig,
+  animateRig,
+  createShatterPieces,
+  disposeRig,
+  createCarbonMaterial,
+  createGunmetalMaterial,
+  createCoreMaterial,
+  createTrimMaterial,
+} from './models.js';
 
 export const ENEMY_TYPES = Object.freeze({
   HOVER_DRONE: 'HOVER_DRONE',
@@ -200,43 +210,30 @@ class BossShieldPylon {
     this.root = new THREE.Group();
     this.manager.enemyGroup.add(this.root);
 
-    const matCrystal = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x00f2ff,
-        emissive: 0x00f2ff,
-        emissiveIntensity: 2.15,
-        roughness: 0.15,
-      })
-    );
-    const matFrame = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0x1c2638,
-        roughness: 0.45,
-        metalness: 0.68,
-      })
-    );
+    const matCrystal = this._trackMat(createCoreMaterial(0x00f2ff, 2.15));
+    const matFrame = this._trackMat(createCarbonMaterial(0x1c2638));
+    const matMetal = this._trackMat(createGunmetalMaterial(0x6a7894));
+    const matTrim = this._trackMat(createTrimMaterial(0x00f2ff, 0.9, 0x00c8ff));
     this.matFlashWhite = this._trackMat(new THREE.MeshBasicMaterial({ color: 0xffffff }));
 
-    const crystGeom = new THREE.OctahedronGeometry(0.44, 0);
-    this.geometries.push(crystGeom);
-    this.crystalMesh = new THREE.Mesh(crystGeom, matCrystal);
-    this.crystalMesh.userData.enemyTarget = this;
-    this.crystalMesh.userData.isWeakpoint = true;
-    this.root.add(this.crystalMesh);
-    this.hitMeshes.push(this.crystalMesh);
-    this.world.targetMeshes.push(this.crystalMesh);
-    this.flashable.push({ mesh: this.crystalMesh, origMat: matCrystal });
-
-    for (const yOff of [-0.46, 0.46]) {
-      const collarG = new THREE.BoxGeometry(0.56, 0.14, 0.56);
-      this.geometries.push(collarG);
-      const collarM = new THREE.Mesh(collarG, matFrame);
-      collarM.position.y = yOff;
-      collarM.userData.enemyTarget = this;
-      this.root.add(collarM);
-      this.hitMeshes.push(collarM);
-      this.world.targetMeshes.push(collarM);
-      this.flashable.push({ mesh: collarM, origMat: matFrame });
+    // Articulated Aegis Orb rig from `src/models.js`
+    this.rig = buildEnemyRig('AEGIS_ORB', {
+      carbon: matFrame,
+      gunmetal: matMetal,
+      trim: matTrim,
+      core: matCrystal,
+    });
+    this.root.add(this.rig.root);
+    this.crystalMesh = this.rig.meta.crystalMesh;
+    for (const mesh of this.rig.parts) {
+      mesh.userData.enemyTarget = this;
+      if (!mesh.userData.noHit) {
+        this.hitMeshes.push(mesh);
+        this.world.targetMeshes.push(mesh);
+      }
+      if (!mesh.userData.noFlash) {
+        this.flashable.push({ mesh, origMat: mesh.material });
+      }
     }
 
     const tetherGeom = new THREE.BoxGeometry(0.075, 0.075, 1.0);
@@ -335,7 +332,8 @@ class BossShieldPylon {
     if (this.hp <= 0) {
       this.dead = true;
       const burstCenter = this.getCenterWorldPos();
-      this.manager.spawnShatterBurst(burstCenter, 0.2, '#00f2ff', 12);
+      this.manager.spawnRigShatter(this.rig, 0.2, burstCenter, 10, false);
+      this.manager.spawnShatterBurst(burstCenter, 0.2, '#00f2ff', 8);
       this.manager.audio.playCryoShatter();
       this.dispose();
       this.boss.onPylonDestroyed(this);
@@ -363,8 +361,8 @@ class BossShieldPylon {
     const py = this.boss.position.y + this.orbitHeight + bob;
 
     this.root.position.set(px, py, pz);
-    this.crystalMesh.rotation.y += dt * 2.6;
     this.root.rotation.y = -angle;
+    animateRig(this.rig, { time: elapsed, hitJolt: this.flashTimer > 0 ? 0.12 : 0 }, dt);
 
     const bossHeart = this.boss.position.clone().add(new THREE.Vector3(0, 2.25, 0));
     const delta = new THREE.Vector3().subVectors(bossHeart, this.root.position);
@@ -375,6 +373,7 @@ class BossShieldPylon {
   }
 
   dispose() {
+    disposeRig(this.rig);
     this.manager.enemyGroup.remove(this.root);
     this.manager.enemyGroup.remove(this.tetherMesh);
     for (const hm of this.hitMeshes) {
@@ -398,7 +397,6 @@ class VoxelEnemy {
 
     // Phase 4.5 Exponential Depth Scaling: hp = 1.26^(depth-1), dmg = 1.14^(depth-1)
     const rawHpMult = getEnemyHpMultiplier(depth);
-    // Bosses already have high base HP (880), scale cleanly with the exponential curve
     const hpScale = base.isBoss ? Math.pow(1.22, Math.max(0, depth - 1)) : rawHpMult;
     const dmgScale = getEnemyDmgMultiplier(depth);
     this.projSpeedMult = getEnemyProjectileSpeedMultiplier(depth);
@@ -481,6 +479,7 @@ class VoxelEnemy {
     this.telegraphTimer = 0;
     this.lungeTimer = 0;
     this.blinkCooldown = 2.6 + Math.random() * 1.2;
+    this.blinkAnimTimer = 0;
     this.burstShotsRemaining = 0;
     this.burstShotTimer = 0;
     this.spiderPulseTimer = 0;
@@ -515,37 +514,21 @@ class VoxelEnemy {
     this.flashable = [];
     this.animParts = {};
 
+    // Shared PBR tiers from `src/models.js`
     this.matDarkArmor = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: this.isBoss ? 0x161924 : base.isElite ? 0x2a2634 : 0x202838,
-        roughness: 0.48,
-        metalness: 0.6,
-      })
+      createCarbonMaterial(this.isBoss ? 0x161924 : base.isElite ? 0x2a2634 : 0x202838)
     );
     this.matMidSlate = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: this.isBoss ? 0x2d3348 : base.isElite ? 0x3f384d : 0x313d54,
-        roughness: 0.42,
-        metalness: 0.66,
-      })
+      createGunmetalMaterial(this.isBoss ? 0x5b6278 : base.isElite ? 0x74698c : 0x66738d)
     );
-    this.matGoldTrim = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xffb800,
-        emissive: 0xff8f00,
-        emissiveIntensity: 0.85,
-        roughness: 0.3,
-        metalness: 0.72,
-      })
-    );
-    this.matCoreGlow = this._trackMat(
-      new THREE.MeshStandardMaterial({
-        color: new THREE.Color(this.accentHex),
-        emissive: new THREE.Color(this.accentHex),
-        emissiveIntensity: 1.8,
-        roughness: 0.2,
-      })
-    );
+    this.matGoldTrim = this._trackMat(createTrimMaterial(0xffb800, 0.85, 0xff8f00));
+    this.matCoreGlow = this._trackMat(createCoreMaterial(this.accentHex, 1.8));
+    this.rigMats = {
+      carbon: this.matDarkArmor,
+      gunmetal: this.matMidSlate,
+      trim: this.matGoldTrim,
+      core: this.matCoreGlow,
+    };
     this.matFlashWhite = this._trackMat(
       new THREE.MeshBasicMaterial({ color: 0xffffff })
     );
@@ -575,26 +558,18 @@ class VoxelEnemy {
     this.matCoreGlow.color.set('#ff2a55');
     this.matCoreGlow.emissive.set('#ff1744');
     this.matCoreGlow.emissiveIntensity = 2.15;
+    this.matCoreGlow.userData.baseEmissive = 2.15;
   }
 
-  _addPart(parent, w, h, d, x, y, z, mat, isWeakpoint = false, flashable = true) {
-    const geom = new THREE.BoxGeometry(w, h, d);
-    this.geometries.push(geom);
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.position.set(x, y, z);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
+  _registerRigMesh(mesh) {
     mesh.userData.enemyTarget = this;
-    mesh.userData.isWeakpoint = isWeakpoint;
-
-    parent.add(mesh);
-    this.hitMeshes.push(mesh);
-    this.world.targetMeshes.push(mesh);
-
-    if (flashable) {
-      this.flashable.push({ mesh, origMat: mat });
+    if (!mesh.userData.noHit) {
+      this.hitMeshes.push(mesh);
+      this.world.targetMeshes.push(mesh);
     }
-    return mesh;
+    if (!mesh.userData.noFlash) {
+      this.flashable.push({ mesh, origMat: mesh.material });
+    }
   }
 
   /**
@@ -604,7 +579,6 @@ class VoxelEnemy {
   _buildAffixAndSupportVisuals() {
     const auraY = this.isFlying ? 1.65 : 0.08;
 
-    // Aegis Support Orb target ward ring (shown whenever tethered by an Aegis Orb)
     const wardGeom = new THREE.RingGeometry(this.radius * 0.85, this.radius * 1.18, 20);
     this.geometries.push(wardGeom);
     const wardMat = this._trackMat(
@@ -626,7 +600,6 @@ class VoxelEnemy {
 
     const affixColor = new THREE.Color(this.affix.color);
 
-    // Colored Elite Affix Ground/Hover Aura Ring
     const ringGeom = new THREE.RingGeometry(this.radius * 0.92, this.radius * 1.34, 24);
     this.geometries.push(ringGeom);
     this.affixAuraMat = this._trackMat(
@@ -643,7 +616,6 @@ class VoxelEnemy {
     this.affixAuraRing.position.y = auraY;
     this.root.add(this.affixAuraRing);
 
-    // SHIELDED: Translucent blue wireframe energy shell around the body
     if (this.affixId === 'SHIELDED') {
       const shellGeom = new THREE.IcosahedronGeometry(Math.max(0.85, this.radius * 1.28), 1);
       this.geometries.push(shellGeom);
@@ -661,7 +633,6 @@ class VoxelEnemy {
       this.root.add(this.affixShieldShell);
     }
 
-    // BULWARK: Translucent violet directional frontal energy shield plate
     if (this.affixId === 'BULWARK') {
       const plateW = Math.max(1.15, this.radius * 1.85);
       const plateH = Math.max(1.05, this.height * 0.72);
@@ -692,78 +663,42 @@ class VoxelEnemy {
     }
   }
 
+  /**
+   * Builds the articulated `src/models.js` rig for all 8 archetypes + Sector Boss.
+   */
   _buildArchetypeMesh() {
+    const bossTier = Math.max(1, Math.round(this.depth / 5));
+    this.rig = buildEnemyRig(this.type, this.rigMats, {
+      accentHex: this.accentHex,
+      variant: this.isBoss && bossTier % 2 === 0 ? 1 : 0,
+    });
+    this.bodyGroup.add(this.rig.root);
+    for (const mesh of this.rig.parts) {
+      this._registerRigMesh(mesh);
+    }
+    this.animParts = this.rig.pivots;
+    this._animState = {
+      time: 0,
+      moveSpeed: 0,
+      strafe: 0,
+      telegraph: 0,
+      fireImpulse: 0,
+      slamImpulse: false,
+      hitJolt: 0,
+      aimPitch: 0,
+      slowMult: 1,
+      blink: 0,
+    };
+
     if (this.type === ENEMY_TYPES.HOVER_DRONE) {
-      const hoverY = 1.65;
-      const hull = new THREE.Group();
-      hull.position.y = hoverY;
-      this.bodyGroup.add(hull);
-      this.animParts.hull = hull;
-
-      this._addPart(hull, 0.56, 0.42, 0.62, 0, 0, 0, this.matDarkArmor);
-      this._addPart(hull, 0.4, 0.16, 0.46, 0, 0.25, 0, this.matMidSlate);
-      this._addPart(hull, 0.26, 0.2, 0.66, 0, 0.02, 0.03, this.matCoreGlow, true);
-
-      this._addPart(hull, 0.12, 0.12, 0.36, -0.18, -0.22, 0.22, this.matMidSlate);
-      this._addPart(hull, 0.12, 0.12, 0.36, 0.18, -0.22, 0.22, this.matMidSlate);
-
-      const leftRotor = new THREE.Group();
-      leftRotor.position.set(-0.56, 0.08, 0);
-      hull.add(leftRotor);
-      this._addPart(leftRotor, 0.38, 0.1, 0.38, 0, 0, 0, this.matMidSlate);
-      const bladeL = this._addPart(leftRotor, 0.56, 0.04, 0.12, 0, 0.08, 0, this.matCoreGlow);
-
-      const rightRotor = new THREE.Group();
-      rightRotor.position.set(0.56, 0.08, 0);
-      hull.add(rightRotor);
-      this._addPart(rightRotor, 0.38, 0.1, 0.38, 0, 0, 0, this.matMidSlate);
-      const bladeR = this._addPart(rightRotor, 0.56, 0.04, 0.12, 0, 0.08, 0, this.matCoreGlow);
-
-      this.animParts.bladeL = bladeL;
-      this.animParts.bladeR = bladeR;
-      this.muzzleOffset = new THREE.Vector3(0, hoverY - 0.18, 0.45);
+      this.muzzleOffset = new THREE.Vector3(0, 1.65 - 0.18, 0.45);
       this.hpBarHeight = 2.52;
       return;
     }
 
     if (this.type === ENEMY_TYPES.AEGIS_ORB) {
-      // DATA_VAULT Signature: Hovering geometric twin-gyroscope Aegis Support Orb
-      const hoverY = 1.75;
-      const orbRoot = new THREE.Group();
-      orbRoot.position.y = hoverY;
-      this.bodyGroup.add(orbRoot);
-      this.animParts.orbRoot = orbRoot;
-
-      // Glowing diamond prism core (weakpoint)
-      const coreG = new THREE.OctahedronGeometry(0.36, 0);
-      this.geometries.push(coreG);
-      const coreM = new THREE.Mesh(coreG, this.matCoreGlow);
-      coreM.userData.enemyTarget = this;
-      coreM.userData.isWeakpoint = true;
-      orbRoot.add(coreM);
-      this.hitMeshes.push(coreM);
-      this.world.targetMeshes.push(coreM);
-      this.flashable.push({ mesh: coreM, origMat: this.matCoreGlow });
-      this.animParts.coreM = coreM;
-
-      // Outer vertical & horizontal gyroscope voxel rings
-      const ringOuter = new THREE.Group();
-      orbRoot.add(ringOuter);
-      this._addPart(ringOuter, 1.12, 0.14, 0.18, 0, 0.52, 0, this.matDarkArmor);
-      this._addPart(ringOuter, 1.12, 0.14, 0.18, 0, -0.52, 0, this.matDarkArmor);
-      this._addPart(ringOuter, 0.16, 0.92, 0.18, -0.52, 0, 0, this.matMidSlate);
-      this._addPart(ringOuter, 0.16, 0.92, 0.18, 0.52, 0, 0, this.matMidSlate);
-      this.animParts.ringOuter = ringOuter;
-
-      const ringInner = new THREE.Group();
-      orbRoot.add(ringInner);
-      this._addPart(ringInner, 0.14, 0.14, 0.86, -0.4, 0, 0, this.matCoreGlow);
-      this._addPart(ringInner, 0.14, 0.14, 0.86, 0.4, 0, 0, this.matCoreGlow);
-      this._addPart(ringInner, 0.86, 0.14, 0.14, 0, 0, -0.4, this.matMidSlate);
-      this._addPart(ringInner, 0.86, 0.14, 0.14, 0, 0, 0.4, this.matMidSlate);
-      this.animParts.ringInner = ringInner;
-
-      // Glowing Aegis Support Tether Beam (projects to nearest ally!)
+      // Elevate Aegis Orb rig to hover altitude & create glowing ally support tether beam
+      this.rig.root.position.y = 1.75;
       const beamG = new THREE.BoxGeometry(0.11, 0.11, 1.0);
       this.geometries.push(beamG);
       this.aegisTetherMat = this._trackMat(
@@ -777,147 +712,24 @@ class VoxelEnemy {
       this.aegisTetherMesh.visible = false;
       this.manager.enemyGroup.add(this.aegisTetherMesh);
 
-      this.muzzleOffset = new THREE.Vector3(0, hoverY, 0.45);
+      this.muzzleOffset = new THREE.Vector3(0, 1.75, 0.45);
       this.hpBarHeight = 2.68;
       return;
     }
 
     if (this.type === ENEMY_TYPES.PHASE_BLINKER) {
-      // ALIEN_SANCTUM Signature: Agile bipedal xeno-stalker with shoulder phase-fins
-      const legL = new THREE.Group();
-      legL.position.set(-0.22, 0.88, 0);
-      this.bodyGroup.add(legL);
-      this._addPart(legL, 0.2, 0.5, 0.24, 0, -0.22, 0.06, this.matMidSlate);
-      this._addPart(legL, 0.16, 0.48, 0.2, 0, -0.62, -0.06, this.matDarkArmor);
-      this.animParts.legL = legL;
-
-      const legR = new THREE.Group();
-      legR.position.set(0.22, 0.88, 0);
-      this.bodyGroup.add(legR);
-      this._addPart(legR, 0.2, 0.5, 0.24, 0, -0.22, 0.06, this.matMidSlate);
-      this._addPart(legR, 0.16, 0.48, 0.2, 0, -0.62, -0.06, this.matDarkArmor);
-      this.animParts.legR = legR;
-
-      // Lean cyber torso + phase core spine
-      this._addPart(this.bodyGroup, 0.54, 0.72, 0.38, 0, 1.24, 0, this.matDarkArmor);
-      this._addPart(this.bodyGroup, 0.22, 0.52, 0.44, 0, 1.26, 0.02, this.matCoreGlow, true);
-
-      // Swept glowing emerald phase-fins on shoulders
-      for (const side of [-1, 1]) {
-        const fin = this._addPart(
-          this.bodyGroup,
-          0.12,
-          0.62,
-          0.34,
-          side * 0.42,
-          1.62,
-          -0.14,
-          this.matCoreGlow
-        );
-        fin.rotation.z = -side * 0.28;
-        fin.rotation.x = -0.25;
-        this._addPart(
-          this.bodyGroup,
-          0.18,
-          0.52,
-          0.46,
-          side * 0.42,
-          1.22,
-          0.22,
-          this.matMidSlate
-        );
-      }
-
-      // Xeno tri-optic head (weakpoint)
-      this._addPart(this.bodyGroup, 0.38, 0.34, 0.44, 0, 1.8, 0.06, this.matDarkArmor, true);
-      this._addPart(this.bodyGroup, 0.3, 0.12, 0.48, 0, 1.82, 0.08, this.matCoreGlow, true);
-
-      this.muzzleOffset = new THREE.Vector3(0, 1.32, 0.55);
+      this.muzzleOffset = new THREE.Vector3(0, 1.35, 0.55);
       this.hpBarHeight = 2.38;
       return;
     }
 
     if (this.type === ENEMY_TYPES.SLAG_BOMBARDIER) {
-      // SLAG_FOUNDRY Signature: Heavy 4-legged industrial Siege Walker with dorsal mortar tubes
-      const legOffsets = [
-        [-0.58, 0.65, 0.48],
-        [0.58, 0.65, 0.48],
-        [-0.58, 0.65, -0.48],
-        [0.58, 0.65, -0.48],
-      ];
-      this.animParts.legs = legOffsets.map(([lx, ly, lz]) => {
-        const piv = new THREE.Group();
-        piv.position.set(lx, ly, lz);
-        this.bodyGroup.add(piv);
-        this._addPart(piv, 0.3, 0.62, 0.34, 0, -0.28, 0, this.matMidSlate);
-        this._addPart(piv, 0.36, 0.18, 0.4, 0, -0.58, 0, this.matDarkArmor);
-        return piv;
-      });
-
-      // Heavy armored smelter hull + glowing molten furnace core weakpoint
-      this._addPart(this.bodyGroup, 1.24, 0.72, 1.28, 0, 1.02, 0, this.matDarkArmor);
-      this._addPart(this.bodyGroup, 0.68, 0.38, 1.34, 0, 0.98, 0.02, this.matCoreGlow, true);
-      this._addPart(this.bodyGroup, 0.96, 0.34, 0.92, 0, 1.52, -0.06, this.matMidSlate);
-
-      // Twin dorsal angled molten mortar launch tubes
-      const mortarAssembly = new THREE.Group();
-      mortarAssembly.position.set(0, 1.72, -0.1);
-      mortarAssembly.rotation.x = -0.58; // Angled upward for high-arc bombardment
-      this.bodyGroup.add(mortarAssembly);
-      this.animParts.mortarAssembly = mortarAssembly;
-
-      for (const side of [-1, 1]) {
-        this._addPart(mortarAssembly, 0.34, 0.78, 0.34, side * 0.3, 0.32, 0, this.matMidSlate);
-        this._addPart(
-          mortarAssembly,
-          0.24,
-          0.16,
-          0.24,
-          side * 0.3,
-          0.74,
-          0,
-          this.matCoreGlow,
-          true
-        );
-      }
-
-      this.muzzleOffset = new THREE.Vector3(0, 2.25, 0.15);
+      this.muzzleOffset = new THREE.Vector3(0, 2.05, 0.35);
       this.hpBarHeight = 2.68;
       return;
     }
 
     if (this.type === ENEMY_TYPES.SHOCK_SPIDER) {
-      // REACTOR_CORE Signature: Fast low 6-legged cyber-arachnid with electric pulse abdomen
-      this._addPart(this.bodyGroup, 0.48, 0.28, 0.56, 0, 0.42, 0.12, this.matDarkArmor);
-      // Glowing violet capacitor abdomen bulb (weakpoint)
-      this._addPart(this.bodyGroup, 0.54, 0.38, 0.58, 0, 0.52, -0.38, this.matCoreGlow, true);
-      this._addPart(this.bodyGroup, 0.38, 0.12, 0.22, 0, 0.46, 0.46, this.matCoreGlow, true);
-
-      // 6 articulated scuttling spider legs
-      const spiderLegs = [];
-      for (const side of [-1, 1]) {
-        for (const lz of [0.28, 0.0, -0.28]) {
-          const piv = new THREE.Group();
-          piv.position.set(side * 0.26, 0.42, lz);
-          this.bodyGroup.add(piv);
-          const upper = this._addPart(
-            piv,
-            0.38,
-            0.1,
-            0.1,
-            side * 0.18,
-            0.06,
-            0,
-            this.matMidSlate
-          );
-          upper.rotation.z = side * 0.32;
-          this._addPart(piv, 0.1, 0.42, 0.1, side * 0.36, -0.18, 0, this.matDarkArmor);
-          spiderLegs.push({ piv, side });
-        }
-      }
-      this.animParts.spiderLegs = spiderLegs;
-
-      // Short-range electric discharge telegraph ring
       const pulseG = new THREE.RingGeometry(0.45, 3.8, 24);
       this.geometries.push(pulseG);
       this.spiderPulseMat = this._trackMat(
@@ -936,59 +748,17 @@ class VoxelEnemy {
       this.root.add(this.spiderPulseMesh);
 
       this.muzzleOffset = new THREE.Vector3(0, 0.45, 0.5);
-      this.hpBarHeight = 1.35;
+      this.hpBarHeight = 1.38;
       return;
     }
 
     if (this.type === ENEMY_TYPES.STALKER_HOUND) {
-      this._addPart(this.bodyGroup, 0.56, 0.44, 1.08, 0, 0.66, 0, this.matDarkArmor);
-      this._addPart(this.bodyGroup, 0.42, 0.14, 0.86, 0, 0.92, -0.04, this.matMidSlate);
-      this._addPart(this.bodyGroup, 0.12, 0.08, 0.78, 0, 0.98, -0.04, this.matCoreGlow);
-
-      const head = new THREE.Group();
-      head.position.set(0, 0.82, 0.66);
-      this.bodyGroup.add(head);
-      this._addPart(head, 0.44, 0.36, 0.46, 0, 0, 0, this.matDarkArmor, true);
-      this._addPart(head, 0.32, 0.2, 0.34, 0, -0.08, 0.26, this.matMidSlate, true);
-      this._addPart(head, 0.38, 0.1, 0.16, 0, 0.08, 0.2, this.matCoreGlow, true);
-      this.animParts.head = head;
-
-      const tail = this._addPart(this.bodyGroup, 0.1, 0.1, 0.55, 0, 0.85, -0.72, this.matMidSlate);
-      tail.rotation.x = 0.4;
-
-      const legCoords = [
-        [-0.28, 0.42, 0.36],
-        [0.28, 0.42, 0.36],
-        [-0.28, 0.42, -0.38],
-        [0.28, 0.42, -0.38],
-      ];
-      this.animParts.legs = legCoords.map(([lx, ly, lz]) => {
-        const pivot = new THREE.Group();
-        pivot.position.set(lx, ly + 0.18, lz);
-        this.bodyGroup.add(pivot);
-        this._addPart(pivot, 0.16, 0.56, 0.2, 0, -0.24, 0, this.matMidSlate);
-        this._addPart(pivot, 0.18, 0.12, 0.26, 0, -0.52, 0.04, this.matDarkArmor);
-        return pivot;
-      });
-
       this.muzzleOffset = new THREE.Vector3(0, 0.82, 0.85);
       this.hpBarHeight = 1.68;
       return;
     }
 
     if (this.type === ENEMY_TYPES.LASER_TURRET) {
-      this._addPart(this.bodyGroup, 1.15, 0.24, 1.15, 0, 0.12, 0, this.matDarkArmor);
-      this._addPart(this.bodyGroup, 0.72, 0.75, 0.72, 0, 0.6, 0, this.matMidSlate);
-
-      const gimbal = new THREE.Group();
-      gimbal.position.set(0, 1.38, 0);
-      this.bodyGroup.add(gimbal);
-      this.animParts.gimbal = gimbal;
-
-      this._addPart(gimbal, 0.78, 0.62, 0.82, 0, 0, 0, this.matDarkArmor);
-      this._addPart(gimbal, 0.34, 0.34, 0.2, 0, 0.06, 0.42, this.matCoreGlow, true);
-      this._addPart(gimbal, 0.18, 0.18, 0.78, 0, -0.1, 0.58, this.matMidSlate);
-
       const sightGeom = new THREE.BoxGeometry(0.035, 0.035, 1);
       this.geometries.push(sightGeom);
       this.sightMat = this._trackMat(
@@ -1008,51 +778,6 @@ class VoxelEnemy {
     }
 
     if (this.type === ENEMY_TYPES.SECTOR_BOSS) {
-      const legL = new THREE.Group();
-      legL.position.set(-0.66, 1.45, 0);
-      this.bodyGroup.add(legL);
-      this._addPart(legL, 0.66, 1.4, 0.74, 0, -0.68, 0, this.matDarkArmor);
-      this._addPart(legL, 0.78, 0.32, 0.92, 0, -1.32, 0.08, this.matMidSlate);
-      this._addPart(legL, 0.7, 0.14, 0.78, 0, -0.5, 0.02, this.matGoldTrim);
-
-      const legR = new THREE.Group();
-      legR.position.set(0.66, 1.45, 0);
-      this.bodyGroup.add(legR);
-      this._addPart(legR, 0.66, 1.4, 0.74, 0, -0.68, 0, this.matDarkArmor);
-      this._addPart(legR, 0.78, 0.32, 0.92, 0, -1.32, 0.08, this.matMidSlate);
-      this._addPart(legR, 0.7, 0.14, 0.78, 0, -0.5, 0.02, this.matGoldTrim);
-      this.animParts.legL = legL;
-      this.animParts.legR = legR;
-
-      this._addPart(this.bodyGroup, 1.58, 0.44, 0.98, 0, 1.62, 0, this.matMidSlate);
-      this._addPart(this.bodyGroup, 2.2, 1.55, 1.32, 0, 2.6, 0, this.matDarkArmor);
-      this._addPart(this.bodyGroup, 2.3, 0.16, 1.38, 0, 3.28, 0, this.matGoldTrim);
-      this._addPart(this.bodyGroup, 0.74, 0.72, 1.4, 0, 2.62, 0.04, this.matCoreGlow, true);
-
-      for (const side of [-1, 1]) {
-        this._addPart(this.bodyGroup, 0.85, 0.84, 1.18, side * 1.52, 3.12, 0, this.matMidSlate);
-        this._addPart(this.bodyGroup, 0.92, 0.18, 1.24, side * 1.52, 3.58, 0, this.matGoldTrim);
-        this._addPart(this.bodyGroup, 0.24, 0.56, 0.28, side * 1.72, 3.9, -0.1, this.matCoreGlow);
-      }
-
-      const armL = new THREE.Group();
-      armL.position.set(-1.55, 2.85, 0.15);
-      this.bodyGroup.add(armL);
-      this._addPart(armL, 0.58, 0.68, 1.35, 0, -0.45, 0.45, this.matMidSlate);
-      this._addPart(armL, 0.34, 0.34, 0.65, 0, -0.45, 1.25, this.matCoreGlow);
-      this.animParts.armL = armL;
-
-      const armR = new THREE.Group();
-      armR.position.set(1.55, 2.85, 0.15);
-      this.bodyGroup.add(armR);
-      this._addPart(armR, 0.58, 0.68, 1.35, 0, -0.45, 0.45, this.matMidSlate);
-      this._addPart(armR, 0.34, 0.34, 0.65, 0, -0.45, 1.25, this.matCoreGlow);
-      this.animParts.armR = armR;
-
-      this._addPart(this.bodyGroup, 0.96, 0.74, 0.88, 0, 3.76, 0.06, this.matDarkArmor, true);
-      this._addPart(this.bodyGroup, 0.76, 0.22, 0.94, 0, 3.8, 0.08, this.matCoreGlow, true);
-      this._addPart(this.bodyGroup, 1.06, 0.16, 0.92, 0, 4.18, 0.06, this.matGoldTrim, true);
-
       const domeGeom = new THREE.IcosahedronGeometry(2.65, 1);
       this.geometries.push(domeGeom);
       this.shieldDomeMat = this._trackMat(
@@ -1105,36 +830,6 @@ class VoxelEnemy {
     }
 
     // HEAVY_GOLEM (Room Elite Juggernaut Mech)
-    const legL = new THREE.Group();
-    legL.position.set(-0.42, 1.05, 0);
-    this.bodyGroup.add(legL);
-    this._addPart(legL, 0.46, 1.05, 0.52, 0, -0.5, 0, this.matDarkArmor);
-    this._addPart(legL, 0.52, 0.22, 0.64, 0, -0.96, 0.06, this.matMidSlate);
-
-    const legR = new THREE.Group();
-    legR.position.set(0.42, 1.05, 0);
-    this.bodyGroup.add(legR);
-    this._addPart(legR, 0.46, 1.05, 0.52, 0, -0.5, 0, this.matDarkArmor);
-    this._addPart(legR, 0.52, 0.22, 0.64, 0, -0.96, 0.06, this.matMidSlate);
-    this.animParts.legL = legL;
-    this.animParts.legR = legR;
-
-    this._addPart(this.bodyGroup, 1.05, 0.32, 0.65, 0, 1.16, 0, this.matMidSlate);
-    this._addPart(this.bodyGroup, 1.44, 1.05, 0.88, 0, 1.84, 0, this.matDarkArmor);
-    this._addPart(this.bodyGroup, 0.46, 0.42, 0.94, 0, 1.88, 0.02, this.matCoreGlow, true);
-
-    this._addPart(this.bodyGroup, 0.54, 0.56, 0.78, -0.98, 2.16, 0, this.matMidSlate);
-    this._addPart(this.bodyGroup, 0.54, 0.56, 0.78, 0.98, 2.16, 0, this.matMidSlate);
-    this._addPart(this.bodyGroup, 0.58, 0.1, 0.82, -0.98, 2.46, 0, this.matCoreGlow);
-    this._addPart(this.bodyGroup, 0.58, 0.1, 0.82, 0.98, 2.46, 0, this.matCoreGlow);
-
-    this._addPart(this.bodyGroup, 0.38, 0.88, 0.42, -0.98, 1.48, 0.14, this.matDarkArmor);
-    this._addPart(this.bodyGroup, 0.42, 0.52, 0.98, 0.98, 1.56, 0.36, this.matMidSlate);
-    this._addPart(this.bodyGroup, 0.22, 0.22, 0.45, 0.98, 1.56, 0.96, this.matCoreGlow);
-
-    this._addPart(this.bodyGroup, 0.68, 0.52, 0.62, 0, 2.58, 0.04, this.matDarkArmor, true);
-    this._addPart(this.bodyGroup, 0.52, 0.16, 0.68, 0, 2.6, 0.06, this.matCoreGlow, true);
-
     this.muzzleOffset = new THREE.Vector3(0.98, 1.56, 1.1);
     this.hpBarHeight = 3.42;
   }
@@ -1202,7 +897,6 @@ class VoxelEnemy {
     this.hudSprite.position.set(0, this.hpBarHeight, 0);
     const wide = this.isElite || Boolean(this.affix);
     this.hudSprite.scale.set(wide ? 2.35 : 1.95, wide ? 0.7 : 0.58, 1);
-    // Show floating HP bar + visible Elite Affix tag immediately on Elite/Affixed enemies!
     this.hudSprite.visible = wide && !this.isBoss;
     this.root.add(this.hudSprite);
 
@@ -1226,7 +920,6 @@ class VoxelEnemy {
       ? '#ffb800'
       : 'rgba(255, 255, 255, 0.3)';
 
-    // Top Elite Affix / Aegis Tag Pill above HP bar
     if (hasAffix || hasAegis) {
       const tagText =
         hasAffix && hasAegis
@@ -1265,7 +958,6 @@ class VoxelEnemy {
     const bw = w - 24;
 
     if (this.maxAffixShield > 0) {
-      // Extra blue SHIELDED energy bar above HP bar
       const sPct = Math.max(0, Math.min(1, this.affixShield / this.maxAffixShield));
       ctx.fillStyle = 'rgba(41, 182, 246, 0.16)';
       ctx.fillRect(bx, panelTop + 18, bw, 8);
@@ -1298,10 +990,6 @@ class VoxelEnemy {
     }
   }
 
-  /**
-   * Resolves incoming player/ability damage with Boss Aegis Dome, Aegis Support Orb (-50%),
-   * BULWARK frontal shield (-35% non-AoE frontal hits), and SHIELDED extra energy shield bar.
-   */
   takeDamage(amount, element = 'KINETIC', context = null) {
     if (this.dead) return { killed: false, damage: 0 };
 
@@ -1316,7 +1004,6 @@ class VoxelEnemy {
     let bulwarkReduced = false;
     let aegisReduced = false;
 
-    // BULWARK Elite Affix: 35% reduced frontal non-AoE damage
     if (this.affixId === 'BULWARK' && context && !context.isAoE && context.sourcePos) {
       const toSource = new THREE.Vector3(
         context.sourcePos.x - this.position.x,
@@ -1337,7 +1024,6 @@ class VoxelEnemy {
       }
     }
 
-    // Aegis Support Orb tether: 50% damage resistance while tethered!
     if (this.aegisProtectedTimer > 0) {
       adjusted *= 0.5;
       aegisReduced = true;
@@ -1346,7 +1032,6 @@ class VoxelEnemy {
     const dmg = Math.max(1, Math.round(adjusted));
     let shieldDamaged = false;
 
-    // SHIELDED Elite Affix: blue energy shield absorbs damage first
     if (this.affixShield > 0) {
       shieldDamaged = true;
       const absorbed = Math.min(this.affixShield, dmg);
@@ -1408,14 +1093,12 @@ class VoxelEnemy {
     if (this.type === ENEMY_TYPES.AEGIS_ORB) {
       return this.position.clone().add(new THREE.Vector3(0, 1.75, 0));
     }
+    if (this.type === ENEMY_TYPES.SLAG_BOMBARDIER) {
+      return this.position.clone().add(new THREE.Vector3(0, 1.45, 0));
+    }
     return this.position.clone().add(new THREE.Vector3(0, this.height * 0.56, 0));
   }
 
-  /**
-   * Vertical obstacle test band:
-   * - Flying units (`HOVER_DRONE`, `AEGIS_ORB`) check Y = 1.35..2.58m.
-   * - Ground units check above `position.y + 0.44m` so `<= 0.36m` ramp steps can be climbed smoothly!
-   */
   _getCollisionYBand() {
     if (this.isFlying) {
       return {
@@ -1453,10 +1136,6 @@ class VoxelEnemy {
     return false;
   }
 
-  /**
-   * Updates ground unit elevation so ledge-spawned or ramp-climbing enemies step smoothly
-   * up/down ramps and fall cleanly with gravity when stepping off elevated decks.
-   */
   _updateGroundElevation(dt) {
     if (this.isFlying || this.type === ENEMY_TYPES.LASER_TURRET) return;
 
@@ -1500,9 +1179,6 @@ class VoxelEnemy {
     }
   }
 
-  /**
-   * Pushes the enemy cleanly out of any overlapping world AABB or neighboring enemy.
-   */
   _resolveDepenetration() {
     const r = this.radius + 0.04;
     const halfArena = 20.8 - r;
@@ -1541,7 +1217,6 @@ class VoxelEnemy {
       }
     }
 
-    // Soft enemy-to-enemy separation so packs don't stack inside each other
     const peers = this.manager.enemies;
     for (let i = 0; i < peers.length; i++) {
       const other = peers[i];
@@ -1648,9 +1323,6 @@ class VoxelEnemy {
     }
   }
 
-  /**
-   * Attempts to teleport `PHASE_BLINKER` 6-8m sideways/forward into a valid open spot.
-   */
   _tryPhaseBlink(dirToPlayer) {
     const angles = shuffleInPlace([-1.15, 1.15, -0.72, 0.72, -1.52, 1.52]);
     for (const ang of angles) {
@@ -1659,7 +1331,6 @@ class VoxelEnemy {
       const tx = this.position.x + vec.x * blinkDist;
       const tz = this.position.z + vec.z * blinkDist;
 
-      // Determine floor/deck height at target (tx, tz)
       let targetFloorY = 0;
       for (const c of this.world.colliders) {
         if (
@@ -1681,6 +1352,7 @@ class VoxelEnemy {
         this.root.position.copy(this.position);
         const newCenter = this.getCenterWorldPos();
 
+        this.blinkAnimTimer = 0.22;
         this.manager.spawnShatterBurst(oldCenter, oldY, '#00ff88', 8, false);
         this.manager.spawnShatterBurst(newCenter, targetFloorY, '#00ff88', 8, false);
         this.manager.audio.playDash();
@@ -1693,7 +1365,6 @@ class VoxelEnemy {
   update(dt, elapsed, playerPos, combat) {
     if (this.dead || (combat && combat.isDead)) return;
 
-    // 80ms hit-flash recovery
     if (this.flashTimer > 0) {
       this.flashTimer -= dt;
       if (this.flashTimer <= 0) {
@@ -1705,9 +1376,6 @@ class VoxelEnemy {
 
     if (this.hitJolt > 0) {
       this.hitJolt = Math.max(0, this.hitJolt - dt * 1.4);
-      this.bodyGroup.rotation.x = -this.hitJolt;
-    } else {
-      this.bodyGroup.rotation.x = 0;
     }
 
     // Animate Aegis Ward Ring & refresh HP bar tag when protection state toggles
@@ -1729,7 +1397,6 @@ class VoxelEnemy {
       }
     }
 
-    // Animate Elite Affix visuals
     if (this.affixAuraRing) {
       this.affixAuraRing.rotation.z += dt * 1.5;
       this.affixAuraMat.opacity = 0.52 + Math.sin(elapsed * 5.0 + this.phase) * 0.22;
@@ -1754,7 +1421,6 @@ class VoxelEnemy {
       this.bodyGroup.scale.set(1, 1, 1);
     }
 
-    // Elemental DoT ticks (BURN / CRYO)
     const slowMult = this.cryoTimer > 0 ? 0.55 : 1.0;
     const rateMult = slowMult * this.attackRateMult;
     if (this.cryoTimer > 0) this.cryoTimer -= dt;
@@ -1790,13 +1456,12 @@ class VoxelEnemy {
     this.root.rotation.y = targetYaw;
 
     const playerAimPos = playerPos.clone().add(new THREE.Vector3(0, 1.25, 0));
+    const anim = this._animState;
 
-    // --- Archetype-specific AI & Animations ---
+    // --- Archetype-specific AI & `src/models.js` Rig Animations ---
     if (this.type === ENEMY_TYPES.HOVER_DRONE) {
-      this.animParts.bladeL.rotation.y += dt * 26;
-      this.animParts.bladeR.rotation.y -= dt * 26;
-      this.animParts.hull.position.y = 1.65 + Math.sin(elapsed * 4.2 + this.phase) * 0.16;
-      this.animParts.hull.rotation.z = -this.strafeSign * 0.16;
+      anim.moveSpeed = 1;
+      anim.strafe = this.strafeSign;
 
       this.strafeTimer -= dt;
       if (this.strafeTimer <= 0) {
@@ -1813,8 +1478,10 @@ class VoxelEnemy {
       this._steerAndMove(wishDir, this.speed * slowMult, dt);
 
       this.attackCooldown -= dt * rateMult;
+      anim.telegraph = THREE.MathUtils.clamp((0.45 - this.attackCooldown) / 0.45, 0, 1);
       if (this.attackCooldown <= 0) {
         this.attackCooldown = 1.65 + Math.random() * 0.55;
+        anim.fireImpulse = 1;
         this.root.updateMatrixWorld(true);
         const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
         this.manager.spawnEnemyProjectile(
@@ -1827,13 +1494,8 @@ class VoxelEnemy {
         );
       }
     } else if (this.type === ENEMY_TYPES.AEGIS_ORB) {
-      // DATA_VAULT Signature: Orbits nearest ally & tethers glowing 50% DR beam
-      this.animParts.coreM.rotation.y += dt * 2.8;
-      this.animParts.ringOuter.rotation.y += dt * 1.9;
-      this.animParts.ringOuter.rotation.x = Math.sin(elapsed * 2.2 + this.phase) * 0.35;
-      this.animParts.ringInner.rotation.x += dt * 2.6;
-      this.animParts.ringInner.rotation.z -= dt * 1.8;
-      this.animParts.orbRoot.position.y = 1.75 + Math.sin(elapsed * 3.6 + this.phase) * 0.15;
+      this.rig.root.position.y = 1.75 + Math.sin(elapsed * 3.6 + this.phase) * 0.14;
+      anim.moveSpeed = 1;
 
       let nearestAlly = null;
       let nearestAllyDist = 17.5;
@@ -1865,7 +1527,6 @@ class VoxelEnemy {
         this.aegisTetherMesh.lookAt(allyCenter);
         this.aegisTetherMat.opacity = 0.62 + Math.sin(elapsed * 12) * 0.24;
 
-        // Escort ally at ~4.2m standoff while keeping safe distance from player
         const toAlly = new THREE.Vector3(
           nearestAlly.position.x - this.position.x,
           0,
@@ -1891,10 +1552,10 @@ class VoxelEnemy {
           dt
         );
 
-        // Fallback self-defense pulse bolt when no allies remain
         this.attackCooldown -= dt * rateMult;
         if (this.attackCooldown <= 0) {
           this.attackCooldown = 1.85;
+          anim.fireImpulse = 1;
           this.root.updateMatrixWorld(true);
           const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
           this.manager.spawnEnemyProjectile(
@@ -1908,10 +1569,10 @@ class VoxelEnemy {
         }
       }
     } else if (this.type === ENEMY_TYPES.PHASE_BLINKER) {
-      // ALIEN_SANCTUM Signature: Teleports 6-8m sideways/forward & fires rapid 3-round plasma bursts
-      const stride = elapsed * 11.5 * slowMult + this.phase;
-      this.animParts.legL.rotation.x = Math.sin(stride) * 0.45;
-      this.animParts.legR.rotation.x = Math.sin(stride + Math.PI) * 0.45;
+      if (this.blinkAnimTimer > 0) {
+        this.blinkAnimTimer = Math.max(0, this.blinkAnimTimer - dt);
+      }
+      anim.blink = this.blinkAnimTimer / 0.22;
 
       this.blinkCooldown -= dt * rateMult;
       if (this.blinkCooldown <= 0 && dist > 3.5) {
@@ -1923,6 +1584,7 @@ class VoxelEnemy {
       }
 
       if (dist > 6.0) {
+        anim.moveSpeed = 1;
         const flankSlide = new THREE.Vector3(-dirToPlayer.z, 0, dirToPlayer.x).multiplyScalar(
           this.strafeSign * 0.45
         );
@@ -1932,15 +1594,18 @@ class VoxelEnemy {
           dt
         );
       } else {
+        anim.moveSpeed = 0;
         this._updateGroundElevation(dt);
         this._resolveDepenetration();
       }
 
+      anim.telegraph = this.burstShotsRemaining > 0 ? 0.85 : 0;
       if (this.burstShotsRemaining > 0) {
         this.burstShotTimer -= dt * rateMult;
         if (this.burstShotTimer <= 0) {
           this.burstShotsRemaining -= 1;
           this.burstShotTimer = 0.13;
+          anim.fireImpulse = 1;
           this.root.updateMatrixWorld(true);
           const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
           this.manager.spawnEnemyProjectile(
@@ -1961,40 +1626,26 @@ class VoxelEnemy {
         }
       }
     } else if (this.type === ENEMY_TYPES.SLAG_BOMBARDIER) {
-      // SLAG_FOUNDRY Signature: Heavy walker lobbing arcing molten mortar shells with 1.2s impact warning ring
-      const walkPhase = elapsed * 5.6 * slowMult + this.phase;
       if (dist > 13.5) {
         this._steerAndMove(dirToPlayer, this.speed * slowMult, dt);
-        this.animParts.legs.forEach((p, idx) => {
-          p.rotation.x = Math.sin(walkPhase + (idx % 2) * Math.PI) * 0.32;
-        });
+        anim.moveSpeed = 1;
       } else if (dist < 6.8) {
         this._steerAndMove(dirToPlayer.clone().negate(), this.speed * 0.75 * slowMult, dt);
-        this.animParts.legs.forEach((p, idx) => {
-          p.rotation.x = Math.sin(walkPhase + (idx % 2) * Math.PI) * 0.28;
-        });
+        anim.moveSpeed = 0.8;
       } else {
         this._updateGroundElevation(dt);
         this._resolveDepenetration();
-        this.animParts.legs.forEach((p) => {
-          p.rotation.x = 0;
-        });
+        anim.moveSpeed = 0.25;
       }
 
-      this.animParts.mortarAssembly.position.y = THREE.MathUtils.lerp(
-        this.animParts.mortarAssembly.position.y,
-        1.72,
-        Math.min(1, dt * 8)
-      );
-
       this.attackCooldown -= dt * rateMult;
+      anim.telegraph = THREE.MathUtils.clamp((0.7 - this.attackCooldown) / 0.7, 0, 1);
       if (this.attackCooldown <= 0) {
         this.attackCooldown = 2.75 + Math.random() * 0.45;
-        this.animParts.mortarAssembly.position.y = 1.54; // Mortar recoil kick
+        anim.fireImpulse = 1;
         this.root.updateMatrixWorld(true);
         const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
 
-        // Predict player position 0.62s ahead
         const pVel = combat && combat.velocity ? combat.velocity : new THREE.Vector3();
         const predX = THREE.MathUtils.clamp(playerPos.x + pVel.x * 0.62, -18.5, 18.5);
         const predZ = THREE.MathUtils.clamp(playerPos.z + pVel.z * 0.62, -18.5, 18.5);
@@ -2019,12 +1670,6 @@ class VoxelEnemy {
         );
       }
     } else if (this.type === ENEMY_TYPES.SHOCK_SPIDER) {
-      // REACTOR_CORE Signature: Fast pack sprinter discharging a short-range 3.8m electric pulse
-      const scuttle = elapsed * 20.0 * slowMult + this.phase;
-      this.animParts.spiderLegs.forEach((leg, idx) => {
-        leg.piv.rotation.y = Math.sin(scuttle + idx * 1.1) * 0.34;
-      });
-
       if (this.spiderPulseCooldown > 0) {
         this.spiderPulseCooldown -= dt * rateMult;
       }
@@ -2034,6 +1679,8 @@ class VoxelEnemy {
         this._steerAndMove(dirToPlayer, this.speed * 0.45 * slowMult, dt);
 
         const chargePct = 1 - Math.max(0, this.spiderPulseTimer / 0.48);
+        anim.moveSpeed = 0.45;
+        anim.telegraph = chargePct;
         this.spiderPulseMesh.visible = true;
         this.spiderPulseMesh.scale.setScalar(0.35 + chargePct * 0.65);
         this.spiderPulseMat.opacity = 0.45 + chargePct * 0.45;
@@ -2041,6 +1688,7 @@ class VoxelEnemy {
         if (this.spiderPulseTimer <= 0) {
           this.spiderPulseMesh.visible = false;
           this.spiderPulseCooldown = 1.95;
+          anim.fireImpulse = 1;
           this.manager.audio.playLightning();
           this.manager.spawnShockwaveRing(
             this.position.clone(),
@@ -2056,7 +1704,9 @@ class VoxelEnemy {
         }
       } else {
         this.spiderPulseMesh.visible = false;
+        anim.telegraph = 0;
         if (dist > 1.7) {
+          anim.moveSpeed = 1.25;
           const zig = Math.sin(elapsed * 5.2 + this.phase) * 0.28;
           const side = new THREE.Vector3(-dirToPlayer.z, 0, dirToPlayer.x);
           this._steerAndMove(
@@ -2065,6 +1715,7 @@ class VoxelEnemy {
             dt
           );
         } else {
+          anim.moveSpeed = 0;
           this._updateGroundElevation(dt);
           this._resolveDepenetration();
         }
@@ -2075,12 +1726,9 @@ class VoxelEnemy {
         }
       }
     } else if (this.type === ENEMY_TYPES.STALKER_HOUND) {
-      const stride = elapsed * 14 * slowMult + this.phase;
-      const legs = this.animParts.legs;
-      legs[0].rotation.x = Math.sin(stride) * 0.55;
-      legs[1].rotation.x = Math.sin(stride + Math.PI) * 0.55;
-      legs[2].rotation.x = Math.sin(stride + Math.PI) * 0.55;
-      legs[3].rotation.x = Math.sin(stride) * 0.55;
+      anim.moveSpeed = this.lungeTimer > 0 ? 1.6 : dist > 1.85 ? 1 : 0;
+      anim.telegraph =
+        dist < 4.6 ? THREE.MathUtils.clamp((0.6 - this.attackCooldown) / 0.6, 0, 1) : 0;
 
       if (this.lungeTimer > 0) {
         this.lungeTimer -= dt;
@@ -2103,20 +1751,16 @@ class VoxelEnemy {
       const verticalDelta = Math.abs(playerPos.y - this.position.y);
       if (dist <= 2.2 && verticalDelta < 1.8 && this.attackCooldown <= 0) {
         this.attackCooldown = 1.05;
-        this.animParts.head.rotation.x = 0.38;
+        anim.fireImpulse = 1;
         if (combat && !combat.isDead) {
           combat.takePlayerDamage(this.damage, this.position);
         }
-      } else {
-        this.animParts.head.rotation.x = THREE.MathUtils.lerp(
-          this.animParts.head.rotation.x,
-          0,
-          Math.min(1, dt * 10)
-        );
       }
     } else if (this.type === ENEMY_TYPES.LASER_TURRET) {
       this.root.updateMatrixWorld(true);
       const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
+      anim.aimPitch = Math.atan2(playerAimPos.y - muzzleWorld.y, dist);
+      anim.telegraph = this.telegraphTimer > 0 ? 1 - this.telegraphTimer / 0.92 : 0;
 
       if (this.telegraphTimer > 0) {
         this.telegraphTimer -= dt * rateMult;
@@ -2135,6 +1779,7 @@ class VoxelEnemy {
 
         if (this.telegraphTimer <= 0) {
           this.sightBeam.visible = false;
+          anim.fireImpulse = 1;
           this.attackCooldown = 2.35 + Math.random() * 0.55;
           this.manager.spawnEnemyProjectile(
             muzzleWorld,
@@ -2153,22 +1798,20 @@ class VoxelEnemy {
         }
       }
     } else if (this.type === ENEMY_TYPES.HEAVY_GOLEM) {
-      const walkPhase = elapsed * 5.2 * slowMult + this.phase;
       if (dist > 5.5) {
         this._steerAndMove(dirToPlayer, this.speed * slowMult, dt);
-        this.animParts.legL.rotation.x = Math.sin(walkPhase) * 0.36;
-        this.animParts.legR.rotation.x = Math.sin(walkPhase + Math.PI) * 0.36;
-        this.bodyGroup.position.y = Math.abs(Math.sin(walkPhase)) * 0.08;
+        anim.moveSpeed = 1;
       } else {
         this._updateGroundElevation(dt);
         this._resolveDepenetration();
-        this.animParts.legL.rotation.x = 0;
-        this.animParts.legR.rotation.x = 0;
+        anim.moveSpeed = 0;
       }
 
       this.attackCooldown -= dt * rateMult;
+      anim.telegraph = THREE.MathUtils.clamp((0.6 - this.attackCooldown) / 0.6, 0, 1);
       if (this.attackCooldown <= 0) {
         this.attackCooldown = 2.2;
+        anim.fireImpulse = 1;
         this.root.updateMatrixWorld(true);
         const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
         for (const angleOffset of [-0.14, 0, 0.14]) {
@@ -2207,10 +1850,8 @@ class VoxelEnemy {
         this._resolveDepenetration();
 
         const progress = 1 - Math.max(0, this.slamTelegraphTimer / 1.15);
-        this.animParts.armL.rotation.x = THREE.MathUtils.lerp(0, -1.55, progress);
-        this.animParts.armR.rotation.x = THREE.MathUtils.lerp(0, -1.55, progress);
-        this.animParts.legL.rotation.x = 0;
-        this.animParts.legR.rotation.x = 0;
+        anim.telegraph = progress;
+        anim.moveSpeed = 0;
 
         this.slamTelegraphMesh.visible = true;
         this.slamTelegraphMesh.scale.setScalar(0.55 + progress * 0.75);
@@ -2219,8 +1860,8 @@ class VoxelEnemy {
 
         if (this.slamTelegraphTimer <= 0) {
           this.slamTelegraphMesh.visible = false;
-          this.animParts.armL.rotation.x = 0.42;
-          this.animParts.armR.rotation.x = 0.42;
+          anim.telegraph = 0;
+          anim.slamImpulse = true;
           this.slamCooldown = 6.0;
           this.manager.audio.playBossSlam();
           this.manager.spawnShockwaveRing(
@@ -2231,28 +1872,15 @@ class VoxelEnemy {
         }
       } else {
         this.slamTelegraphMesh.visible = false;
-        this.animParts.armL.rotation.x = THREE.MathUtils.lerp(
-          this.animParts.armL.rotation.x,
-          0,
-          Math.min(1, dt * 7)
-        );
-        this.animParts.armR.rotation.x = THREE.MathUtils.lerp(
-          this.animParts.armR.rotation.x,
-          0,
-          Math.min(1, dt * 7)
-        );
+        anim.telegraph = 0;
 
-        const walkPhase = elapsed * 4.4 * slowMult + this.phase;
         if (dist > 6.8) {
           this._steerAndMove(dirToPlayer, this.speed * slowMult, dt);
-          this.animParts.legL.rotation.x = Math.sin(walkPhase) * 0.32;
-          this.animParts.legR.rotation.x = Math.sin(walkPhase + Math.PI) * 0.32;
-          this.bodyGroup.position.y = Math.abs(Math.sin(walkPhase)) * 0.09;
+          anim.moveSpeed = 1;
         } else {
           this._updateGroundElevation(dt);
           this._resolveDepenetration();
-          this.animParts.legL.rotation.x = 0;
-          this.animParts.legR.rotation.x = 0;
+          anim.moveSpeed = 0;
         }
 
         this.slamCooldown -= dt * slowMult;
@@ -2263,6 +1891,7 @@ class VoxelEnemy {
         this.attackCooldown -= dt * slowMult;
         if (this.attackCooldown <= 0 && this.slamTelegraphTimer <= 0) {
           this.attackCooldown = this.isShielded() ? 2.3 : 1.8;
+          anim.fireImpulse = 1;
           this.root.updateMatrixWorld(true);
           const muzL = this.muzzleOffsetL.clone().applyMatrix4(this.root.matrixWorld);
           const muzR = this.muzzleOffsetR.clone().applyMatrix4(this.root.matrixWorld);
@@ -2287,10 +1916,18 @@ class VoxelEnemy {
       }
     }
 
+    anim.time = elapsed;
+    anim.slowMult = slowMult;
+    anim.hitJolt = this.hitJolt;
+    animateRig(this.rig, anim, dt);
+    anim.fireImpulse = 0;
+    anim.slamImpulse = false;
+
     this.root.position.copy(this.position);
   }
 
   dispose() {
+    disposeRig(this.rig);
     if (this.pylons && this.pylons.length > 0) {
       for (const p of this.pylons) {
         if (!p.dead) {
@@ -2345,7 +1982,6 @@ export class EnemyManager {
     this.shockwaves = [];
     this.shatterCubes = [];
 
-    // Phase 4.5 Staggered 2-Wave state (Depth 4+)
     this._pendingWave2Specs = [];
     this._waveContext = { depth: 1, biomeAccent: '#1e78ff', biomeKey: 'DATA_VAULT' };
     this._currentWave = 1;
@@ -2440,17 +2076,10 @@ export class EnemyManager {
     };
   }
 
-  /**
-   * Includes queued Wave 2 reinforcements so `_checkRoomClear()` never triggers before Wave 2 clears!
-   */
   getAliveCount() {
     return this.enemies.length + this._pendingWave2Specs.length;
   }
 
-  /**
-   * Verifies candidate spawn position has zero AABB overlap with world geometry/hazards,
-   * solid deck support when elevated, spacing from other enemies, and `>= minClearance` (10m) from player.
-   */
   _isSpawnPositionValid(
     pos,
     type,
@@ -2529,10 +2158,6 @@ export class EnemyManager {
     return true;
   }
 
-  /**
-   * Selects a randomized spawn position from the room's 16+ dynamic `world.spawnNodes`
-   * respecting `>= 10.0m` player clearance and zone/flank preferences.
-   */
   _pickDynamicSpawnNode(type, placedList, playerPos, options = {}) {
     const base = BASE_ARCHETYPES[type] || BASE_ARCHETYPES.HOVER_DRONE;
     const minClearance = options.minClearance ?? DIFFICULTY_SCALING.minPlayerSpawnClearance;
@@ -2545,7 +2170,6 @@ export class EnemyManager {
         : [];
     shuffleInPlace(rawNodes);
 
-    // Score & order randomized nodes by archetype / Wave-2 flank preference
     rawNodes.sort((a, b) => {
       const score = (n) => {
         let s = Math.random() * 0.4;
@@ -2564,7 +2188,6 @@ export class EnemyManager {
       return score(b) - score(a);
     });
 
-    // Pass 1: Strict >= 10.0m clearance against dynamic spawnNodes
     for (const clearance of [minClearance, 7.8]) {
       for (const node of rawNodes) {
         for (let attempt = 0; attempt < 4; attempt++) {
@@ -2581,7 +2204,6 @@ export class EnemyManager {
         }
       }
 
-      // Pass 2: Wide randomized arena floor sampling at current clearance
       for (let sample = 0; sample < 56; sample++) {
         const cand = new THREE.Vector3(
           (Math.random() - 0.5) * 32,
@@ -2595,7 +2217,6 @@ export class EnemyManager {
       }
     }
 
-    // Far-corner fallback opposite player
     const fx = playerPos.x >= 0 ? -15.5 : 15.5;
     const fz = playerPos.z >= 0 ? -12.0 : 8.5;
     const fallback = new THREE.Vector3(fx, 0, fz);
@@ -2620,7 +2241,6 @@ export class EnemyManager {
       return forcedAffix;
     }
     if (depth < DIFFICULTY_SCALING.eliteAffixStartDepth) return null;
-    // 25% at Depth 4 scaling smoothly up to 40% at Depth 10+
     const chance = Math.min(0.4, 0.25 + (depth - 4) * 0.025);
     if (Math.random() < chance) {
       return ELITE_AFFIX_IDS[Math.floor(Math.random() * ELITE_AFFIX_IDS.length)];
@@ -2628,9 +2248,6 @@ export class EnemyManager {
     return null;
   }
 
-  /**
-   * Spawns a 0.8s Holographic Warp-In Beam & floor materialization ring at `pos`.
-   */
   spawnWarpInBeam(pos, colorHex = '#00f2ff', height = 4.6) {
     const group = new THREE.Group();
     group.position.copy(pos);
@@ -2691,10 +2308,6 @@ export class EnemyManager {
     return enemy;
   }
 
-  /**
-   * Spawns a Sector Boss every 5th Depth OR biome-specific dynamic waves (split into
-   * 2 staggered waves from Depth 4+ so players cannot camp one corner!).
-   */
   spawnWaveForDepth(
     depth,
     biomeAccent = '#1e78ff',
@@ -2706,7 +2319,6 @@ export class EnemyManager {
     this._waveContext = { depth, biomeAccent, biomeKey };
     const placedList = [];
 
-    // Every 5th Depth: Sector Boss Encounter!
     if (depth % 5 === 0) {
       let bossPos = new THREE.Vector3(0, 0, -1.5);
       for (const anchor of BOSS_COURT_ANCHORS) {
@@ -2734,7 +2346,6 @@ export class EnemyManager {
         : '';
     const forcedAffix = ELITE_AFFIXES[urlAffix] ? urlAffix : null;
 
-    // Build full room enemy roster from biome-specific table + Room Elite(s)
     const specs = [];
     const eliteCount = depth >= 7 ? 2 : 1;
     for (let e = 0; e < eliteCount; e++) {
@@ -2751,7 +2362,6 @@ export class EnemyManager {
         type: rolledType,
         affixId: this._rollEliteAffixForDepth(depth, i === 0 ? forcedAffix : null),
       });
-      // Shock Spiders hunt in packs: rolling a Shock Spider adds an extra pack mate!
       if (rolledType === ENEMY_TYPES.SHOCK_SPIDER && specs.length < 16) {
         specs.push({
           type: ENEMY_TYPES.SHOCK_SPIDER,
@@ -2760,7 +2370,6 @@ export class EnemyManager {
       }
     }
 
-    // Guarantee at least 25% Elite Affix presence at Depth 4+ (so RNG streaks never produce 0 affixes)
     if (depth >= DIFFICULTY_SCALING.eliteAffixStartDepth) {
       const minAffixed = Math.max(2, Math.ceil(specs.length * 0.25));
       let currentAffixed = specs.filter((s) => Boolean(s.affixId)).length;
@@ -2776,7 +2385,6 @@ export class EnemyManager {
       }
     }
 
-    // guarantee at least 1 non-Orb ally whenever an AEGIS_ORB is in a wave
     const ensureOrbHasAlly = (waveArr) => {
       if (
         waveArr.length > 0 &&
@@ -2786,7 +2394,6 @@ export class EnemyManager {
       }
     };
 
-    // Depth 4+: Split into 2 Staggered Waves (~60% Wave 1, ~40% Wave 2 flank surge)
     if (depth >= DIFFICULTY_SCALING.staggeredWaveStartDepth && specs.length >= 6) {
       this._totalWaves = 2;
       this._currentWave = 1;
@@ -2814,10 +2421,6 @@ export class EnemyManager {
     return this.getAliveCount();
   }
 
-  /**
-   * Triggers Staggered Wave 2 when Wave 1 drops to <= 2 living enemies, warping reinforcements
-   * onto opposite flanks (>= 10m from player) with a rift chime!
-   */
   _triggerStaggeredWave2IfReady(playerPos) {
     if (this._pendingWave2Specs.length === 0 || this.enemies.length > 2) {
       return;
@@ -2831,7 +2434,6 @@ export class EnemyManager {
       radius: e.radius,
     }));
 
-    // Choose opposite flank(s) relative to player's current X coordinate
     const primaryOppositeSide =
       playerPos.x > 2.2 ? 'LEFT' : playerPos.x < -2.2 ? 'RIGHT' : null;
 
@@ -2855,15 +2457,11 @@ export class EnemyManager {
     }
   }
 
-  /**
-   * Spawns a Slag Bombardier arcing molten mortar shell + glowing orange 1.2s ground-impact warning ring.
-   */
   spawnMortarShell(startPos, targetGroundPos, damage, flightDuration = 1.2) {
     const blastRadius = 3.4;
     const geoms = [];
     const mats = [];
 
-    // Parabolic molten voxel bomb
     const shellGeom = new THREE.OctahedronGeometry(0.28, 0);
     const shellMat = new THREE.MeshBasicMaterial({ color: 0xff6a00 });
     const shellMesh = new THREE.Mesh(shellGeom, shellMat);
@@ -2872,7 +2470,6 @@ export class EnemyManager {
     geoms.push(shellGeom);
     mats.push(shellMat);
 
-    // Ground-impact warning ring + expanding inner fill disc
     const ringGroup = new THREE.Group();
     ringGroup.position.set(targetGroundPos.x, targetGroundPos.y + 0.08, targetGroundPos.z);
     this.enemyGroup.add(ringGroup);
@@ -2923,9 +2520,6 @@ export class EnemyManager {
     });
   }
 
-  /**
-   * Spawns a VOLATILE Elite Affix 1.2s telegraphed plasma detonation on enemy death!
-   */
   spawnVolatileDeathBomb(groundPos, damage) {
     const fuseTime = ELITE_AFFIXES.VOLATILE.fuseTime;
     const blastRadius = ELITE_AFFIXES.VOLATILE.blastRadius;
@@ -3019,7 +2613,7 @@ export class EnemyManager {
       maxRadius,
       speed,
       damage,
-      hitPlayer: maxRadius <= 4.2, // Short-range visual ring for Shock Spider handles its own direct pulse check
+      hitPlayer: maxRadius <= 4.2,
     });
   }
 
@@ -3086,6 +2680,50 @@ export class EnemyManager {
     }
   }
 
+  /**
+   * Flings the `src/models.js` rig's own armour plates, joints and glowing cores as gravity-affected shards.
+   */
+  spawnRigShatter(rig, floorY, center, maxPieces = 16, isLarge = false) {
+    if (!rig) return;
+    const pieces = createShatterPieces(rig, maxPieces, isLarge ? 0.75 : 0.5);
+    const unit = 0.22;
+    for (const pc of pieces) {
+      const mat = new THREE.MeshStandardMaterial({
+        color: pc.color,
+        emissive: pc.emissive,
+        emissiveIntensity: pc.emissiveIntensity,
+        roughness: pc.roughness,
+        metalness: Math.min(0.7, pc.metalness),
+      });
+      const cube = new THREE.Mesh(this._sharedCubeGeom, mat);
+      cube.position.copy(pc.position);
+      cube.quaternion.copy(pc.quaternion);
+      cube.scale.set(pc.size.x / unit, pc.size.y / unit, pc.size.z / unit);
+      cube.castShadow = true;
+      this.enemyGroup.add(cube);
+
+      const out = new THREE.Vector3().subVectors(pc.position, center);
+      out.y = 0;
+      if (out.lengthSq() < 0.0001) out.set(Math.random() - 0.5, 0, Math.random() - 0.5);
+      out.normalize().multiplyScalar((isLarge ? 4.5 : 3.2) + Math.random() * 3.0);
+      out.y = 3.2 + Math.random() * (isLarge ? 5.5 : 4.0);
+
+      this.shatterCubes.push({
+        mesh: cube,
+        mat,
+        vel: out,
+        floorY: floorY + Math.min(pc.size.x, pc.size.y, pc.size.z) * 0.5,
+        rotVel: new THREE.Vector3(
+          (Math.random() - 0.5) * 10,
+          (Math.random() - 0.5) * 10,
+          (Math.random() - 0.5) * 10
+        ),
+        life: 1.5 + Math.random() * 0.6,
+        maxLife: 2.1,
+      });
+    }
+  }
+
   handleEnemyKilled(enemy) {
     const idx = this.enemies.indexOf(enemy);
     if (idx === -1) return;
@@ -3100,15 +2738,21 @@ export class EnemyManager {
     const wasVolatile = enemy.affixId === 'VOLATILE';
     const volatileDmg = Math.round(enemy.damage * 1.45);
 
+    this.spawnRigShatter(
+      enemy.rig,
+      dropPos.y,
+      center,
+      isBoss ? 30 : isElite ? 22 : 14,
+      isBoss || isElite
+    );
     this.spawnShatterBurst(
       center,
       dropPos.y,
       accent,
-      isBoss ? 26 : isElite ? 18 : 14,
+      isBoss ? 12 : isElite ? 8 : 6,
       isBoss || isElite
     );
 
-    // VOLATILE Elite Affix: telegraphed 1.2s plasma detonation on death!
     if (wasVolatile) {
       this.spawnVolatileDeathBomb(dropPos, volatileDmg);
     }
@@ -3143,7 +2787,6 @@ export class EnemyManager {
     if (!combat || combat.isDead) return;
     const playerPos = combat.position;
 
-    // 1. Update active enemies
     for (let i = this.enemies.length - 1; i >= 0; i--) {
       if (combat.isDead || i >= this.enemies.length) return;
       const e = this.enemies[i];
@@ -3158,11 +2801,8 @@ export class EnemyManager {
     }
 
     this.harvestDeadEnemies();
-
-    // 1b. Check if Staggered Wave 2 reinforcements should warp in (<= 2 Wave 1 hostiles remaining)
     this._triggerStaggeredWave2IfReady(playerPos);
 
-    // 1c. Update 0.8s Holographic Warp-In Beams
     for (let i = this.warpBeams.length - 1; i >= 0; i--) {
       const wb = this.warpBeams[i];
       wb.life -= dt;
@@ -3180,7 +2820,6 @@ export class EnemyManager {
       }
     }
 
-    // 2. Update Slag Bombardier Arcing Molten Mortar Shells & 1.2s Warning Rings
     for (let i = this.mortarShells.length - 1; i >= 0; i--) {
       if (combat.isDead || i >= this.mortarShells.length) return;
       const ms = this.mortarShells[i];
@@ -3229,7 +2868,6 @@ export class EnemyManager {
       }
     }
 
-    // 2b. Update VOLATILE Elite Affix 1.2s Telegraphed Plasma Death Detonations
     for (let i = this.volatileBombs.length - 1; i >= 0; i--) {
       if (combat.isDead || i >= this.volatileBombs.length) return;
       const vb = this.volatileBombs[i];
@@ -3270,7 +2908,6 @@ export class EnemyManager {
       }
     }
 
-    // 3. Update Boss Ground-Slam & Shock Spider Shockwave Rings
     for (let i = this.shockwaves.length - 1; i >= 0; i--) {
       if (combat.isDead || i >= this.shockwaves.length) return;
       const sw = this.shockwaves[i];
@@ -3304,7 +2941,6 @@ export class EnemyManager {
       }
     }
 
-    // 4. Update enemy projectiles (remove hit projectile BEFORE takePlayerDamage)
     const playerCenter = playerPos.clone().add(new THREE.Vector3(0, 1.0, 0));
     for (let i = this.projectiles.length - 1; i >= 0; i--) {
       if (combat.isDead || i >= this.projectiles.length) return;
@@ -3347,7 +2983,6 @@ export class EnemyManager {
       }
     }
 
-    // 5. Update gravity-affected voxel death shatter cubes
     for (let i = this.shatterCubes.length - 1; i >= 0; i--) {
       const c = this.shatterCubes[i];
       if (!c) continue;

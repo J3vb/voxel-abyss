@@ -9,6 +9,9 @@
 import * as THREE from 'three';
 import { DEFAULT_PLAYER_STATS, MAX_CRIT_CHANCE } from './config.js';
 import { activeBlessingManager, computeVampiricSiphonStats } from './blessings.js';
+import { buildWeaponRig, createViewmodelMaterials, animateRig } from './models.js';
+
+const VIEWMODEL_ARCHETYPES = ['PULSE_RIFLE', 'ARC_SCATTERGUN', 'RAIL_REVOLVER'];
 
 const GRAVITY = 28.0;
 const JUMP_VELOCITY = 10.4;
@@ -159,8 +162,9 @@ export class CombatController {
   }
 
   /**
-   * Builds a chunky, multi-part 3D voxel firearm (25+ voxel sub-blocks) + voxel gloved hand/forearm
-   * inspired by the dark carbon, gold trim, glowing elemental vent cells, and stepped voxel silhouette.
+   * Builds the three detailed first-person weapon rigs from `src/models.js` (Pulse Rifle, Arc Scattergun,
+   * Rail Revolver: layered shrouds, cooling fins, holographic sight frame, glowing element-tinted core
+   * chambers and a blocky gloved hand/forearm). Only the equipped archetype's rig is visible.
    */
   _buildChunkyVoxelViewmodel() {
     this.weaponAnchor = new THREE.Group();
@@ -170,231 +174,30 @@ export class CombatController {
     this.weaponModelGroup = new THREE.Group();
     this.weaponAnchor.add(this.weaponModelGroup);
 
-    // Core Viewmodel Voxel Materials
-    this.matCarbonDark = new THREE.MeshStandardMaterial({
-      color: 0x1c222e,
-      roughness: 0.55,
-      metalness: 0.58,
-    });
-    this.matSlateSteel = new THREE.MeshStandardMaterial({
-      color: 0x323d52,
-      roughness: 0.42,
-      metalness: 0.72,
-    });
-    this.matBronzeTrim = new THREE.MeshStandardMaterial({
-      color: 0xc9933b,
-      roughness: 0.36,
-      metalness: 0.78,
-    });
-    this.matGloveDark = new THREE.MeshStandardMaterial({
-      color: 0x171b24,
-      roughness: 0.82,
-      metalness: 0.2,
-    });
-    this.matSkinVoxel = new THREE.MeshStandardMaterial({
-      color: 0xd9a17c,
-      roughness: 0.75,
-      metalness: 0.05,
-    });
-    this.matElementVent = new THREE.MeshStandardMaterial({
-      color: 0x00f2ff,
-      emissive: 0x00f2ff,
-      emissiveIntensity: 0.9,
-      roughness: 0.28,
-      metalness: 0.15,
-    });
-    this.matSightGlow = new THREE.MeshStandardMaterial({
-      color: 0xffaa00,
-      emissive: 0xff9900,
-      emissiveIntensity: 0.92,
-      roughness: 0.28,
-    });
+    const vm = createViewmodelMaterials();
+    this.viewmodelMats = vm;
+    this.matCarbonDark = vm.carbon;
+    this.matSlateSteel = vm.gunmetal;
+    this.matBronzeTrim = vm.trim;
+    this.matGloveDark = vm.glove;
+    this.matSkinVoxel = vm.skin;
+    this.matElementVent = vm.core;
+    this.matSightGlow = vm.sight;
 
-    const addVoxel = (parent, w, h, d, x, y, z, mat) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
-      mesh.position.set(x, y, z);
-      parent.add(mesh);
-      return mesh;
-    };
-
-    // --- 1. Chunky Carbon Upper & Lower Receiver Chassis ---
-    // Stepped rear stock / buffer block
-    addVoxel(this.weaponModelGroup, 0.088, 0.095, 0.16, 0, -0.008, 0.22, this.matCarbonDark);
-    addVoxel(this.weaponModelGroup, 0.104, 0.112, 0.26, 0, 0.012, 0.03, this.matCarbonDark);
-    addVoxel(this.weaponModelGroup, 0.116, 0.052, 0.28, 0, -0.044, 0.02, this.matSlateSteel);
-
-    // Top glowing plasma spine core visible between stepped receiver ribs
-    addVoxel(this.weaponModelGroup, 0.044, 0.024, 0.22, 0, 0.068, 0.03, this.matElementVent);
-    for (let i = 0; i < 4; i++) {
-      addVoxel(
-        this.weaponModelGroup,
-        0.096,
-        0.018,
-        0.026,
-        0,
-        0.072,
-        -0.05 + i * 0.055,
-        this.matSlateSteel
-      );
+    this.weaponRigs = {};
+    for (const archetypeId of VIEWMODEL_ARCHETYPES) {
+      const rig = buildWeaponRig(archetypeId, vm);
+      rig.root.visible = false;
+      rig.root.traverse((o) => {
+        o.frustumCulled = false;
+      });
+      this.weaponModelGroup.add(rig.root);
+      this.weaponRigs[archetypeId] = rig;
     }
+    this.activeWeaponRig = null;
+    this._vmFireImpulse = 0;
 
-    // --- 2. Chunky Voxel Iron Sights (Rear U-notch + Glowing Front Post) ---
-    addVoxel(this.weaponModelGroup, 0.022, 0.034, 0.028, -0.03, 0.088, 0.13, this.matCarbonDark);
-    addVoxel(this.weaponModelGroup, 0.022, 0.034, 0.028, 0.03, 0.088, 0.13, this.matCarbonDark);
-    addVoxel(this.weaponModelGroup, 0.016, 0.016, 0.016, -0.03, 0.096, 0.14, this.matSightGlow);
-    addVoxel(this.weaponModelGroup, 0.016, 0.016, 0.016, 0.03, 0.096, 0.14, this.matSightGlow);
-
-    // --- 3. Metallic Barrel Shroud & Archetype-Swappable Front Assembly ---
-    this.shroudGroup = new THREE.Group();
-    this.weaponModelGroup.add(this.shroudGroup);
-
-    // Heavy stepped barrel shroud blocks
-    addVoxel(this.shroudGroup, 0.108, 0.104, 0.26, 0, 0.01, -0.22, this.matSlateSteel);
-    addVoxel(this.shroudGroup, 0.092, 0.088, 0.16, 0, 0.012, -0.41, this.matCarbonDark);
-    // Bronze/Gold rarity collar trim brackets (like reference art)
-    addVoxel(this.shroudGroup, 0.118, 0.024, 0.045, 0, 0.056, -0.13, this.matBronzeTrim);
-    addVoxel(this.shroudGroup, 0.118, 0.024, 0.045, 0, -0.036, -0.28, this.matBronzeTrim);
-
-    // Front iron sight post
-    addVoxel(this.shroudGroup, 0.026, 0.032, 0.03, 0, 0.072, -0.43, this.matCarbonDark);
-    addVoxel(this.shroudGroup, 0.014, 0.018, 0.016, 0, 0.085, -0.43, this.matSightGlow);
-
-    // Twin bore muzzle barrels
-    this.upperBarrel = addVoxel(
-      this.shroudGroup,
-      0.042,
-      0.042,
-      0.13,
-      0,
-      0.024,
-      -0.52,
-      this.matSlateSteel
-    );
-    this.lowerUnderbarrel = addVoxel(
-      this.shroudGroup,
-      0.036,
-      0.032,
-      0.1,
-      0,
-      -0.02,
-      -0.5,
-      this.matCarbonDark
-    );
-
-    // --- 4. Recessed Glowing Elemental Energy Vents along Both Sides ---
-    for (const side of [-1, 1]) {
-      // Side recessed energy chamber window
-      addVoxel(
-        this.weaponModelGroup,
-        0.014,
-        0.038,
-        0.19,
-        side * 0.054,
-        0.014,
-        -0.21,
-        this.matElementVent
-      );
-      // Ribbed vertical shroud bars over the glowing core so it looks caged in voxel metal
-      for (let r = 0; r < 4; r++) {
-        addVoxel(
-          this.weaponModelGroup,
-          0.02,
-          0.052,
-          0.018,
-          side * 0.055,
-          0.014,
-          -0.14 - r * 0.046,
-          this.matCarbonDark
-        );
-      }
-      // Rear receiver glowing status gills
-      for (let g = 0; g < 3; g++) {
-        addVoxel(
-          this.weaponModelGroup,
-          0.014,
-          0.026,
-          0.02,
-          side * 0.053,
-          0.016,
-          0.0 + g * 0.038,
-          this.matElementVent
-        );
-      }
-    }
-
-    // --- 5. Pistol Grip & Removable Glowing Power Cell Magazine ---
-    const grip = addVoxel(
-      this.weaponModelGroup,
-      0.064,
-      0.135,
-      0.076,
-      0,
-      -0.115,
-      0.12,
-      this.matGloveDark
-    );
-    grip.rotation.x = 0.22;
-
-    this.magMesh = addVoxel(
-      this.weaponModelGroup,
-      0.062,
-      0.135,
-      0.078,
-      0,
-      -0.115,
-      -0.05,
-      this.matCarbonDark
-    );
-    addVoxel(this.magMesh, 0.068, 0.075, 0.024, 0, -0.01, -0.01, this.matElementVent);
-
-    // --- 6. Chunky Voxel Forearm & Tactical Gloved Support Hand (Left Hand under Shroud) ---
-    this.handGroup = new THREE.Group();
-    this.weaponModelGroup.add(this.handGroup);
-
-    // Forearm coming in from bottom-left (like reference concept screenshots)
-    const forearm = new THREE.Group();
-    forearm.position.set(-0.115, -0.175, -0.03);
-    forearm.rotation.set(0.42, 0.28, -0.32);
-    this.handGroup.add(forearm);
-
-    // Armored sleeve cuff + voxel forearm skin + tactical fingerless glove palm & fingers
-    addVoxel(forearm, 0.088, 0.086, 0.16, 0, 0, 0.12, this.matCarbonDark);
-    addVoxel(forearm, 0.078, 0.076, 0.11, 0, 0, 0.0, this.matSkinVoxel);
-    addVoxel(forearm, 0.084, 0.08, 0.095, 0.01, 0.01, -0.09, this.matGloveDark);
-
-    // Voxel thumb & fingers wrapping up onto the under-shroud handguard
-    addVoxel(
-      this.handGroup,
-      0.032,
-      0.058,
-      0.048,
-      -0.064,
-      -0.025,
-      -0.19,
-      this.matSkinVoxel
-    );
-    addVoxel(
-      this.handGroup,
-      0.075,
-      0.034,
-      0.088,
-      -0.015,
-      -0.058,
-      -0.21,
-      this.matGloveDark
-    );
-    addVoxel(
-      this.handGroup,
-      0.034,
-      0.026,
-      0.078,
-      0.032,
-      -0.054,
-      -0.21,
-      this.matSkinVoxel
-    );
-
-    // --- 7. Muzzle Tip & Chunky Voxel Star Muzzle Flash ---
+    // Muzzle tip & chunky voxel star muzzle flash (repositioned per archetype)
     this.muzzleTip = new THREE.Object3D();
     this.muzzleTip.position.set(0, 0.022, -0.6);
     this.weaponModelGroup.add(this.muzzleTip);
@@ -409,13 +212,35 @@ export class CombatController {
       transparent: true,
       opacity: 0.95,
     });
-    addVoxel(this.muzzleFlashGroup, 0.2, 0.042, 0.042, 0, 0, -0.02, this.muzzleFlashMat);
-    addVoxel(this.muzzleFlashGroup, 0.042, 0.2, 0.042, 0, 0, -0.02, this.muzzleFlashMat);
-    addVoxel(this.muzzleFlashGroup, 0.085, 0.085, 0.16, 0, 0, -0.06, this.muzzleFlashMat);
+    const addFlash = (w, h, d, z) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), this.muzzleFlashMat);
+      mesh.position.set(0, 0, z);
+      this.muzzleFlashGroup.add(mesh);
+    };
+    addFlash(0.2, 0.042, 0.042, -0.02);
+    addFlash(0.042, 0.2, 0.042, -0.02);
+    addFlash(0.085, 0.085, 0.16, -0.06);
 
     this.muzzleLight = new THREE.PointLight(0x00f2ff, 0, 7.0, 2.0);
     this.muzzleLight.position.copy(this.muzzleTip.position);
     this.weaponModelGroup.add(this.muzzleLight);
+
+    this._showWeaponRig('PULSE_RIFLE');
+  }
+
+  _showWeaponRig(archetypeId) {
+    const key = this.weaponRigs[archetypeId] ? archetypeId : 'PULSE_RIFLE';
+    for (const id of VIEWMODEL_ARCHETYPES) {
+      this.weaponRigs[id].root.visible = id === key;
+    }
+    const rig = this.weaponRigs[key];
+    this.activeWeaponRig = rig;
+    this.shroudGroup = rig.pivots.shroud;
+    this.magMesh = rig.pivots.mag || null;
+    this.handGroup = rig.pivots.hand || null;
+    this.muzzleTip.position.copy(rig.meta.muzzle);
+    this.muzzleFlashGroup.position.copy(rig.meta.muzzle);
+    this.muzzleLight.position.copy(rig.meta.muzzle);
   }
 
   _applyViewmodelTheme(playEquipKick = false) {
@@ -428,6 +253,9 @@ export class CombatController {
     this.matElementVent.emissive.copy(col);
     this.muzzleFlashMat.color.copy(col);
     this.muzzleLight.color.copy(col);
+    if (this.viewmodelMats && this.viewmodelMats.holo) {
+      this.viewmodelMats.holo.color.copy(col).lerp(new THREE.Color(0xffffff), 0.45);
+    }
 
     // Tint metallic collar trim by weapon rarity
     const rarityTint =
@@ -439,15 +267,10 @@ export class CombatController {
         ? '#38b6ff'
         : '#8fa3bf';
     this.matBronzeTrim.color.set(rarityTint);
+    this.matBronzeTrim.emissive.set(rarityTint);
 
-    // Subtle silhouette proportions per archetype (Scattergun wider shroud, Rail Revolver longer barrel)
-    if (this.weapon.archetypeId === 'ARC_SCATTERGUN') {
-      this.shroudGroup.scale.set(1.22, 1.12, 0.92);
-    } else if (this.weapon.archetypeId === 'RAIL_REVOLVER') {
-      this.shroudGroup.scale.set(0.92, 0.98, 1.15);
-    } else {
-      this.shroudGroup.scale.set(1.0, 1.0, 1.0);
-    }
+    // Dedicated rig per archetype (Pulse Rifle / Arc Scattergun / Rail Revolver)
+    this._showWeaponRig(this.weapon.archetypeId);
 
     if (playEquipKick) {
       this.isReloading = false;
@@ -1339,6 +1162,7 @@ export class CombatController {
       this.audio.playLightning();
     }
     this.muzzleFlashTimer = 0.05;
+    this._vmFireImpulse = 1;
     this.muzzleFlashGroup.visible = true;
     this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI;
     this.muzzleLight.intensity = 5.5;
@@ -1913,15 +1737,21 @@ export class CombatController {
 
     let reloadDipY = 0;
     let reloadRoll = 0;
+    let reloadProgress = -1;
     if (this.isReloading && this.weapon) {
-      const progress = 1 - this.reloadTimer / this.weapon.reloadTime;
-      const arc = Math.sin(progress * Math.PI);
+      reloadProgress = 1 - this.reloadTimer / this.weapon.reloadTime;
+      const arc = Math.sin(reloadProgress * Math.PI);
       reloadDipY = -arc * 0.11;
       reloadRoll = arc * 0.42;
-      this.magMesh.position.y = -0.115 - arc * 0.08;
-    } else if (this.magMesh) {
-      this.magMesh.position.y = -0.115;
     }
+
+    // Rig-level motion: slide/shroud kickback, mag drop, pump, revolver cylinder, core heat glow
+    animateRig(
+      this.activeWeaponRig,
+      { fireImpulse: this._vmFireImpulse, reload: reloadProgress },
+      dt
+    );
+    this._vmFireImpulse = 0;
 
     const dashOffsetZ = this.dashActiveTimer > 0 ? 0.045 : 0;
 
