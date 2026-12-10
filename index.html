@@ -15,7 +15,8 @@
     {
       "imports": {
         "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
-        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/",
+        "peerjs": "https://esm.sh/peerjs@1.5.5"
       }
     }
   </script>
@@ -31,9 +32,9 @@
   <div id="pointer-overlay" class="overlay visible" role="dialog" aria-modal="true" aria-labelledby="game-title">
     <div class="overlay-panel">
       <div class="overlay-header">
-        <span class="sys-tag">SYS.PHASE_04 // CYBER-FORGE BLESSINGS &amp; SECTOR BOSSES</span>
+        <span class="sys-tag">SYS.PHASE_05 // 2–4P CO-OP MULTIPLAYER &amp; CYBER-FORGE</span>
         <h1 id="game-title">VOXEL ABYSS</h1>
-        <p class="overlay-subtitle">CYBER-VOXEL TACTICAL FPS // ROGUELITE DELVE</p>
+        <p class="overlay-subtitle">CYBER-VOXEL TACTICAL CO-OP FPS // ROGUELITE DELVE</p>
       </div>
 
       <button id="btn-deploy" class="deploy-btn" type="button">
@@ -49,7 +50,7 @@
         <div class="control-item"><kbd>LMB</kbd><span>Primary Fire</span></div>
         <div class="control-item"><kbd>1 / 2 / 3</kbd><span>Swap Stash Gun</span></div>
         <div class="control-item"><kbd>E / F</kbd><span>Interact / Stash Loot</span></div>
-        <div class="control-item"><kbd>B</kbd><span>Cycle Biome Theme</span></div>
+        <div class="control-item"><kbd>C / B</kbd><span>Co-op Squad / Biome</span></div>
       </div>
     </div>
   </div>
@@ -194,9 +195,100 @@
     </div>
   </div>
 
+  <!-- SQUAD CO-OP MULTIPLAYER MODAL (2-4 PLAYER PEERJS WEBRTC) -->
+  <div id="coop-modal" class="cyber-modal hidden" role="dialog" aria-modal="true" aria-labelledby="coop-title">
+    <div class="modal-window coop-window">
+      <header class="modal-header">
+        <div>
+          <span class="modal-kicker">QUANTUM RELAY // 2–4 PLAYER P2P WEBRTC</span>
+          <h2 id="coop-title" class="modal-title">SQUAD CO-OP TERMINAL</h2>
+        </div>
+        <div class="modal-header-right">
+          <span id="coop-modal-status-pill" class="currency-pill core-pill">SOLO // OFFLINE</span>
+          <button id="btn-close-coop" class="modal-close-btn" type="button" aria-label="Close Co-op Terminal">
+            [ESC] CLOSE
+          </button>
+        </div>
+      </header>
+
+      <div class="modal-body coop-body">
+        <div class="coop-callsign-row">
+          <label for="coop-callsign-input" class="section-heading">BREACHER CALLSIGN</label>
+          <input
+            id="coop-callsign-input"
+            class="coop-text-input"
+            type="text"
+            maxlength="14"
+            placeholder="BREACHER-01"
+            autocomplete="off"
+            spellcheck="false"
+          />
+        </div>
+
+        <div class="coop-actions-grid">
+          <!-- Host Room Card -->
+          <section class="coop-action-card">
+            <h3 class="section-heading">HOST SQUAD ROOM</h3>
+            <p class="coop-card-desc">
+              Generate a 4-character Room Code and share your <code>?room=XXXX</code> invite link with up to 3 teammates.
+            </p>
+            <button id="btn-coop-host" class="cyber-action-btn coop-primary-btn" type="button">
+              HOST NEW 2–4P ROOM
+            </button>
+
+            <div id="coop-active-room-box" class="coop-active-room-box hidden">
+              <div class="coop-code-row">
+                <span class="coop-code-label">ROOM CODE</span>
+                <strong id="coop-room-code-val" class="coop-code-badge">----</strong>
+              </div>
+              <div class="coop-share-btns">
+                <button id="btn-coop-copy-link" class="cyber-action-btn upgrade-btn" type="button">
+                  COPY INVITE LINK (?room=----)
+                </button>
+                <button id="btn-coop-leave" class="cyber-action-btn salvage-btn" type="button">
+                  LEAVE SQUAD
+                </button>
+              </div>
+              <button id="btn-coop-launch" class="cyber-action-btn coop-primary-btn hidden" type="button">
+                LAUNCH SQUAD DELVE // DEPTH 01
+              </button>
+            </div>
+          </section>
+
+          <!-- Join Room Card -->
+          <section class="coop-action-card">
+            <h3 class="section-heading">JOIN BY ROOM CODE</h3>
+            <p class="coop-card-desc">
+              Enter a squad leader's 4-character Room Code (auto-filled when opening a <code>?room=XXXX</code> invite URL).
+            </p>
+            <div class="coop-join-row">
+              <input
+                id="coop-join-code-input"
+                class="coop-text-input coop-code-input"
+                type="text"
+                maxlength="4"
+                placeholder="XXXX"
+                autocomplete="off"
+                spellcheck="false"
+              />
+              <button id="btn-coop-join" class="cyber-action-btn coop-join-btn" type="button">
+                JOIN SQUAD
+              </button>
+            </div>
+          </section>
+        </div>
+
+        <section class="coop-roster-section">
+          <h3 class="section-heading">CONNECTED SQUAD ROSTER (<span id="coop-roster-count">1</span> / 4)</h3>
+          <div id="coop-roster-list" class="coop-roster-list"></div>
+        </section>
+      </div>
+    </div>
+  </div>
+
   <!-- Cyber-Voxel HUD -->
   <div id="hud" class="hud" aria-live="polite">
-    <!-- Top-Left: Location / Biome Label & Game State -->
+    <!-- Top-Left: Location / Biome Label, Game State & Connected Squad Roster Vitals -->
     <header class="hud-top-left">
       <div class="hud-biome-card">
         <div class="biome-meta-row">
@@ -205,6 +297,7 @@
         </div>
         <div id="hud-biome-name" class="biome-title">NEXUS STATION // OBSERVATORY</div>
       </div>
+      <div id="hud-squad-roster" class="hud-squad-roster hidden" aria-label="Squad Teammates"></div>
     </header>
 
     <!-- Top-Center: Combat Depth & Enemies Remaining Banner -->
@@ -235,8 +328,17 @@
       </div>
     </div>
 
-    <!-- Top-Right: Persistent + In-Run Currencies -->
+    <!-- Top-Right: Squad Co-op Status Pill + Persistent & In-Run Currencies -->
     <aside class="hud-top-right">
+      <div id="hud-coop-pill" class="coop-hud-pill">
+        <button id="btn-hud-coop" class="coop-hud-btn" type="button" title="Open Squad Co-op Terminal [C]">
+          <span id="hud-coop-dot" class="coop-status-dot"></span>
+          <span id="hud-coop-label">CO-OP [C]</span>
+        </button>
+        <button id="btn-hud-copy-invite" class="coop-copy-mini-btn hidden" type="button" title="Copy ?room=XXXX Invite Link">
+          COPY LINK
+        </button>
+      </div>
       <div class="telemetry-chip currency-hud-chip">
         <span class="chip-label">SCRAP</span>
         <strong id="hud-scrap-count" class="hud-scrap-val">250</strong>
@@ -274,6 +376,19 @@
         <span class="loot-prompt-pill equip-pill"><kbd>E</kbd> EQUIP NOW</span>
         <span class="loot-prompt-pill stash-pill"><kbd>F</kbd> SEND TO HUB STASH</span>
       </div>
+    </div>
+
+    <!-- Co-op Downed / 3.0s Revive Progress Banner -->
+    <div id="hud-revive-banner" class="hud-revive-banner hidden" role="status">
+      <div id="hud-revive-label" class="revive-banner-label">REVIVING SQUADMATE...</div>
+      <div class="revive-banner-track">
+        <div id="hud-revive-fill" class="revive-banner-fill" style="width: 0%;"></div>
+      </div>
+    </div>
+
+    <!-- Co-op Cyber-Forge "Waiting for Squad (X/Y Ready)..." Indicator -->
+    <div id="hud-draft-wait-banner" class="hud-draft-wait-banner hidden" role="status">
+      WAITING FOR SQUAD (1/2 READY)...
     </div>
 
     <!-- Center-Lower: [E] Station Interact Prompt -->

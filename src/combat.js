@@ -42,6 +42,17 @@ export class CombatController {
     this.isDead = false;
     this.onPlayerDefeated = null;
 
+    // Phase 5 Co-op Multiplayer state & hooks
+    this.isCoopSession = false;
+    this.isClientReplicaMode = false;
+    this.isDowned = false;
+    this.reviveProgress = 0;
+    this.reviveGraceTimer = 0;
+    this._currentEyeHeight = EYE_HEIGHT;
+    this.onPlayerDowned = null;
+    this.onLocalShot = null;
+    this.onEnemyDamageClaim = null;
+
     // Phase 4 / 4.5: In-run Blessing combat buff timers & counters
     this.siphonBuffTimer = 0;
     this.siphonRestoreCooldown = 0;
@@ -109,8 +120,9 @@ export class CombatController {
     this.raycaster = new THREE.Raycaster();
     this._playerBox = new THREE.Box3();
 
-    // Build chunky multi-part 3D voxel weapon + gloved hand viewmodel
+    // Build chunky multi-part 3D voxel weapon + gloved hand viewmodel & 3D co-op revive ring
     this._buildChunkyVoxelViewmodel();
+    this._buildLocalReviveRing();
 
     // Initial sync with GearManager + subscribe to equipment/augment/blessing updates
     this.syncFromGear(true);
@@ -228,6 +240,38 @@ export class CombatController {
     this._showWeaponRig('PULSE_RIFLE');
   }
 
+  _buildLocalReviveRing() {
+    this.localReviveGroup = new THREE.Group();
+    this.localReviveGroup.visible = false;
+    this.scene.add(this.localReviveGroup);
+
+    const outerGeom = new THREE.RingGeometry(2.78, 3.0, 40);
+    this.localReviveOuterMat = new THREE.MeshBasicMaterial({
+      color: 0xff3d57,
+      transparent: true,
+      opacity: 0.85,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    const outerMesh = new THREE.Mesh(outerGeom, this.localReviveOuterMat);
+    outerMesh.rotation.x = Math.PI * 0.5;
+    this.localReviveGroup.add(outerMesh);
+
+    const fillGeom = new THREE.CircleGeometry(2.96, 40);
+    this.localReviveFillMat = new THREE.MeshBasicMaterial({
+      color: 0x00ff88,
+      transparent: true,
+      opacity: 0.28,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
+    this.localReviveFillMesh = new THREE.Mesh(fillGeom, this.localReviveFillMat);
+    this.localReviveFillMesh.rotation.x = Math.PI * 0.5;
+    this.localReviveFillMesh.position.y = -0.01;
+    this.localReviveFillMesh.scale.setScalar(0.05);
+    this.localReviveGroup.add(this.localReviveFillMesh);
+  }
+
   _showWeaponRig(archetypeId) {
     const key = this.weaponRigs[archetypeId] ? archetypeId : 'PULSE_RIFLE';
     for (const id of VIEWMODEL_ARCHETYPES) {
@@ -284,6 +328,7 @@ export class CombatController {
    * Cycles among weapons in the player's stash using 1/2/3 or mouse wheel.
    */
   equipWeaponByStashIndex(slotIndex) {
+    if (this.isDowned) return;
     const weapons = this.gear.getEquippedWeaponsList();
     if (weapons.length === 0) return;
     const idx = ((slotIndex % weapons.length) + weapons.length) % weapons.length;
@@ -295,6 +340,7 @@ export class CombatController {
   }
 
   cycleStashWeapon(delta) {
+    if (this.isDowned) return;
     const weapons = this.gear.getEquippedWeaponsList();
     if (weapons.length <= 1) return;
     const curIdx = Math.max(
@@ -305,7 +351,7 @@ export class CombatController {
   }
 
   reload() {
-    if (!this.weapon) return;
+    if (!this.weapon || this.isDowned) return;
     const curAmmo = this.ammoByItemId[this.weapon.id] ?? this.weapon.magSize;
     if (this.isReloading || curAmmo >= this.weapon.magSize) return;
     this.isReloading = true;
@@ -394,7 +440,7 @@ export class CombatController {
   }
 
   triggerJump() {
-    if (!this.isGrounded) return;
+    if (!this.isGrounded || this.isDowned) return;
     this.velocity.y = JUMP_VELOCITY;
     this.isGrounded = false;
     this.audio.playJump();
@@ -411,7 +457,7 @@ export class CombatController {
   }
 
   triggerDash() {
-    if (this.dashCooldownTimer > 0) return;
+    if (this.dashCooldownTimer > 0 || this.isDowned) return;
 
     const { forwardVec, rightVec, moveX, moveZ } = this._getMoveVectors();
     const dir = new THREE.Vector3();
@@ -452,7 +498,7 @@ export class CombatController {
    * - AUTO_TURRET: Deploys a hovering voxel sentry drone that auto-fires at Target Dummies / Enemies
    */
   triggerAbility() {
-    if (!this.ability || this.abilityCooldownTimer > 0) return;
+    if (!this.ability || this.abilityCooldownTimer > 0 || this.isDowned) return;
 
     this.abilityCooldownTimer = this.getEffectiveAbilityCooldown();
     const arch = this.ability.archetypeId;
@@ -635,6 +681,12 @@ export class CombatController {
 
   restoreFullVitals() {
     this.isDead = false;
+    this.isDowned = false;
+    this.reviveProgress = 0;
+    this.reviveGraceTimer = 0;
+    this._currentEyeHeight = EYE_HEIGHT;
+    if (this.localReviveGroup) this.localReviveGroup.visible = false;
+    if (this.weaponAnchor) this.weaponAnchor.visible = true;
     this.isReloading = false;
     this.reloadTimer = 0;
     this.hp = this.stats.maxHp;
@@ -648,13 +700,127 @@ export class CombatController {
   }
 
   /**
+   * Revives the local Breacher from Co-op `DOWNED` state back into active combat.
+   */
+  reviveFromDowned(hpRatio = 0.55, shieldRatio = 0.5) {
+    if (!this.isDowned && !this.isDead) return;
+    this.isDowned = false;
+    this.isDead = false;
+    this.reviveProgress = 0;
+    this.reviveGraceTimer = 1.4;
+    if (this.localReviveGroup) this.localReviveGroup.visible = false;
+    if (this.weaponAnchor) this.weaponAnchor.visible = true;
+    this.hp = Math.max(1, Math.round(this.stats.maxHp * hpRatio));
+    this.shield = Math.round(this.stats.maxShield * shieldRatio);
+    this.shieldRegenDelayTimer = 1.5;
+    if (this.audio && typeof this.audio.playBlessingPick === 'function') {
+      this.audio.playBlessingPick();
+    }
+  }
+
+  /**
+   * Triggers final squad-wipe defeat when all co-op squadmates are downed.
+   */
+  forceSquadWipeDefeat() {
+    if (this.isDead) return;
+    this.isDowned = false;
+    this.reviveProgress = 0;
+    if (this.localReviveGroup) this.localReviveGroup.visible = false;
+    this.isDead = true;
+    this.clearInputs();
+    if (this.onPlayerDefeated) {
+      this.onPlayerDefeated();
+    }
+  }
+
+  /**
+   * Routes damage against an enemy or Boss Shield Pylon:
+   * - Solo / Host: applies `enemy.takeDamage(...)` directly.
+   * - Co-op Client Replica: flashes target locally for responsive gunfeel and sends `ENEMY_DAMAGE` claim to Host.
+   */
+  _applyDamageToEnemyTarget(enemy, amount, element = 'KINETIC', context = null) {
+    if (!enemy || enemy.dead) return { killed: false, damage: 0 };
+
+    if (!this.isClientReplicaMode) {
+      return enemy.takeDamage(amount, element, context);
+    }
+
+    if (typeof enemy.isShielded === 'function' && enemy.isShielded()) {
+      if (enemy.shieldDomeMat) enemy.shieldDomeMat.opacity = 0.45;
+      return { killed: false, damage: 0, shielded: true };
+    }
+
+    let adjusted = amount;
+    let bulwarkReduced = false;
+    if (enemy.affixId === 'BULWARK' && context && !context.isAoE && context.sourcePos) {
+      const toSource = new THREE.Vector3(
+        context.sourcePos.x - enemy.position.x,
+        0,
+        context.sourcePos.z - enemy.position.z
+      );
+      if (toSource.lengthSq() > 0.001) {
+        toSource.normalize();
+        const forward = new THREE.Vector3(
+          Math.sin(enemy.root.rotation.y),
+          0,
+          Math.cos(enemy.root.rotation.y)
+        );
+        if (forward.dot(toSource) > 0.32) {
+          adjusted *= 0.65;
+          bulwarkReduced = true;
+        }
+      }
+    }
+    if (enemy.aegisProtectedTimer > 0) {
+      adjusted *= 0.5;
+    }
+
+    const estDmg = Math.max(1, Math.round(adjusted));
+    enemy.flashTimer = 0.08;
+    enemy.hitJolt = enemy.isBoss ? 0.05 : 0.14;
+    if (Array.isArray(enemy.flashable) && enemy.matFlashWhite) {
+      for (const item of enemy.flashable) {
+        item.mesh.material = enemy.matFlashWhite;
+      }
+    }
+    if (typeof enemy.applyElementalEffect === 'function') {
+      enemy.applyElementalEffect(element, estDmg);
+    }
+
+    if (this.onEnemyDamageClaim && enemy.netId) {
+      this.onEnemyDamageClaim({
+        targetId: enemy.netId,
+        amount: Math.max(1, Math.round(amount)),
+        element,
+        isAoE: Boolean(context && context.isAoE),
+        sourcePos:
+          context && context.sourcePos
+            ? {
+                x: Number(context.sourcePos.x.toFixed(2)),
+                y: Number(context.sourcePos.y.toFixed(2)),
+                z: Number(context.sourcePos.z.toFixed(2)),
+              }
+            : null,
+      });
+    }
+
+    return {
+      killed: false,
+      damage: estDmg,
+      shieldDamaged: (enemy.affixShield || 0) > 0,
+      bulwarkReduced,
+    };
+  }
+
+  /**
    * Applies incoming enemy or environmental hazard damage:
    * - Brief dash i-frames evade direct projectile hits
    * - Shield absorbs damage first; resets 4.0s out-of-combat shield regen delay
-   * - Depleting HP triggers `onPlayerDefeated()` for the Run Summary / Extraction modal
+   * - In Co-op (`isCoopSession`), depleting HP enters `DOWNED` state with a 3m revive ring;
+   *   in Solo, depleting HP triggers `onPlayerDefeated()` for the Run Summary / Extraction modal
    */
   takePlayerDamage(rawAmount, sourcePos = null, isHazard = false) {
-    if (this.isDead) return;
+    if (this.isDead || this.isDowned || this.reviveGraceTimer > 0) return;
     if (!isHazard && this.dashActiveTimer > 0) return; // Dash evade i-frames!
 
     const dmg = Math.max(1, Math.round(rawAmount));
@@ -687,10 +853,22 @@ export class CombatController {
     }
 
     if (this.hp <= 0 && !this.isDead) {
-      this.isDead = true;
-      this.clearInputs();
-      if (this.onPlayerDefeated) {
-        this.onPlayerDefeated();
+      if (this.isCoopSession) {
+        this.isDowned = true;
+        this.hp = 0;
+        this.shield = 0;
+        this.reviveProgress = 0;
+        this.isPrimaryFireDown = false;
+        this.isReloading = false;
+        if (this.onPlayerDowned) {
+          this.onPlayerDowned();
+        }
+      } else {
+        this.isDead = true;
+        this.clearInputs();
+        if (this.onPlayerDefeated) {
+          this.onPlayerDefeated();
+        }
       }
     }
   }
@@ -737,7 +915,10 @@ export class CombatController {
         const isCrit = Math.random() < cappedCrit;
         const dmg = Math.round(baseDamage * (isCrit ? this.stats.critMultiplier : 1));
         if (enemy) {
-          const res = enemy.takeDamage(dmg, elem, { sourcePos: center, isAoE: true });
+          const res = this._applyDamageToEnemyTarget(enemy, dmg, elem, {
+            sourcePos: center,
+            isAoE: true,
+          });
           if (res.shielded) {
             this.spawnFloatingStatusText(targetPos, 'SHIELDED', '#00f2ff');
           } else {
@@ -1117,7 +1298,7 @@ export class CombatController {
    * Fires primary hitscan weapon using live computed stats + all active Cyber-Forge Blessings!
    */
   _tryFireWeapon() {
-    if (!this.weapon || this.isReloading || this.fireCooldown > 0) return;
+    if (!this.weapon || this.isReloading || this.fireCooldown > 0 || this.isDowned) return;
     if (!this.weapon.automatic && this.semiAutoLatched) return;
 
     const wId = this.weapon.id;
@@ -1208,6 +1389,7 @@ export class CombatController {
     const combinedTargets = [...this.world.targetMeshes, ...this.world.raycastMeshes];
     let anyHit = false;
     let anyCrit = false;
+    const shotEndpoints = [];
 
     // Aggregate multi-pellet & ricochet hits per target
     const targetDamageAccumulator = new Map();
@@ -1321,7 +1503,25 @@ export class CombatController {
         endPoint = camOrigin.clone().addScaledVector(rayDir, 90);
       }
 
+      shotEndpoints.push(endPoint);
       this._spawnTracer(muzzleWorldPos, endPoint, activeShotColor);
+    }
+
+    if (this.onLocalShot) {
+      this.onLocalShot({
+        muzzle: {
+          x: Number(muzzleWorldPos.x.toFixed(2)),
+          y: Number(muzzleWorldPos.y.toFixed(2)),
+          z: Number(muzzleWorldPos.z.toFixed(2)),
+        },
+        ends: shotEndpoints.slice(0, 6).map((pt) => ({
+          x: Number(pt.x.toFixed(2)),
+          y: Number(pt.y.toFixed(2)),
+          z: Number(pt.z.toFixed(2)),
+        })),
+        color: activeShotColor,
+        sound: this.weapon.soundType || this.weapon.archetypeId,
+      });
     }
 
     // Resolve primary element imbue (weapon element + Cryo/Pyro blessings)
@@ -1345,7 +1545,7 @@ export class CombatController {
       let dealtDamage = info.total;
 
       if (info.isEnemy) {
-        const res = target.takeDamage(info.total, resolvedElement, {
+        const res = this._applyDamageToEnemyTarget(target, info.total, resolvedElement, {
           sourcePos: this.position,
           isAoE: false,
         });
@@ -1394,7 +1594,7 @@ export class CombatController {
             this._spawnLightningArc(currentOrigin, hop.pos);
 
             if (hop.isEnemy) {
-              const hopRes = hop.entity.takeDamage(arcDmg, 'VOLT', {
+              const hopRes = this._applyDamageToEnemyTarget(hop.entity, arcDmg, 'VOLT', {
                 sourcePos: currentOrigin,
                 isAoE: true,
               });
@@ -1439,6 +1639,27 @@ export class CombatController {
 
     if (this.ammoByItemId[wId] <= 0) {
       this.reload();
+    }
+  }
+
+  /**
+   * Renders tracer beams and impact sparks for a remote co-op teammate's gunfire.
+   */
+  spawnRemotePeerShotFx(shot, avatarMuzzlePos = null) {
+    if (!shot || !Array.isArray(shot.ends)) return;
+    const start = avatarMuzzlePos
+      ? avatarMuzzlePos.clone()
+      : new THREE.Vector3(shot.muzzle?.x || 0, shot.muzzle?.y || 1.3, shot.muzzle?.z || 0);
+    const color = shot.color || '#00f2ff';
+    if (this.audio) {
+      this.audio.playShoot(shot.sound || 'pulse');
+    }
+    for (const pt of shot.ends) {
+      const end = new THREE.Vector3(pt.x || 0, pt.y || 0, pt.z || 0);
+      this._spawnTracer(start, end, color);
+      if (start.distanceTo(end) < 82) {
+        this._spawnImpactSparks(end, new THREE.Vector3(0, 1, 0), color, false);
+      }
     }
   }
 
@@ -1654,7 +1875,7 @@ export class CombatController {
           const dmg = Math.round(tur.damage * (isCrit ? this.stats.critMultiplier : 1));
           this._spawnTracer(tur.group.position.clone(), nearest.pos, tur.color);
           if (nearest.isEnemy) {
-            const res = nearest.entity.takeDamage(dmg, 'KINETIC', {
+            const res = this._applyDamageToEnemyTarget(nearest.entity, dmg, 'KINETIC', {
               sourcePos: tur.group.position,
               isAoE: false,
             });
@@ -1689,10 +1910,17 @@ export class CombatController {
       Math.min(1, dt * 16)
     );
 
+    const desiredEye = this.isDowned ? 0.76 : EYE_HEIGHT;
+    this._currentEyeHeight = THREE.MathUtils.lerp(
+      this._currentEyeHeight,
+      desiredEye,
+      Math.min(1, dt * 10)
+    );
+
     let camBobY = 0;
     let camBobX = 0;
     if (this.isGrounded && horizontalSpeed > 0.6 && this.dashActiveTimer <= 0) {
-      const freq = this.keys.sprint ? 13.5 : 10.2;
+      const freq = this.isDowned ? 6.0 : this.keys.sprint ? 13.5 : 10.2;
       this.bobPhase += dt * freq;
       this.bobAmount = THREE.MathUtils.lerp(this.bobAmount, 1, Math.min(1, dt * 12));
       camBobY = Math.sin(this.bobPhase) * 0.038 * this.bobAmount;
@@ -1702,15 +1930,16 @@ export class CombatController {
       camBobY = Math.sin(this.bobPhase) * 0.038 * this.bobAmount;
     }
 
+    const downedTilt = this.isDowned ? 0.08 : 0;
     this.camera.position.set(
       this.position.x + camBobX,
-      this.position.y + EYE_HEIGHT + camBobY,
+      this.position.y + this._currentEyeHeight + camBobY,
       this.position.z
     );
-    this.camera.rotation.set(this.pitch, this.yaw, this.dashTiltCurrent, 'YXZ');
+    this.camera.rotation.set(this.pitch, this.yaw, this.dashTiltCurrent + downedTilt, 'YXZ');
 
     const targetFov =
-      this.dashActiveTimer > 0 ? 84 : this.keys.sprint && horizontalSpeed > 1 ? 79 : 76;
+      this.dashActiveTimer > 0 ? 84 : this.keys.sprint && horizontalSpeed > 1 && !this.isDowned ? 79 : 76;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 14));
       this.camera.updateProjectionMatrix();
@@ -1718,6 +1947,9 @@ export class CombatController {
   }
 
   _updateViewmodel(dt, horizontalSpeed) {
+    if (this.weaponAnchor) {
+      this.weaponAnchor.visible = !this.isDowned;
+    }
     this.recoilOffsetZ = THREE.MathUtils.lerp(this.recoilOffsetZ, 0, Math.min(1, dt * 18));
     this.recoilPitch = THREE.MathUtils.lerp(this.recoilPitch, 0, Math.min(1, dt * 16));
     this.swayX = THREE.MathUtils.lerp(this.swayX, 0, Math.min(1, dt * 12));
@@ -1789,6 +2021,9 @@ export class CombatController {
     if (this.damageFlashTimer > 0) {
       this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
     }
+    if (this.reviveGraceTimer > 0) {
+      this.reviveGraceTimer = Math.max(0, this.reviveGraceTimer - dt);
+    }
     if (this.siphonBuffTimer > 0) {
       this.siphonBuffTimer = Math.max(0, this.siphonBuffTimer - dt);
     }
@@ -1800,14 +2035,19 @@ export class CombatController {
     }
     if (this.shieldRegenDelayTimer > 0) {
       this.shieldRegenDelayTimer = Math.max(0, this.shieldRegenDelayTimer - dt);
-    } else if (!this.isDead && this.shield < this.stats.maxShield && this.stats.shieldRegen > 0) {
+    } else if (
+      !this.isDead &&
+      !this.isDowned &&
+      this.shield < this.stats.maxShield &&
+      this.stats.shieldRegen > 0
+    ) {
       this.shield = Math.min(
         this.stats.maxShield,
         this.shield + this.stats.shieldRegen * dt
       );
     }
 
-    if (this.isReloading && this.weapon) {
+    if (this.isReloading && this.weapon && !this.isDowned) {
       this.reloadTimer -= dt;
       if (this.reloadTimer <= 0) {
         this.isReloading = false;
@@ -1819,7 +2059,7 @@ export class CombatController {
     if (controlsEnabled && !this.isDead) {
       const { forwardVec, rightVec, moveX, moveZ } = this._getMoveVectors();
 
-      if (this.dashActiveTimer > 0) {
+      if (this.dashActiveTimer > 0 && !this.isDowned) {
         this.velocity.x = this.dashDirection.x * this.stats.dashSpeed;
         this.velocity.z = this.dashDirection.z * this.stats.dashSpeed;
       } else {
@@ -1832,13 +2072,14 @@ export class CombatController {
           ? this.blessings.getStacks('VAMPIRIC_SIPHON')
           : 0;
         const siphonSpeedMult =
-          this.siphonBuffTimer > 0 && siphonStacks > 0
+          this.siphonBuffTimer > 0 && siphonStacks > 0 && !this.isDowned
             ? computeVampiricSiphonStats(siphonStacks).hasteMult
             : 1.0;
 
-        const speedMult =
-          (this.keys.sprint && moveZ > 0 ? this.stats.sprintMultiplier : 1.0) *
-          siphonSpeedMult;
+        const speedMult = this.isDowned
+          ? 0.22
+          : (this.keys.sprint && moveZ > 0 ? this.stats.sprintMultiplier : 1.0) *
+            siphonSpeedMult;
         const targetSpeed = this.stats.moveSpeed * speedMult;
         const accel = this.isGrounded ? 22.0 : 9.0;
 
@@ -1854,7 +2095,7 @@ export class CombatController {
         );
       }
 
-      if (this.isPrimaryFireDown) {
+      if (this.isPrimaryFireDown && !this.isDowned) {
         this._tryFireWeapon();
       }
     } else {
@@ -1868,8 +2109,20 @@ export class CombatController {
 
     this._moveAndSlide(dt);
 
+    // Local 3D 3.0m Co-op Revive Ring animation when DOWNED
+    if (this.localReviveGroup) {
+      this.localReviveGroup.visible = Boolean(this.isDowned && !this.isDead);
+      if (this.localReviveGroup.visible) {
+        this.localReviveGroup.position.set(this.position.x, this.position.y + 0.08, this.position.z);
+        const reviving = this.reviveProgress > 0.01;
+        this.localReviveOuterMat.color.set(reviving ? '#00ff88' : '#ff3d57');
+        this.localReviveOuterMat.opacity = 0.58 + Math.sin(this.world.elapsed * 7.5) * 0.26;
+        this.localReviveFillMesh.scale.setScalar(Math.max(0.05, Math.min(1, this.reviveProgress)));
+      }
+    }
+
     // Environmental Hazard check (SLAG_FOUNDRY molten lava floor channels)
-    if (!this.isDead && this.world.hazardZones && this.world.hazardZones.length > 0) {
+    if (!this.isDead && !this.isDowned && this.world.hazardZones && this.world.hazardZones.length > 0) {
       this._updatePlayerBox();
       let activeHazard = null;
       for (const hz of this.world.hazardZones) {
@@ -1907,6 +2160,37 @@ export class CombatController {
     this._updateEffects(dt);
   }
 
+  /**
+   * Compact ~20Hz transform & combat telemetry snapshot for `src/network.js`.
+   */
+  getNetworkStateSnapshot() {
+    const dominantSchool = this.blessings ? this.blessings.getDominantSchool() : null;
+    const elementTint = dominantSchool
+      ? dominantSchool.color
+      : this.weapon?.color || '#00f2ff';
+
+    return {
+      x: Number(this.position.x.toFixed(2)),
+      y: Number(this.position.y.toFixed(2)),
+      z: Number(this.position.z.toFixed(2)),
+      vx: Number(this.velocity.x.toFixed(2)),
+      vy: Number(this.velocity.y.toFixed(2)),
+      vz: Number(this.velocity.z.toFixed(2)),
+      yaw: Number(this.yaw.toFixed(3)),
+      pitch: Number(this.pitch.toFixed(3)),
+      isDashing: this.dashActiveTimer > 0,
+      downed: Boolean(this.isDowned),
+      isDead: Boolean(this.isDead),
+      weaponId: this.weapon?.archetypeId || 'PULSE_RIFLE',
+      elementTint,
+      hp: Math.max(0, Math.round(this.hp)),
+      maxHp: Math.max(1, Math.round(this.stats.maxHp)),
+      shield: Math.max(0, Math.round(this.shield)),
+      maxShield: Math.max(0, Math.round(this.stats.maxShield)),
+      reviveProgress: Number(this.reviveProgress.toFixed(2)),
+    };
+  }
+
   getHudState() {
     const dashReadyRatio =
       this.stats.dashCooldown > 0
@@ -1925,6 +2209,8 @@ export class CombatController {
       maxHp: this.stats.maxHp,
       shield: this.shield,
       maxShield: this.stats.maxShield,
+      isDowned: this.isDowned,
+      reviveProgress: this.reviveProgress,
       damageFlashRatio: Math.min(1, this.damageFlashTimer / 0.24),
       weapon: this.weapon,
       ability: this.ability,

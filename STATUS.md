@@ -7,9 +7,9 @@
 
 ## Current Repository State
 
-- **Active Milestone Completed**: Phases 1–4.5 + Cyber-Voxel Visual/Model Calibration & Shared Documentation/Rule Layer
-- **Next Milestone**: **Phase 5 — 2–4 Player PeerJS Co-op Multiplayer**
-- **Deployment Mode**: Static Vanilla ES Modules (`index.html` + Three.js `0.187.0` CDN `importmap` + `.nojekyll`), zero build step, direct GitHub Pages deployment.
+- **Active Milestone Completed**: **Phases 1–5 Complete** (Full 5-Phase Roadmap: FPS Core, Nexus Hub & Gear, 4-Biome Dungeon & Loot, Roguelite Blessings & Bosses, Phase 4.5 Scaling/Layouts, and **Phase 5 2–4 Player PeerJS Co-op Multiplayer**)
+- **Next Milestone**: Post-Phase-5 Polish / Additional Biomes, Weapons, Bosses, or Co-op Quick-Ping Enhancements
+- **Deployment Mode**: Static Vanilla ES Modules (`index.html` + Three.js `0.187.0` & PeerJS `1.5.5` CDN `importmap` + `.nojekyll`), zero build step, direct GitHub Pages deployment.
 - **Save Schema Version**: `localStorage['voxel_abyss_profile_v2']` (`src/gear.js`)
 
 ---
@@ -48,39 +48,37 @@
 - **5 Procedural Room Layouts, Dynamic Spawn Nodes & Staggered Waves (`#7`)**: `CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, and `TIERED_FORTRESS` with 18–26 collider-validated `world.spawnNodes` (`>= 10m` player clearance), `0.8s` holographic warp-in beams, multi-tier ground elevation traversal, and **2 staggered waves** from Depth 4+.
 - **Shared Multi-Agent Rule Layer (`#5`)**: `ARCHITECTURE.md`, `CLAUDE.md`, `.agents/rules/project-rules.md`, `AGENTS.md`, and `STATUS.md`.
 
-### Perf — Zero-Hitch Room Clear
+### Perf — Zero-Hitch Room Clear (`#8`)
 - **Cause found**: the ~1s freeze when the last enemy died came from `spawnRoomClearPortals()` adding 2–3 new `PointLight`s (Forge + Portals). The light count went 6 → 8, so Three.js recompiled every lit shader (10 programs) on the next frame. Measured in headless Chromium (swiftshader): room-clear frame 1.2–1.6s vs ~0.35s normal frames; after the fix the clear frame is a normal frame and 0 new shader programs compile (checked at Depth 2, 3, 5 boss, 7).
 - **Fix (`src/world.js`)**: 3 pool `PointLight`s (1 Forge, 2 Portals) added at `intensity = 0` in `loadDungeonRoom()`; Forge/Portal rigs + sign sprites pre-built hidden (`_prepareRoomClearSet`); `_prewarmRoom()` runs `renderer.compile` against the composer render target and uploads sign textures; room clear now only adds colliders/interactables, raises light intensity and reveals with a 0.35s scale-up (`_popIn`). Gameplay, positions, colliders and interactables are unchanged.
 - **Not changed (measured, not needed)**: loot drops add no lights (beams are emissive meshes only); `src/models.js` already caches box/cylinder geometries; enemy shatter already shares one cube geometry, and a normal kill costs ~3ms with no new shaders, so no shatter-cube pool was added.
 
+### Phase 5 — 2–4 Player PeerJS Co-op Multiplayer
+- **Host-Authoritative WebRTC Co-op Manager (`src/network.js` + `peerjs@1.5.5` CDN `importmap`)**:
+  - `hostSession(playerName)` allocates a clean 4-character room code (`va-abyss-v1-XXXX`), `joinSession(code, playerName)` connects up to 3 squadmates (`2–4` players), and `leaveSession()` gracefully tears down peers and disposes 3D remote avatars.
+  - Hybrid PeerJS WebRTC DataChannels (with Google/Twilio STUN servers for cross-device internet P2P) + same-origin `BroadcastChannel` bridge (for instant `<25ms` multi-tab local P2P testing even in NAT-isolated sandboxes) + `1.0s` `PING` / `3.6s` stale-peer liveness eviction + `pagehide` / `beforeunload` disconnect hooks.
+  - ~20Hz player transform/vitals interpolation (`position`, `yaw`, `pitch`, `isDashing`, `downed`, `weaponId`, `elementTint`, `hp`, `shield`) and remote weapon tracer FX (`PLAYER_SHOT`).
+  - Host-authoritative `LAUNCH_RUN` (deterministic `createSeededRng` room layout seed, template, Overclock flag, depth, and frame-0 `enemySnapshot`), `ENEMY_SYNC` & `BOSS_SYNC` (`BossShieldPylon` weakpoints included), `ENEMY_ATTACK_FX`, `ENEMY_DAMAGE` hit claims, `OVERCLOCK_ACTIVATE`, `ROOM_CLEAR`, and `ENEMY_KILLED` (**Personal Instanced Loot** rolled locally per player in `src/loot.js`).
+  - Co-op `DOWNED` crawl state (`0 HP`) with a `3.0m` 3D floor revive ring (`3.0s` teammate proximity revive) and `SQUAD_WIPE` full-team extraction summary.
+- **3rd-Person Procedural Breacher Avatar (`createPlayerAvatarRig` in `src/models.js`)**:
+  - Articulated cyber-voxel Breacher character model (armored torso, glowing visor helmet, articulated walking legs, dorsal jump pack, swappable held 3D voxel weapon tinted by dominant element, floating canvas Nameplate + Shield/HP bar, and `3.0m` 3D revive ring) with full `.dispose()` GPU cleanup (and zero dynamic `PointLight` additions so mid-room peer connects/revives never trigger shader recompiles).
+- **Nexus Hub Squad Terminal, Invite Links, Squad Scaling & Synced Cyber-Forge (`src/hub.js`, `src/world.js`, `src/enemies.js`, `index.html`, `style.css`, `src/main.js`)**:
+  - Added `COOP_TERMINAL` beside the Rift Launch Portal on the North Mezzanine in Nexus Station, top-right `#hud-coop-pill` (`[C]` shortcut), `#hud-squad-roster`, `#coop-modal`, and `?room=XXXX` URL query parameter auto-fill + 1-click Copy Invite Link button.
+  - Squad scaling (`getSquadScalingMultiplier(playerCount) = 1 + 0.55 * (playerCount - 1)`) scales dungeon wave size and Boss/Elite HP dynamically.
+  - Synchronized End-of-Room Cyber-Forge Blessing Drafts (`FORGE_SYNC`) showing `"Waiting for Squad (X/Y Ready)..."` until every connected player selects their local 1-of-3 blessing and the Exit Rift Portal opens.
+  - Zero-click solo startup preserved (`100%` identical solo flow when not hosting/joining).
+
 ---
 
-## Known Quirks, Watch-Items & Open TODOs
+## Known Quirks, Watch-Items & Handoff Notes
 
-1. **`src/models.js` Centralization Status**:
-   - All weapons, all 8 enemy archetypes + Sector Bosses + Aegis Pylons, Hub Target Dummies & Vendor Terminals, Rift Portals, Cyber-Forge Anvils, and Loot Light Beams are centralized in `src/models.js`!
-   - **Phase 5 Next Step**: Add the **3rd-Person Co-op Player Exosuit Rig** (`buildPlayerRig`) directly inside `src/models.js`.
-2. **`GAME_STATES.TITLE` Currently Unused**:
-   - `GAME_STATES.TITLE` exists in `src/config.js`, while `VoxelAbyssApp` currently boots directly into `GAME_STATES.HUB` with `#pointer-overlay` serving as the click-to-play gate. Phase 5 can either add a Co-op Comms Terminal inside Nexus Station (`HUB`) or utilize `TITLE` / a lobby modal for Host / Join Room Code flows.
-3. **Inline Combat -> Damage Side Effects (Phase 5 Prep)**:
-   - `CombatController._tryFireWeapon()` and `_detonateAoE()` currently apply `enemy.takeDamage()` directly during raycast/AoE evaluation, and `Math.random()` is unseeded for room Overclock Pylon spawning (`world.js`) and wave placement (`enemies.js`). Phase 5 should introduce deterministic entity IDs (`enemyId`, `pylonId`) and clean event hooks (`onShoot`, `onEnemyDamage`, `onRoomClear`, `onLootDrop`) so Host/Client PeerJS sync never diverges.
-4. **Cross-Module Underscore Helpers on `VoxelWorld`**:
-   - `src/hub.js` calls `world._addBox(...)`, `world._trackMaterial(...)`, and adds directly to `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. Keep those properties/methods intact on `VoxelWorld` when refactoring `world.js`.
-5. **Light Count Is Frozen During Combat**:
+1. **`src/models.js` Centralization Complete**:
+   - All first-person & third-person weapons, all 8 enemy archetypes + Sector Bosses + Aegis Pylons, Hub Target Dummies & Vendor Terminals (`ARMORY`, `AUGMENT`, `COOP`), Rift Portals, Cyber-Forge Anvils, Loot Light Beams, and the 3rd-person Co-op Breacher Exosuit Avatar (`createPlayerAvatarRig`) live in `src/models.js`.
+2. **Background-Tab Host Simulation Heartbeat (`src/main.js`)**:
+   - Browsers pause `requestAnimationFrame` in unfocused tabs. While `network.isActiveSession()` is true and `document.hidden` is true, `VoxelAbyssApp._ensureCoopBackgroundHeartbeat()` drives a lightweight `50ms` (`20Hz`) simulation & network sync tick so a backgrounded Host tab continues running enemy AI and `ENEMY_SYNC` for foreground Client tabs.
+3. **Cross-Module Underscore Helpers on `VoxelWorld`**:
+   - `src/hub.js` calls `world._addBox(...)`, `world._trackMaterial(...)`, `world._trackRig(...)`, and adds directly to `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. Keep those properties/methods intact on `VoxelWorld`.
+4. **Light Count Is Frozen During Combat**:
    - Never `add`/`remove` a light or toggle `light.visible` mid-room (see `ARCHITECTURE.md` pillar 4). Pre-add at `intensity = 0` during `loadDungeonRoom()` instead. Possible follow-up: Wave 2 enemies (Depth 4+) and first-time enemy archetypes can still compile shaders when they spawn mid-room.
-6. **PointerLock Cooldown Guard**:
-   - Browsers reject `canvas.requestPointerLock()` if called immediately after the user presses `Escape`. `main.js` handles this with a caught promise and an `80–90ms` fallback check that surfaces `#pointer-overlay` (`CLICK TO RESUME POINTER LOCK`). Preserve this pattern for any new Co-op Lobby modal.
-
----
-
-## Next Milestone: Phase 5 — 2–4 Player PeerJS Co-op Multiplayer
-
-- [ ] **PeerJS CDN Integration**: Add `peerjs` ESM entry to `index.html`'s `<script type="importmap">` (zero npm/bundler).
-- [ ] **Network Transport & Lobby (`src/net.js` + Hub Co-op Terminal / HUD Squad Panel)**:
-  - Host generates a short shareable 6-character Abyss Room Code (mapped to a deterministic PeerJS ID namespace); up to 3 clients join (`2–4` players total).
-  - HUD Squad Vitals widget showing connected teammates' callsigns, Hull/Shield bars, and ready/portal status.
-- [ ] **3rd-Person Procedural Co-op Player Rig (`src/models.js`)**:
-  - Build articulated Cyber-Voxel Exosuit rig (visor, torso core, legs, weapon held in hands tinted by peer's equipped archetype & dominant Blessing school, floating callsign nameplate, dash trail, and muzzle tracers) with full `.dispose()` cleanup on peer disconnect.
-- [ ] **Decoupled Gameplay Sync (`onShoot`, `onEnemyDamage`, `onRoomClear`, `onLootDrop`)**:
-  - Client-side movement & weapon firing (`20–30 Hz` transform interpolation) for zero-latency FPS feel.
-  - Host-authoritative room descriptor (`{ depth, biomeKey, hasOverclockPylon }`), enemy wave spawning & AI target selection (aggro across nearest living players), enemy/boss/pylon HP & shatter broadcasts, Overclock Pylon activation sync, independent per-player Cyber-Forge Blessing drafts, and squad Rift Portal depth transitions + downed-teammate revive / room-clear auto-revive.
+5. **PointerLock Cooldown Guard**:
+   - Browsers reject `canvas.requestPointerLock()` if called immediately after `Escape`. `main.js` handles this with a caught promise and an `80–90ms` fallback check that surfaces `#pointer-overlay` (`CLICK TO RESUME POINTER LOCK`), across all 5 modals (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`, `COOP`).
