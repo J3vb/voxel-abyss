@@ -35,6 +35,7 @@ export class LootManager {
 
     this.drops = [];
     this.nearestGearDrop = null;
+    this.gearDropsThisRoom = 0;
 
     // Run Inventory tracking current dungeon delve
     this.runInventory = {
@@ -74,6 +75,7 @@ export class LootManager {
     }
     this.drops.length = 0;
     this.nearestGearDrop = null;
+    this.gearDropsThisRoom = 0;
   }
 
   _disposeDrop(drop) {
@@ -88,7 +90,8 @@ export class LootManager {
 
   /**
    * Called whenever an enemy or Sector Boss shatters in combat; rolls Scrap, Data Cores, and Gear Cores.
-   * Supports `isBoss` (guaranteed Epic/Legendary Gear Core + bonus Data Cores) and `dropMultiplier` (2x from Overclock Pylon).
+   * Supports `isBoss` (guaranteed Epic/Legendary Gear Core + bonus Data Cores), `dropMultiplier` (2x from Overclock Pylon),
+   * and `forceGuaranteedGear` (ensures every cleared room drops at least 1 Encrypted Gear Core).
    */
   spawnDropsForKill({
     position,
@@ -96,6 +99,7 @@ export class LootManager {
     isBoss = false,
     depth = 1,
     dropMultiplier = 1,
+    forceGuaranteedGear = false,
   }) {
     this.runInventory.enemiesDefeated += 1;
     if (isElite) this.runInventory.elitesDefeated += 1;
@@ -149,10 +153,13 @@ export class LootManager {
       return;
     }
 
-    const totalGearChance = (isElite ? 1.0 : 0.34) * mult;
+    const totalGearChance = (isElite ? 1.0 : 0.38) * mult;
     const guaranteedDrops = Math.floor(totalGearChance);
     const remainderChance = totalGearChance - guaranteedDrops;
-    const dropsToSpawn = guaranteedDrops + (Math.random() < remainderChance ? 1 : 0);
+    let dropsToSpawn = guaranteedDrops + (Math.random() < remainderChance ? 1 : 0);
+    if (forceGuaranteedGear && dropsToSpawn === 0 && this.gearDropsThisRoom === 0) {
+      dropsToSpawn = 1;
+    }
 
     for (let g = 0; g < dropsToSpawn; g++) {
       let forcedRarity = null;
@@ -218,6 +225,7 @@ export class LootManager {
   }
 
   spawnGearDrop(item, origin) {
+    this.gearDropsThisRoom += 1;
     const beamHex = BEAM_COLORS[item.rarity] || BEAM_COLORS.COMMON;
     const beamCol = new THREE.Color(beamHex);
 
@@ -388,21 +396,32 @@ export class LootManager {
     };
   }
 
-  update(dt, elapsed, playerPos, onCurrencyPickup = null) {
+  update(dt, elapsed, playerPos, onCurrencyPickup = null, camera = null) {
     const magnetRadius = 5.4;
     const pickupRadius = 1.15;
-    const gearInspectRadiusSq = 3.2 * 3.2;
+    const gearHorizRadius = 3.85;
+    const gearVertRadius = 2.4;
+    const gearAimMaxDist = 6.5;
 
     let bestGear = null;
-    let bestGearDistSq = Infinity;
+    let bestGearScore = Infinity;
 
     const playerChest = playerPos.clone().add(new THREE.Vector3(0, 0.9, 0));
+
+    let camOrigin = null;
+    let camForward = null;
+    if (camera) {
+      camOrigin = new THREE.Vector3();
+      camForward = new THREE.Vector3();
+      camera.getWorldPosition(camOrigin);
+      camera.getWorldDirection(camForward);
+    }
 
     for (let i = this.drops.length - 1; i >= 0; i--) {
       const d = this.drops[i];
       d.age += dt;
 
-      // Ballistic pop-out physics with obstacle bounce & elevated deck landing
+      // Ballistic pop-out physics with obstacle bounce & walkable deck landing
       if (!d.grounded) {
         d.vel.y -= 18.0 * dt;
         const halfArena = 20.2;
@@ -423,8 +442,12 @@ export class LootManager {
             nextZ - 0.25 < c.max.z;
           if (!insideXZ) continue;
 
-          // If falling from above onto a walkable deck/ramp/cover (<= 2.6m), land cleanly on top of it
-          if (c.max.y <= 2.65 && d.root.position.y >= c.max.y - 0.15) {
+          // Only treat low steps (<= 0.85m) or wide walkable decks/ramps (min span >= 1.4m) as landing surfaces
+          // so Gear Cores bounce off narrow waist-high cover barricades onto the walkable floor!
+          const minSpan = Math.min(c.max.x - c.min.x, c.max.z - c.min.z);
+          const isWalkableDeck = c.max.y <= 0.85 || minSpan >= 1.4;
+
+          if (c.max.y <= 2.65 && isWalkableDeck && d.root.position.y >= c.max.y - 0.15) {
             supportSurfaceY = Math.max(supportSurfaceY, c.max.y);
           } else if (nextY < c.max.y + floorOffset) {
             blockedHorizontal = true;
@@ -483,10 +506,34 @@ export class LootManager {
           const pulse = 0.92 + Math.sin(elapsed * 4.0 + d.phase) * 0.1;
           d.ringMesh.scale.set(pulse, pulse, 1);
         }
-        const dSq = d.root.position.distanceToSquared(playerPos);
-        if (dSq <= gearInspectRadiusSq && dSq < bestGearDistSq) {
-          bestGear = d;
-          bestGearDistSq = dSq;
+
+        const horizDist = Math.hypot(
+          d.root.position.x - playerPos.x,
+          d.root.position.z - playerPos.z
+        );
+        const vertDist = Math.abs(d.root.position.y - (playerPos.y + 0.55));
+        const inProximity = horizDist <= gearHorizRadius && vertDist <= gearVertRadius;
+
+        let aimedAt = false;
+        let aimPerpSq = Infinity;
+        if (camOrigin && camForward) {
+          const toDrop = new THREE.Vector3().subVectors(d.root.position, camOrigin);
+          const along = toDrop.dot(camForward);
+          if (along > 0.35 && along <= gearAimMaxDist) {
+            aimPerpSq = Math.max(0, toDrop.lengthSq() - along * along);
+            if (aimPerpSq <= 0.95 * 0.95) {
+              aimedAt = true;
+            }
+          }
+        }
+
+        if (inProximity || aimedAt) {
+          // Prioritize directly aimed-at Gear Cores, otherwise nearest proximity
+          const score = aimedAt ? aimPerpSq * 0.5 : 2.0 + horizDist;
+          if (score < bestGearScore) {
+            bestGear = d;
+            bestGearScore = score;
+          }
         }
       }
     }
