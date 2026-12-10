@@ -21,36 +21,143 @@
     }
   </script>
 </head>
-<body>
+<body class="on-title">
   <!-- Fullscreen 3D WebGL Canvas -->
   <canvas id="game-canvas" aria-label="Voxel Abyss 3D Viewport"></canvas>
 
   <!-- Subtle Player Hit Vignette Overlay -->
   <div id="damage-vignette" class="damage-vignette" aria-hidden="true"></div>
 
-  <!-- Click-to-Play PointerLock Overlay -->
-  <div id="pointer-overlay" class="overlay visible" role="dialog" aria-modal="true" aria-labelledby="game-title">
-    <div class="overlay-panel">
+  <!-- MAIN MENU (GAME_STATES.TITLE): live 3D Nexus scene orbits behind this overlay -->
+  <div id="main-menu" class="main-menu visible" role="dialog" aria-modal="true" aria-labelledby="game-title">
+    <div class="main-menu-inner">
+      <header class="title-block">
+        <h1 id="game-title" class="game-title">VOXEL <span>ABYSS</span></h1>
+        <p class="title-tagline">CO-OP CYBER-VOXEL SHOOTER // DELVE THE ABYSS</p>
+      </header>
+
+      <nav class="menu-buttons" aria-label="Main Menu">
+        <button id="btn-menu-solo" class="menu-btn menu-btn-primary" type="button">SINGLE PLAYER</button>
+        <button id="btn-menu-host" class="menu-btn" type="button" aria-controls="menu-host-panel">HOST MULTIPLAYER</button>
+        <button id="btn-menu-join" class="menu-btn" type="button" aria-controls="menu-join-panel">JOIN MULTIPLAYER</button>
+        <button id="btn-menu-settings" class="menu-btn" type="button">SETTINGS</button>
+        <button id="btn-menu-controls" class="menu-btn" type="button" aria-controls="menu-controls-panel">CONTROLS</button>
+      </nav>
+
+      <!-- Host panel -->
+      <section id="menu-host-panel" class="menu-panel is-collapsed" aria-label="Host Multiplayer">
+        <div class="menu-field-row">
+          <label for="menu-host-callsign" class="menu-field-label">CALLSIGN</label>
+          <input id="menu-host-callsign" class="coop-text-input menu-callsign-input" type="text" maxlength="14" placeholder="BREACHER-01" autocomplete="off" spellcheck="false" />
+        </div>
+        <p id="menu-host-status" class="menu-status" role="status">Creating room...</p>
+        <div id="menu-host-room" class="menu-room-box is-collapsed">
+          <span class="menu-field-label">ROOM CODE</span>
+          <strong id="menu-host-code" class="menu-room-code">----</strong>
+          <div class="menu-inline-btns">
+            <button id="btn-menu-copy-code" class="cyber-action-btn upgrade-btn" type="button">COPY CODE</button>
+            <button id="btn-menu-copy-link" class="cyber-action-btn upgrade-btn" type="button">COPY INVITE LINK</button>
+          </div>
+        </div>
+        <div class="menu-inline-btns">
+          <button id="btn-menu-host-enter" class="menu-btn menu-btn-primary menu-btn-small" type="button" disabled>ENTER NEXUS STATION</button>
+          <button id="btn-menu-host-cancel" class="menu-btn menu-btn-small" type="button">CANCEL</button>
+        </div>
+      </section>
+
+      <!-- Join panel -->
+      <section id="menu-join-panel" class="menu-panel is-collapsed" aria-label="Join Multiplayer">
+        <div class="menu-field-row">
+          <label for="menu-join-callsign" class="menu-field-label">CALLSIGN</label>
+          <input id="menu-join-callsign" class="coop-text-input menu-callsign-input" type="text" maxlength="14" placeholder="BREACHER-01" autocomplete="off" spellcheck="false" />
+        </div>
+        <div class="menu-field-row">
+          <label for="menu-join-code" class="menu-field-label">ROOM CODE</label>
+          <div class="menu-inline-btns">
+            <input id="menu-join-code" class="coop-text-input coop-code-input menu-code-input" type="text" maxlength="4" placeholder="XXXX" autocomplete="off" spellcheck="false" />
+            <button id="btn-menu-connect" class="menu-btn menu-btn-primary menu-btn-small" type="button">CONNECT</button>
+          </div>
+        </div>
+        <p id="menu-join-status" class="menu-status" role="status">Enter the 4-character code from your host.</p>
+        <div class="menu-inline-btns">
+          <button id="btn-menu-join-enter" class="menu-btn menu-btn-primary menu-btn-small is-collapsed" type="button">ENTER NEXUS STATION</button>
+          <button id="btn-menu-join-cancel" class="menu-btn menu-btn-small" type="button">BACK</button>
+        </div>
+      </section>
+
+      <!-- Controls panel -->
+      <section id="menu-controls-panel" class="menu-panel is-collapsed" aria-label="Controls">
+        <div class="controls-matrix">
+          <div class="control-item"><kbd>W A S D</kbd><span>Move</span></div>
+          <div class="control-item"><kbd>SPACE</kbd><span>Jump</span></div>
+          <div class="control-item"><kbd>SHIFT</kbd><span>Dash</span></div>
+          <div class="control-item"><kbd>Q</kbd><span>Ability</span></div>
+          <div class="control-item"><kbd>LMB</kbd><span>Fire</span></div>
+          <div class="control-item"><kbd>E / F</kbd><span>Interact / Stash loot</span></div>
+          <div class="control-item"><kbd>1 - 3</kbd><span>Swap weapon</span></div>
+          <div class="control-item"><kbd>C</kbd><span>Co-op terminal</span></div>
+          <div class="control-item"><kbd>ESC</kbd><span>Pause menu</span></div>
+        </div>
+      </section>
+
+      <p class="menu-footer-hint">Progress and settings save in this browser.</p>
+    </div>
+  </div>
+
+  <!-- PAUSE MENU (shown when PointerLock is released mid-session) -->
+  <div id="pointer-overlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="pause-title">
+    <div class="overlay-panel pause-panel">
       <div class="overlay-header">
-        <span class="sys-tag">SYS.PHASE_05 // 2–4P CO-OP MULTIPLAYER &amp; CYBER-FORGE</span>
-        <h1 id="game-title">VOXEL ABYSS</h1>
-        <p class="overlay-subtitle">CYBER-VOXEL TACTICAL CO-OP FPS // ROGUELITE DELVE</p>
+        <h2 id="pause-title" class="pause-title">PAUSED</h2>
+        <p class="overlay-subtitle" id="overlay-status-text">CLICK TO RESUME</p>
       </div>
+      <div class="menu-buttons">
+        <button id="btn-pause-resume" class="menu-btn menu-btn-primary" type="button">RESUME</button>
+        <button id="btn-pause-settings" class="menu-btn" type="button">SETTINGS</button>
+        <button id="btn-pause-menu" class="menu-btn menu-btn-danger" type="button">RETURN TO MAIN MENU</button>
+      </div>
+    </div>
+  </div>
 
-      <button id="btn-deploy" class="deploy-btn" type="button">
-        <span class="deploy-btn-key">[ CLICK TO ENTER NEXUS ]</span>
-        <span class="deploy-btn-sub" id="overlay-status-text">INITIALIZE NEURAL LINK &amp; POINTER LOCK</span>
-      </button>
-
-      <div class="controls-matrix" aria-label="Controls Reference">
-        <div class="control-item"><kbd>W A S D</kbd><span>Move / Strafe</span></div>
-        <div class="control-item"><kbd>SPACE</kbd><span>Exo-Jump</span></div>
-        <div class="control-item"><kbd>SHIFT</kbd><span>Directional Dash</span></div>
-        <div class="control-item"><kbd>Q</kbd><span>Tactical Ability</span></div>
-        <div class="control-item"><kbd>LMB</kbd><span>Primary Fire</span></div>
-        <div class="control-item"><kbd>1 / 2 / 3</kbd><span>Swap Stash Gun</span></div>
-        <div class="control-item"><kbd>E / F</kbd><span>Interact / Stash Loot</span></div>
-        <div class="control-item"><kbd>C / B</kbd><span>Co-op Squad / Biome</span></div>
+  <!-- SETTINGS MODAL (persisted under localStorage 'voxel_abyss_settings_v1') -->
+  <div id="settings-modal" class="cyber-modal hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+    <div class="modal-window settings-window">
+      <header class="modal-header">
+        <div>
+          <span class="modal-kicker">SYSTEM CONFIG // SAVED IN THIS BROWSER</span>
+          <h2 id="settings-title" class="modal-title">SETTINGS</h2>
+        </div>
+        <div class="modal-header-right">
+          <button id="btn-close-settings" class="modal-close-btn" type="button" aria-label="Close Settings">[ESC] BACK</button>
+        </div>
+      </header>
+      <div class="modal-body settings-body">
+        <div class="setting-row">
+          <label for="set-sensitivity" class="setting-label">MOUSE SENSITIVITY</label>
+          <input id="set-sensitivity" class="setting-slider" type="range" min="0.2" max="2.5" step="0.05" />
+          <output id="set-sensitivity-val" class="setting-value" for="set-sensitivity">1.00</output>
+        </div>
+        <div class="setting-row">
+          <label for="set-fov" class="setting-label">FIELD OF VIEW</label>
+          <input id="set-fov" class="setting-slider" type="range" min="70" max="110" step="1" />
+          <output id="set-fov-val" class="setting-value" for="set-fov">76°</output>
+        </div>
+        <div class="setting-row">
+          <label for="set-volume" class="setting-label">AUDIO VOLUME</label>
+          <input id="set-volume" class="setting-slider" type="range" min="0" max="100" step="1" />
+          <output id="set-volume-val" class="setting-value" for="set-volume">80%</output>
+        </div>
+        <div class="setting-row">
+          <span class="setting-label" id="set-quality-label">EFFECTS QUALITY</span>
+          <div class="quality-toggle" role="radiogroup" aria-labelledby="set-quality-label">
+            <button type="button" class="quality-btn" data-quality="HIGH" role="radio">HIGH</button>
+            <button type="button" class="quality-btn" data-quality="LOW" role="radio">LOW</button>
+          </div>
+          <span class="setting-value setting-hint" id="set-quality-hint">Bloom + shadows</span>
+        </div>
+        <div class="settings-footer">
+          <button id="btn-settings-reset" class="cyber-action-btn salvage-btn" type="button">RESET TO DEFAULTS</button>
+        </div>
       </div>
     </div>
   </div>

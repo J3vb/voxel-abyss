@@ -258,3 +258,27 @@ export const BIOME_SPAWN_TABLES = Object.freeze({
   ],
 });
 
+
+/**
+ * Player Settings (persisted separately from the gear profile under SETTINGS_STORAGE_KEY).
+ * - mouseSensitivity: multiplier on the base look speed (1.0 = original feel)
+ * - fov: base vertical camera FOV in degrees (sprint/dash kick is added on top)
+ * - masterVolume: 0..1 master gain scale
+ * - graphicsQuality: 'HIGH' (bloom + 2048 shadows + up to 2x pixel ratio) | 'LOW' (no bloom, no shadows, 1x pixel ratio)
+ */
+export const SETTINGS_STORAGE_KEY = 'voxel_abyss_settings_v1';
+
+export const SETTINGS_LIMITS = Object.freeze({
+  mouseSensitivity: Object.freeze({ min: 0.2, max: 2.5, step: 0.05 }),
+  fov: Object.freeze({ min: 70, max: 110, step: 1 }),
+  masterVolume: Object.freeze({ min: 0, max: 1, step: 0.01 }),
+});
+
+export const GRAPHICS_QUALITY_LEVELS = Object.freeze(['HIGH', 'LOW']);
+
+export const DEFAULT_SETTINGS = Object.freeze({
+  mouseSensitivity: 1.0,
+  fov: 76,
+  masterVolume: 0.8,
+  graphicsQuality: 'HIGH',
+});

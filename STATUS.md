@@ -68,6 +68,14 @@
   - Synchronized End-of-Room Cyber-Forge Blessing Drafts (`FORGE_SYNC`) showing `"Waiting for Squad (X/Y Ready)..."` until every connected player selects their local 1-of-3 blessing and the Exit Rift Portal opens.
   - Zero-click solo startup preserved (`100%` identical solo flow when not hosting/joining).
 
+### Main Menu, Pause Menu & Persistent Settings
+- **Main Menu (`GAME_STATES.TITLE`)**: the game now boots into `#main-menu` over the live Nexus Hub with a slow camera orbit (HUD and viewmodel hidden). Buttons: SINGLE PLAYER, HOST MULTIPLAYER (creates the room, shows the 4-char code with Copy Code / Copy Invite Link, then ENTER NEXUS STATION), JOIN MULTIPLAYER (inline code + callsign, CONNECT with status feedback, pre-filled from `?room=XXXX`), SETTINGS and CONTROLS (inline keybind list). Phase/debug labels removed from the title card.
+- **Pause menu (`#pointer-overlay`)**: shows when PointerLock is lost mid-session with RESUME, SETTINGS and RETURN TO MAIN MENU. Returning mid-run or while in a squad needs a second click; run loot is banked and the squad is left. In live co-op the title reads MENU and the game keeps running.
+- **Settings (`src/settings.js`, `#settings-modal`, `localStorage['voxel_abyss_settings_v1']`)**: mouse sensitivity (`0.2–2.5x`), FOV (`70–110°`), audio volume (`0–100%`, master gain), effects quality (`HIGH` = calibrated bloom + shadows + up to 2x pixel ratio; `LOW` = no bloom, no sun shadows, 1x pixel ratio). Applied live via `combat.setMouseSensitivity/setBaseFov`, `audio.setMasterVolume`, `world.setGraphicsQuality`.
+- **Keys**: gameplay keys (`E`, `F`, `C`, `B`, movement) now only work while PointerLock is held, so nothing opens behind a menu. `ESC` closes any modal and shows the Pause menu.
+- **Files**: `index.html`, `style.css`, `src/main.js`, `src/config.js`, `src/settings.js` (new), `src/combat.js`, `src/world.js`, `src/audio.js`, `ARCHITECTURE.md`.
+- **Verified headless (Chromium/swiftshader)**: zero console errors; settings persist across reload; `?depth=2` + switching to LOW mid-run + room clear compiles 0 new shader programs at the clear and keeps the light count fixed; host/join via the menu (BroadcastChannel bridge) and a host launch pulls a client off the Main Menu into the run.
+
 ---
 
 ## Known Quirks, Watch-Items & Handoff Notes
@@ -81,4 +89,7 @@
 4. **Light Count Is Frozen During Combat**:
    - Never `add`/`remove` a light or toggle `light.visible` mid-room (see `ARCHITECTURE.md` pillar 4). Pre-add at `intensity = 0` during `loadDungeonRoom()` instead. Possible follow-up: Wave 2 enemies (Depth 4+) and first-time enemy archetypes can still compile shaders when they spawn mid-room.
 5. **PointerLock Cooldown Guard**:
-   - Browsers reject `canvas.requestPointerLock()` if called immediately after `Escape`. `main.js` handles this with a caught promise and an `80–90ms` fallback check that surfaces `#pointer-overlay` (`CLICK TO RESUME POINTER LOCK`), across all 5 modals (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`, `COOP`).
+   - Browsers reject `canvas.requestPointerLock()` if called immediately after `Escape`. `main.js` handles this with a caught promise and an `80–250ms` fallback check that shows the Pause menu (`#pointer-overlay`) again, across all modals (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`, `COOP`, `SETTINGS`).
+6. **Quality Toggle Recompiles Once**:
+   - Switching `HIGH`/`LOW` flips `dirLight.castShadow`, which changes the shader variant of every lit material. `world.setGraphicsQuality()` re-runs `_prewarmRoom()` so that cost lands at the click (in a menu), not at the next room clear. In live co-op the game keeps running while the menu is open, so expect a short hitch on that click. Saved quality is applied before the first room loads, so normal boots never pay it.
+7. **Host flow needs a second click**: HOST MULTIPLAYER creates the room, then ENTER NEXUS STATION grabs the mouse. Browsers only allow PointerLock right after a click, and the PeerJS broker can take a few seconds, so entering automatically after it connects would often fail.
