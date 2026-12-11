@@ -327,16 +327,13 @@ export class CombatController {
   }
 
   /**
-   * Cycles among weapons in the player's stash using 1/2/3 or mouse wheel.
+   * Switches to loadout slot 0-3 (hotkeys 1-4). Empty slots are ignored.
    */
   equipWeaponByStashIndex(slotIndex) {
     if (this.isDowned) return;
     const weapons = this.gear.getEquippedWeaponsList();
-    if (weapons.length === 0) return;
-    const idx = ((slotIndex % weapons.length) + weapons.length) % weapons.length;
-    const target = weapons[idx];
-    if (target && target.id !== this.weapon.id) {
-      this.gear.equipItem(target.id);
+    const target = weapons[slotIndex];
+    if (target && target.id !== this.weapon.id && this.gear.setActiveWeapon(target.id)) {
       this.audio.playInteract();
     }
   }
@@ -349,7 +346,8 @@ export class CombatController {
       0,
       weapons.findIndex((w) => w.id === this.weapon.id)
     );
-    this.equipWeaponByStashIndex(curIdx + delta);
+    const next = (((curIdx + delta) % weapons.length) + weapons.length) % weapons.length;
+    this.equipWeaponByStashIndex(next);
   }
 
   reload() {
@@ -436,6 +434,9 @@ export class CombatController {
         break;
       case 'Digit3':
         if (isDown) this.equipWeaponByStashIndex(2);
+        break;
+      case 'Digit4':
+        if (isDown) this.equipWeaponByStashIndex(3);
         break;
       default:
         break;

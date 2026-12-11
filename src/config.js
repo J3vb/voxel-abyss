@@ -162,6 +162,73 @@ export const DIFFICULTY_SCALING = Object.freeze({
   warpInDuration: 0.8,
 });
 
+// Rift Launch difficulty tiers, applied on top of depth scaling (and synced to co-op via LAUNCH_RUN)
+export const DIFFICULTY_TIERS = Object.freeze({
+  STANDARD: Object.freeze({
+    id: 'STANDARD',
+    numeral: 'I',
+    label: 'STANDARD',
+    color: '#00f2ff',
+    enemyHpMult: 1.0,
+    enemyDmgMult: 1.0,
+    eliteAffixChanceBonus: 0,
+    eliteAffixStartDepth: 4,
+    minAffixedRatio: 0.25,
+    scrapMult: 1.0,
+    gearDropMult: 1.0,
+    rarityUpgradeChance: 0,
+    maxUpgradeRarity: 'RARE',
+    bonusCoreChance: 0,
+    bossLegendaryBonus: 0,
+    summary: 'Baseline hostiles. Standard Scrap and loot.',
+  }),
+  OVERCLOCKED: Object.freeze({
+    id: 'OVERCLOCKED',
+    numeral: 'II',
+    label: 'OVERCLOCKED',
+    color: '#ffb800',
+    enemyHpMult: 1.45,
+    enemyDmgMult: 1.3,
+    eliteAffixChanceBonus: 0.12,
+    eliteAffixStartDepth: 3,
+    minAffixedRatio: 0.32,
+    scrapMult: 1.35,
+    gearDropMult: 1.35,
+    rarityUpgradeChance: 0.35,
+    maxUpgradeRarity: 'EPIC',
+    bonusCoreChance: 0.08,
+    bossLegendaryBonus: 0.1,
+    summary: 'More Elites. +35% Scrap and better Rare/Epic odds.',
+  }),
+  ABYSSAL: Object.freeze({
+    id: 'ABYSSAL',
+    numeral: 'III',
+    label: 'ABYSSAL',
+    color: '#ff3d57',
+    enemyHpMult: 2.1,
+    enemyDmgMult: 1.65,
+    eliteAffixChanceBonus: 0.25,
+    eliteAffixStartDepth: 1,
+    minAffixedRatio: 0.45,
+    scrapMult: 1.8,
+    gearDropMult: 1.5,
+    rarityUpgradeChance: 0.55,
+    maxUpgradeRarity: 'LEGENDARY',
+    bonusCoreChance: 0.2,
+    bossLegendaryBonus: 0.3,
+    summary: 'Elite affixes everywhere. +80% Scrap, bonus Data Cores, boosted Epic/Legendary.',
+  }),
+});
+
+export const DIFFICULTY_TIER_ORDER = Object.freeze(['STANDARD', 'OVERCLOCKED', 'ABYSSAL']);
+
+export function getDifficultyTier(tierId = 'STANDARD') {
+  return DIFFICULTY_TIERS[tierId] || DIFFICULTY_TIERS.STANDARD;
+}
+
+// Active weapon loadout size (hotkeys 1-4)
+export const MAX_WEAPON_LOADOUT = 4;
+
 export function getEnemyHpMultiplier(depth = 1) {
   return Math.pow(DIFFICULTY_SCALING.hpExponentBase, Math.max(0, depth - 1));
 }

@@ -61,7 +61,7 @@ voxel-abyss/
 ### Module-by-Module Dependency & Export Matrix
 
 #### `index.html`
-- **Role**: Declares the CDN `importmap` (`three@0.187.0`, `three/addons/`, and `peerjs@1.5.5`), Google Fonts (`Chakra Petch`, `JetBrains Mono`), `#game-canvas`, `#damage-vignette`, `#main-menu` (Title screen: `#btn-menu-solo`, `#btn-menu-host`, `#btn-menu-join`, `#btn-menu-settings`, `#btn-menu-controls` + `#menu-host-panel`, `#menu-join-panel`, `#menu-controls-panel`), `#pointer-overlay` (Pause menu: `#btn-pause-resume`, `#btn-pause-settings`, `#btn-pause-menu`), 6 modals (`#armory-modal`, `#augment-modal`, `#blessing-modal`, `#summary-modal`, `#coop-modal`, `#settings-modal`), `#hud` (including `#hud-coop-pill`, `#hud-squad-roster`, `#hud-revive-banner`, and `#hud-draft-wait-banner`), and loads `./src/main.js`.
+- **Role**: Declares the CDN `importmap` (`three@0.187.0`, `three/addons/`, and `peerjs@1.5.5`), Google Fonts (`Chakra Petch`, `JetBrains Mono`), `#game-canvas`, `#damage-vignette`, `#main-menu` (Title screen: `#btn-menu-solo`, `#btn-menu-host`, `#btn-menu-join`, `#btn-menu-settings`, `#btn-menu-controls` + `#menu-host-panel`, `#menu-join-panel`, `#menu-controls-panel`), `#pointer-overlay` (Pause menu: `#btn-pause-resume`, `#btn-pause-settings`, `#btn-pause-menu`), 7 modals (`#armory-modal`, `#augment-modal`, `#blessing-modal`, `#summary-modal`, `#coop-modal`, `#settings-modal`, `#rift-modal`), Armory loadout/lock/bulk-sell elements (`#armory-lock-notice`, `#armory-loadout-slots`, `#armory-loadout-count`, `#armory-bulk-sell` with `.bulk-sell-btn[data-rarity]`), Rift Deployment elements (`#rift-depth-slider`, `#btn-rift-depth-down`, `#btn-rift-depth-up`, `#rift-depth-val`, `#rift-depth-biome`, `#rift-highest-depth`, `#rift-checkpoints`, `#rift-tier-grid`, `#rift-squad-note`, `#btn-rift-launch`, `#btn-close-rift`), `#hud-weapon-slots` (4 `.ws` slot chips), `#hud` (including `#hud-coop-pill`, `#hud-squad-roster`, `#hud-revive-banner`, and `#hud-draft-wait-banner`), and loads `./src/main.js`.
 - **Dependencies**: `./style.css`, `./src/main.js`, CDN `three@0.187.0`, CDN `peerjs@1.5.5`.
 
 #### `style.css`
@@ -78,6 +78,8 @@ voxel-abyss/
   - `STARTER_WEAPONS` (`PULSE_RIFLE`, `ARC_SCATTERGUN`, `RAIL_REVOLVER`)
   - `STARTER_WEAPON_ORDER`
   - `MAX_CRIT_CHANCE` (`0.85`), `DIFFICULTY_SCALING`
+  - `DIFFICULTY_TIERS` (`STANDARD`, `OVERCLOCKED`, `ABYSSAL`), `DIFFICULTY_TIER_ORDER`, `getDifficultyTier(tierId = 'STANDARD')` (unknown ids fall back to `STANDARD`; see §3.8)
+  - `MAX_WEAPON_LOADOUT` (`4`)
   - `getEnemyHpMultiplier(depth)`, `getEnemyDmgMultiplier(depth)`, `getEnemyProjectileSpeedMultiplier(depth)`
   - `ELITE_AFFIXES` (`SHIELDED`, `HASTED`, `VOLATILE`, `BULWARK`), `ELITE_AFFIX_IDS`
   - `ROOM_TEMPLATES` (`CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`), `ROOM_TEMPLATE_LABELS`
@@ -118,21 +120,31 @@ voxel-abyss/
 
 #### `src/gear.js`
 - **Role**: Persistent meta-progression layer (`localStorage`), procedural Diablo-lite gear item generator, Armory upgrade/salvage economy, 3-branch permanent Cyber-Augment skill matrix, and unified player stat computation (enforcing `MAX_CRIT_CHANCE = 0.85`).
-- **Imports**: `{ DEFAULT_PLAYER_STATS, STARTER_WEAPONS, MAX_CRIT_CHANCE } from './config.js'`
+- **Imports**: `{ DEFAULT_PLAYER_STATS, STARTER_WEAPONS, MAX_CRIT_CHANCE, MAX_WEAPON_LOADOUT, DIFFICULTY_TIERS } from './config.js'`
 - **Public Exports**:
   - `RARITIES`, `RARITY_ORDER`, `ELEMENT_COLORS`
+  - `rollRarity(forcedRarity = null)` -> base rarity roll (42/32/18/8%), used by `loot.js` for tier rarity boosts
   - `WEAPON_ARCHETYPES`, `ABILITY_ARCHETYPES`, `ARMOR_ARCHETYPES`
   - `CYBER_AUGMENT_TREE` (`OFFENSE`, `TECH`, `SURVIVAL`)
   - `generateGearItem(slot = 'weapon', level = 1, forcedRarity = null, forcedArchetype = null)`
   - `class GearManager`
     - `onChange(fn)` -> returns unsubscribe callback `() => boolean`
     - `loadProfile()`, `saveProfile()`
-    - `getItemById(itemId)`, `getEquippedItem(slot)`, `getEquippedWeaponsList()`
-    - `equipItem(itemId)`
+    - `getItemById(itemId)`, `getEquippedItem(slot)`
+    - `getEquippedWeaponsList()` -> the weapon **loadout** (`profile.loadout`, max 4, hotkey order 1–4). Before this change it returned every stash weapon.
+    - `isItemEquipped(item)` -> `true` for equipped ability/armor and for **any** loadout weapon
+    - `setEquipLocked(locked, reason?)`, `isEquipLocked()`, `getEquipLockReason()` — `main.js` locks equipping for the whole run (`startOrAdvanceDungeon`) and unlocks in `enterHub()`
+    - `equipItem(itemId)` -> `boolean` (`false` while locked). A weapon joins the loadout, or replaces the **active** slot when the loadout is full.
+    - `setActiveWeapon(itemId)` -> `boolean` — switch between loadout weapons; allowed mid-run
+    - `removeFromLoadout(itemId)` -> `{ ok, reason? }` (min 1 weapon; refused while locked)
+    - `toggleItemLock(itemId)` -> new `isLocked`
     - `getUpgradeCost(item)`, `upgradeItemLevel(itemId)` -> `{ ok, item?, cost?, reason? }`
-    - `getSalvageValue(item)`, `salvageItem(itemId)` -> `{ ok, scrapGain?, reason? }`
-    - `grantTestSupplyDrop()` -> `GearItem`
-    - `addItemToStash(item)`, `addAndEquipItem(item)`
+    - `getSalvageValue(item)`, `salvageItem(itemId)` -> `{ ok, scrapGain?, reason? }` (refuses equipped/loadout and locked items)
+    - `getBulkSellPreview(rarity)` -> `{ rarity, count, scrap, items }`, `bulkSellByRarity(rarity)` -> `{ ok, count, scrapGain, reason? }` (always skips equipped/loadout and locked items)
+    - `getHighestDepthReached()`, `recordDepthReached(depth)` -> `boolean` (only raises)
+    - `getLastLaunch()` -> `{ depth, difficulty }`, `setLastLaunch(depth, difficulty)` (clamped to `highestDepthReached`)
+    - `grantTestSupplyDrop()` -> `GearItem` (QA only; the Armory debug button was removed)
+    - `addItemToStash(item)`, `addAndEquipItem(item)` (adds to stash; only equips when not locked)
     - `bankRunLoot({ scrap = 0, dataCores = 0, items = [] })`
     - `getAugmentRank(nodeId)`, `canUnlockAugment(nodeId)`, `unlockAugment(nodeId)`
     - `getComputedPlayerStats()` -> `ComputedPlayerStats`
@@ -176,7 +188,8 @@ voxel-abyss/
     - `clearEnvironment()` — disposes all tracked room geometries, materials, and textures and resets arrays/flags
     - `loadHub(biomeOverrideKey = 'NEXUS_HUB')` -> `BiomeConfig`
     - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ roomSeed?, template?, hasOverclockPylon? }`)
-    - `getRoomDescriptor()` -> `{ depth, biomeKey, template, roomSeed, hasOverclockPylon }`
+    - `difficultyTier` (`'STANDARD' | 'OVERCLOCKED' | 'ABYSSAL'`, set by `main.js`)
+    - `getRoomDescriptor()` -> `{ depth, biomeKey, template, seed, hasOverclockPylon, difficulty }`
     - `loadEnvironment(biomeKey = 'NEXUS_HUB', layoutType = 'HUB')` -> `BiomeConfig`
     - `activateOverclockPylon()` -> `boolean`
     - `disableOverclockPylonIfUnused()`
@@ -193,7 +206,7 @@ voxel-abyss/
   - `class CombatController`
     - Constructor: `new CombatController(world, audio, gearManager, blessingManager = activeBlessingManager)`
     - `syncFromGear(fillVitals = false)`
-    - `equipWeaponByStashIndex(slotIndex)`, `cycleStashWeapon(delta)`, `reload()`
+    - `equipWeaponByStashIndex(slotIndex)` (loadout slot `0–3`, keys `1–4`; empty slots ignored), `cycleStashWeapon(delta)` (mouse wheel, wraps within the loadout), `reload()` — both use `gear.setActiveWeapon()`, so they work mid-run
     - `resetSpawn(x = 0, y = 0.05, z = 13.5, yaw = 0)`
     - `setMouseSensitivity(multiplier = 1)` (`0.0021 rad/px * multiplier`), `setBaseFov(fovDeg = 76)` (sprint `+3`, dash `+8` on top)
     - `onMouseMove(movementX, movementY)`, `setKey(code, isDown)`, `setPrimaryFire(isDown)`, `clearInputs()`
@@ -218,6 +231,7 @@ voxel-abyss/
   - `class EnemyManager`
     - Constructor: `new EnemyManager(world, audio, onEnemyKilledCallback = null, onBossEventCallback = null)`
     - `clearAll()`, `applyOverclockModifiers()`
+    - `setDifficultyTier(tierId = 'STANDARD')` -> tier; `manager.difficulty` multiplies enemy/boss HP (`enemyHpMult`, also Boss Pylons) and damage (`enemyDmgMult`), lowers the Elite affix start depth and raises affix chance / minimum affixed share
     - `getActiveBoss()` -> `{ name, subtitle, hp, maxHp, activePylons, totalPylons, isShielded, accentHex } | null`
     - `getWaveStatus()` -> `{ currentWave, totalWaves, pendingWave2Count }`
     - `spawnWaveForDepth(depth, biomeAccent = '#1e78ff', playerSpawnPos, biomeKeyOverride = null, playerCount = 1)` -> `number` (total room enemy count including queued Wave 2)
@@ -231,19 +245,20 @@ voxel-abyss/
     - `update(dt, elapsed, combat)`
 
 #### `src/loot.js`
-- **Role**: Spawns physical 3D loot drops (`SCRAP` gold cubes, `DATA_CORE` cyan octahedrons, and `GEAR` encrypted voxel cubes with tall Diablo-style rarity light beams via `src/models.js`), handles `5.4m` currency auto-magnetism, computes ground-vs-equipped gear comparison deltas (`[E] Equip Now` / `[F] Send to Hub Stash`), tracks `runInventory`, and permanently banks run rewards into `GearManager` on extraction or defeat. In Co-op, each connected peer rolls local instanced loot on authoritative `ENEMY_KILLED` broadcasts.
+- **Role**: Spawns physical 3D loot drops (`SCRAP` gold cubes, `DATA_CORE` cyan octahedrons, and `GEAR` encrypted voxel cubes with tall Diablo-style rarity light beams via `src/models.js`), handles `5.4m` currency auto-magnetism, computes ground-vs-equipped gear comparison deltas (`[E]`/`[F]` Collect to Run Stash; equipping is Hub-only), tracks `runInventory`, and permanently banks run rewards into `GearManager` on extraction or defeat. In Co-op, each connected peer rolls local instanced loot on authoritative `ENEMY_KILLED` broadcasts.
 - **Imports**: `* as THREE from 'three'`, `{ generateGearItem } from './gear.js'`, `./models.js`
 - **Public Exports**:
   - `BEAM_COLORS` (`Object.freeze({ COMMON, RARE, EPIC, LEGENDARY })`)
   - `class LootManager`
     - Constructor: `new LootManager(world, audio, gearManager)`
     - `resetRunInventory(startDepth = 1)`
+    - `setDifficultyTier(tierId = 'STANDARD')` -> tier; `loot.difficulty` scales Scrap (`scrapMult`), gear drop chance (`gearDropMult`), rarity bumps (`rarityUpgradeChance` up to `maxUpgradeRarity`), bonus Data Cores (`bonusCoreChance`) and Boss Legendary odds (`bossLegendaryBonus`)
     - `clearGroundDrops()`
     - `spawnDropsForKill({ position, isElite = false, isBoss = false, depth = 1, dropMultiplier = 1 })`
     - `spawnCurrencyDrop(kind, amount, origin)` — `kind: 'SCRAP' | 'DATA_CORE'`
     - `spawnGearDrop(item, origin)`
-    - `equipNearestGearDrop()` -> `GearItem | null`
-    - `stashNearestGearDrop()` -> `GearItem | null`
+    - `equipNearestGearDrop()` -> `GearItem | null` (while gear is locked it collects to the Run Stash instead)
+    - `stashNearestGearDrop()` -> `GearItem | null` (`[E]`/`[F]` mid-run: collect to Run Stash, banked on extraction/defeat)
     - `bankAndFinalizeRun(outcome = 'EXTRACTED')` -> `RunSummarySnapshot`
     - `getNearestGearComparison()` -> `{ item, beamHex, currentEquippedName, deltaText, deltaColor } | null`
     - `update(dt, elapsed, playerPos, onCurrencyPickup = null, camera = null)`
@@ -271,6 +286,7 @@ voxel-abyss/
 #### `src/main.js`
 - **Role**: Entry orchestrator (`class VoxelAbyssApp`, attached to `window.__voxelAbyss` on `DOMContentLoaded`). Manages `GAME_STATES` transitions, PointerLock lifecycle, modal rendering (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`, `COOP`), HUD & Squad Co-op synchronization, `?room=XXXX` invite auto-fill, background-tab co-op simulation heartbeat, URL QA shortcuts (`?depth=N`, `?forge=1`, `?overclock=1`, `?template=NAME`, `?affix=ID`), and the fail-safe `requestAnimationFrame` loop.
 - **Imports**: `./config.js`, `./audio.js`, `./gear.js`, `./blessings.js`, `./world.js`, `./combat.js`, `./enemies.js`, `./loot.js`, `./network.js`, `./settings.js`
+- **Rift Deployment flow**: `[E]` on `RIFT_PORTAL` (Host or solo, in `HUB`) or the Co-op modal's launch button (Host) opens `activeModal = 'RIFT'` (`renderRiftModal()`): starting depth `1..highestDepthReached` (−/+ buttons, slider, checkpoint chips at Depth 1, every 5th depth and the deepest) and one of the 3 `DIFFICULTY_TIERS`. `LAUNCH DELVE` (or `Enter`) calls `launchRiftDelve()` -> `gear.setLastLaunch()`, `_setRunDifficulty(tier)` (world + enemies + loot) and `startOrAdvanceDungeon(depth, true)`. A Client pressing `[E]` at the portal only signals the Host. `?difficulty=ABYSSAL` works with `?depth=N`.
 - **Main Menu / Pause flow**: Boots into `GAME_STATES.TITLE` (`mainMenuOpen = true`) with the Nexus Hub loaded and a slow camera orbit (`_updateTitleCamera`); combat, enemies and the viewmodel don't update. `enterNexusFromMenu()` switches to `HUB` and requests PointerLock from the button click. Losing PointerLock with no modal open shows the Pause menu (`_showPauseMenu`); `returnToMainMenu()` needs a second click when a run or squad would end (run loot is banked via `loot.bankAndFinalizeRun`, squad is left). A host's `LAUNCH_RUN` pulls a client off the Main Menu into the run.
 - **Public Exports**: *None* (top-level application bootstrapper).
 
@@ -290,7 +306,7 @@ export const GAME_STATES = Object.freeze({
 });
 ```
 
-- **PointerLock & Modal Rule**: Whenever `activeModal` is non-null (`'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | 'COOP' | 'SETTINGS'`), `CombatController.clearInputs()` is called and `document.exitPointerLock()` releases the cursor. Closing a modal with its button re-requests PointerLock; closing with `ESC` (or closing `SETTINGS`) shows the Pause menu instead. Gameplay keys (`E`, `F`, `C`, `B`, movement) only work while PointerLock is held, so they never fire behind the Main/Pause menu.
+- **PointerLock & Modal Rule**: Whenever `activeModal` is non-null (`'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | 'COOP' | 'SETTINGS' | 'RIFT'`), `CombatController.clearInputs()` is called and `document.exitPointerLock()` releases the cursor. Closing a modal with its button re-requests PointerLock; closing with `ESC` (or closing `SETTINGS`) shows the Pause menu instead. Gameplay keys (`E`, `F`, `C`, `B`, movement) only work while PointerLock is held, so they never fire behind the Main/Pause menu.
 - **Deferred Defeat Transition**: Player death inside an enemy projectile/shockwave tick sets `this._pendingPlayerDefeat = true` and resolves **after** `enemies.update(...)` finishes so `enemies.clearAll()` never mutates arrays mid-iteration.
 
 ### 3.2 `BIOMES` & Depth Progression (`src/config.js`, `src/world.js`)
@@ -337,12 +353,17 @@ Each entry in `BIOMES` conforms to:
   },
   inventory: [ /* GearItem[] */ ],
   equipped: {                     // Map<SlotKey, GearItem.id>
-    weapon: 'itm_...',
+    weapon: 'itm_...',            // Active weapon; always one of `loadout`
     ability: 'itm_...',
     armor: 'itm_...',
   },
+  loadout: ['itm_...'],           // 1–4 weapon ids (MAX_WEAPON_LOADOUT), hotkeys 1–4
+  highestDepthReached: 1,         // Deepest depth entered; caps the Rift starting depth
+  lastLaunch: { depth: 1, difficulty: 'STANDARD' }, // Last Rift Deployment choice
 }
 ```
+
+- **Legacy v2 saves** (`GearManager._normalizeProfile()`): missing `loadout` is filled with the active weapon plus the next stash weapons up to 4; a loadout over 4 is trimmed keeping the active weapon; missing `highestDepthReached` -> `1`; missing/invalid `lastLaunch` -> `{ depth: 1, difficulty: 'STANDARD' }`; missing `isLocked` -> `false`.
 
 #### `GearItem` Shapes (by `slot`)
 All `GearItem` objects share:
@@ -367,6 +388,7 @@ All `GearItem` objects share:
       text: string,               // Human-readable formatted label, e.g. '+18% Volt Damage'
     }
   ],
+  isLocked: boolean,              // true = protected from single and bulk selling
 }
 ```
 
@@ -480,7 +502,7 @@ Any shootable 3D entity in the world registers its hitboxes into `world.targetMe
 ### 3.6 World Interactable IDs (`world.interactables`)
 
 Each entry in `world.interactables` has `{ id: string, label: string, position: THREE.Vector3, radius: number }`:
-- Hub (`src/hub.js`): `'ARMORY_TERMINAL'`, `'AUGMENT_SHRINE'`, `'COOP_TERMINAL'`, `'RIFT_PORTAL'`
+- Hub (`src/hub.js`): `'ARMORY_TERMINAL'`, `'AUGMENT_SHRINE'`, `'COOP_TERMINAL'`, `'RIFT_PORTAL'` (opens the Rift Deployment modal)
 - Dungeon (`src/world.js`): `'OVERCLOCK_PYLON'`, `'CYBER_FORGE_PEDESTAL'`, `'NEXT_DEPTH_PORTAL'`, `'EXTRACT_HUB_PORTAL'`
 
 ### 3.7 Invite & QA URL Query Parameters
@@ -491,6 +513,19 @@ Supported out of the box for instant co-op invites and rapid browser testing wit
 - `?depth=3&forge=1` — Auto-clears the wave, spawns the Cyber-Forge Anvil + Exit/Extraction Portals, and teleports the player in front of the Anvil.
 - `?depth=2&overclock=1` — Forces the Optional Overclock Pylon to spawn near the room entrance (`100%` instead of `50%`).
 - `?template=PILLAR_LABYRINTH` / `?affix=SHIELDED` — Forces a specific room layout template or Elite affix during QA.
+- `?depth=5&difficulty=ABYSSAL` — Boots straight into a run on a difficulty tier (`STANDARD` | `OVERCLOCKED` | `ABYSSAL`).
+
+### 3.8 Rift Difficulty Tiers & Loadout Rules (`src/config.js`, `src/gear.js`)
+
+| Tier | Enemy HP | Enemy DMG | Elite affixes | Scrap | Gear drop chance | Rarity bump | Bonus Data Cores |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| `STANDARD` (I) | `1.0x` | `1.0x` | from Depth 4, base chance | `1.0x` | `1.0x` | none | none |
+| `OVERCLOCKED` (II) | `1.45x` | `1.30x` | from Depth 3, `+12%` chance, ≥32% of a wave | `1.35x` | `1.35x` | `35%` one step, max `EPIC` | `8%` per kill (16% Elite), Boss `+1`, Boss Legendary `+10%` |
+| `ABYSSAL` (III) | `2.10x` | `1.65x` | from Depth 1, `+25%` chance, ≥45% of a wave | `1.80x` | `1.50x` | `55%` one step, max `LEGENDARY` | `20%` per kill (40% Elite), Boss `+2`, Boss Legendary `+30%` |
+
+- Tier multipliers stack on top of depth scaling, squad scaling and Overclock Pylons.
+- Co-op: the tier travels in `LAUNCH_RUN.room.difficulty` (from `world.getRoomDescriptor()`, also in late-join payloads) together with `isNewRun`; Clients apply it before building the room.
+- **Loadout**: max 4 weapons. Equipping (`equipItem`, `removeFromLoadout`, `addAndEquipItem`) only works in `HUB`; during a run gear drops go to the Run Stash and the Armory shows `#armory-lock-notice`. Switching between loadout weapons (`1–4`, wheel) always works.
 
 ---
 
@@ -503,7 +538,7 @@ Phase 5 implements **2–4 Player Host-Authoritative Co-op Multiplayer** using P
    - **Hybrid Cross-Device WebRTC + Same-Origin `BroadcastChannel` Bridge**: Cross-device internet peers communicate over PeerJS WebRTC DataChannels (with explicit Google/Twilio STUN ICE servers), while local multi-tab testing in the same browser also bridges seamlessly via `BroadcastChannel('va-abyss-room-' + code)` with `1.0s` `PING` / `3.6s` stale-peer eviction.
 2. **20Hz State Sync & Host-Authoritative Combat**:
    - **Player State (`PLAYER_STATE`)**: Every peer broadcasts `{ position, yaw, pitch, isMoving, isDashing, downed, reviveProgress, weaponId, elementTint, hp, maxHp, shield, maxShield }` at ~20Hz; remote Breacher avatars (`createPlayerAvatarRig` in `src/models.js`) smoothly interpolate transforms, walk cycles, held weapons, floating nameplates/vitals, and 3rd-person tracer rays (`PLAYER_SHOT`).
-   - **Seeded Room & Squad Scaling (`LAUNCH_RUN`)**: Host generates `{ depth, biomeKey, template, roomSeed, hasOverclockPylon, enemySnapshot }` via `createSeededRng` so all peers build identical `world.colliders`, `world.interactables`, and frame-0 enemy replicas. Enemy count and Boss/Elite HP scale by `getSquadScalingMultiplier(playerCount) = 1 + 0.55 * (playerCount - 1)`.
+   - **Seeded Room & Squad Scaling (`LAUNCH_RUN`)**: Host generates `{ depth, biomeKey, template, seed, hasOverclockPylon, difficulty, isNewRun, enemySnapshot }` via `createSeededRng` so all peers build identical `world.colliders`, `world.interactables`, and frame-0 enemy replicas. Enemy count and Boss/Elite HP scale by `getSquadScalingMultiplier(playerCount) = 1 + 0.55 * (playerCount - 1)`.
    - **Authoritative Enemy Sync & Hit Claims (`ENEMY_SYNC`, `ENEMY_DAMAGE`, `ENEMY_KILLED`)**: Host runs enemy AI across all living squadmates (`getTargetPlayers()`), broadcasts `ENEMY_SYNC` (`20Hz`, including Boss & `BossShieldPylon` states) and `ENEMY_ATTACK_FX`, arbitrates client `ENEMY_DAMAGE` hit claims on `VoxelEnemy` / `BossShieldPylon` `netId`s, and broadcasts `ENEMY_KILLED` so **every connected player rolls their own Personal Instanced Loot** locally (`src/loot.js`).
 3. **Co-op Downed / Revive & Cyber-Forge Sync**:
    - **Downed & `3.0m / 3.0s` Revive (`DOWNED`, `REVIVE_PROGRESS`, `REVIVE_COMPLETE`, `SQUAD_WIPE`)**: Reaching `0 HP` in Co-op enters `DOWNED` crawl state with a pulsing `3.0m` 3D revive ring instead of immediate defeat. Any standing teammate within `3.05m` charges a `3.0s` revive; if all squadmates go down simultaneously, Host broadcasts `SQUAD_WIPE` -> `GAME_STATES.SUMMARY` extraction for all peers.

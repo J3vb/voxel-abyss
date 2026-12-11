@@ -23,6 +23,7 @@ import {
   ELITE_AFFIXES,
   ELITE_AFFIX_IDS,
   BIOME_SPAWN_TABLES,
+  getDifficultyTier,
 } from './config.js';
 import {
   buildEnemyRig,
@@ -404,10 +405,14 @@ class VoxelEnemy {
     const base = BASE_ARCHETYPES[type] || BASE_ARCHETYPES.HOVER_DRONE;
 
     // Phase 4.5 Exponential Depth Scaling: hp = 1.26^(depth-1), dmg = 1.14^(depth-1)
+    // Rift difficulty tier multiplies on top of depth scaling
+    const tier = manager.difficulty || getDifficultyTier('STANDARD');
     const rawHpMult = getEnemyHpMultiplier(depth);
     const hpScale =
-      (base.isBoss ? Math.pow(1.22, Math.max(0, depth - 1)) : rawHpMult) * squadHpMult;
-    const dmgScale = getEnemyDmgMultiplier(depth);
+      (base.isBoss ? Math.pow(1.22, Math.max(0, depth - 1)) : rawHpMult) *
+      squadHpMult *
+      tier.enemyHpMult;
+    const dmgScale = getEnemyDmgMultiplier(depth) * tier.enemyDmgMult;
     this.projSpeedMult = getEnemyProjectileSpeedMultiplier(depth);
 
     const bossTier = Math.max(1, Math.round(depth / 5));
@@ -2141,6 +2146,9 @@ export class EnemyManager {
     this.onAuthoritativeKillBroadcast = null;
     this.onRemotePlayerMeleeDamage = null;
 
+    // Rift Launch difficulty tier (STANDARD / OVERCLOCKED / ABYSSAL)
+    this.difficulty = getDifficultyTier('STANDARD');
+
     this.enemyGroup = new THREE.Group();
     this.world.scene.add(this.enemyGroup);
 
@@ -2456,12 +2464,22 @@ export class EnemyManager {
     return table[0].type;
   }
 
+  setDifficultyTier(tierId = 'STANDARD') {
+    this.difficulty = getDifficultyTier(tierId);
+    return this.difficulty;
+  }
+
+  _getEliteAffixStartDepth() {
+    return Math.min(DIFFICULTY_SCALING.eliteAffixStartDepth, this.difficulty.eliteAffixStartDepth);
+  }
+
   _rollEliteAffixForDepth(depth, forcedAffix = null) {
     if (forcedAffix && ELITE_AFFIXES[forcedAffix]) {
       return forcedAffix;
     }
-    if (depth < DIFFICULTY_SCALING.eliteAffixStartDepth) return null;
-    const chance = Math.min(0.4, 0.25 + (depth - 4) * 0.025);
+    if (depth < this._getEliteAffixStartDepth()) return null;
+    const chance =
+      Math.min(0.4, 0.25 + Math.max(0, depth - 4) * 0.025) + this.difficulty.eliteAffixChanceBonus;
     if (Math.random() < chance) {
       return ELITE_AFFIX_IDS[Math.floor(Math.random() * ELITE_AFFIX_IDS.length)];
     }
@@ -2618,8 +2636,8 @@ export class EnemyManager {
       }
     }
 
-    if (depth >= DIFFICULTY_SCALING.eliteAffixStartDepth) {
-      const minAffixed = Math.max(2, Math.ceil(specs.length * 0.25));
+    if (depth >= this._getEliteAffixStartDepth()) {
+      const minAffixed = Math.max(2, Math.ceil(specs.length * this.difficulty.minAffixedRatio));
       let currentAffixed = specs.filter((s) => Boolean(s.affixId)).length;
       const indices = shuffleInPlace(specs.map((_, idx) => idx));
       for (const idx of indices) {

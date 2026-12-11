@@ -9,7 +9,7 @@
  * - ~20Hz transform & vitals state sync (`position`, `yaw`, `pitch`, `isDashing`, `downed`,
  *   `weaponId`, `elementTint`, `hp`, `shield`) with smooth 60fps 3rd-person avatar interpolation.
  * - Host-authoritative world & combat events:
- *   `LAUNCH_RUN` (deterministic room seed, template, depth, Overclock flag),
+ *   `LAUNCH_RUN` (deterministic room seed, template, depth, Overclock flag, Rift difficulty tier, isNewRun),
  *   `ENEMY_SYNC` & `BOSS_SYNC`, `ENEMY_ATTACK_FX`, `ENEMY_DAMAGE` hit claims,
  *   `ENEMY_KILLED` (triggering Personal Instanced Loot locally on every peer),
  *   `OVERCLOCK_ACTIVATE`, `ROOM_CLEAR`, and `FORGE_SYNC` ("Waiting for Squad (X/Y Ready)...").
