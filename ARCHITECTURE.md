@@ -165,17 +165,18 @@ voxel-abyss/
 - **Cross-Module Contract with `VoxelWorld`**: Uses `world.envGroup`, `world.colliders`, `world.targetMeshes`, `world.interactables`, `world._addBox(...)`, `world._trackMaterial(...)`, `world._trackRig(...)`, `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. **Do not rename or remove these `VoxelWorld` members** without updating `src/hub.js`.
 
 #### `src/world.js`
-- **Role**: Owns the `THREE.WebGLRenderer`, `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `UnrealBloomPass` + `OutputPass`), lighting rig, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes` (18–26 collider-validated dynamic spawn points per room), deterministic room seed RNG (`createSeededRng`), 5 procedural room templates (`CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`), Optional Overclock Pylon, End-of-Room Cyber-Forge Anvil (with Co-op Squad readiness sync), and Standby/Active Exit & Extraction Portals.
+- **Role**: Owns the `THREE.WebGLRenderer`, `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `UnrealBloomPass` + `OutputPass`), lighting rig, dynamic room extent (`arenaSize` / `arenaHalfSize`: `46m / 23m` in `NEXUS_HUB`, `68m / 34m` in two-tier vertical dungeon rooms), AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes` (24–32 collider- & hazard-validated dynamic spawn points across lower pit and `Y = 2.40..2.52m` catwalks/skybridges), `THREE.InstancedMesh` architectural/prop batcher (`InstancedBatchBuilder`, tracked in `_disposableInstancedMeshes`), deterministic room seed RNG (`createSeededRng`), 5 procedural two-tier room templates (`CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`), recessed coffered skylight ceilings & hanging catenary cable bundles, 4 biome architectural centerpieces, Optional Overclock Pylon, End-of-Room Cyber-Forge Anvil (with Co-op Squad readiness sync), and Standby/Active Exit & Extraction Portals.
 - **Imports**: `three`, `three/addons/postprocessing/*`, `./config.js`, `./textures.js`, `./hub.js`, `./models.js`
 - **Public Exports**:
   - `createSeededRng(seedInt = 1337)` -> `() => number`
   - `getBiomeKeyForDepth(depth = 1)` -> `'DATA_VAULT' | 'ALIEN_SANCTUM' | 'SLAG_FOUNDRY' | 'REACTOR_CORE'`
   - `class VoxelWorld`
+    - Properties: `arenaSize`, `arenaHalfSize`, `colliders`, `hazardZones`, `targetMeshes`, `interactables`, `spawnNodes`
     - `onResize()`
     - `setGraphicsQuality(quality = 'HIGH')` — `'HIGH'`: calibrated bloom, 2048 sun shadows, up to 2x pixel ratio. `'LOW'`: bloom pass off, `dirLight.castShadow = false`, 1x pixel ratio. Never adds/removes lights; re-runs `_prewarmRoom()` so the new shader variants compile at once (from a menu).
-    - `clearEnvironment()` — disposes all tracked room geometries, materials, and textures and resets arrays/flags
+    - `clearEnvironment()` — disposes all tracked room geometries, `InstancedMesh` buffers, materials, and textures and resets arrays/flags
     - `loadHub(biomeOverrideKey = 'NEXUS_HUB')` -> `BiomeConfig`
-    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ roomSeed?, template?, hasOverclockPylon? }`)
+    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ seed?, roomSeed?, template?, hasOverclockPylon? }`)
     - `getRoomDescriptor()` -> `{ depth, biomeKey, template, roomSeed, hasOverclockPylon }`
     - `loadEnvironment(biomeKey = 'NEXUS_HUB', layoutType = 'HUB')` -> `BiomeConfig`
     - `activateOverclockPylon()` -> `boolean`
@@ -313,11 +314,11 @@ Each entry in `BIOMES` conforms to:
 
 | Depth Range | Biome Key (`getBiomeKeyForDepth`) | Accent | Special Room Mechanics |
 | :--- | :--- | :--- | :--- |
-| Hub (`depth = 0`) | `NEXUS_HUB` | `#00f2ff` | Armory, Augment Shrine, 2 Target Dummies, Rift Launch Portal |
-| Depth `1–3` | `DATA_VAULT` | `#1e78ff` | Elevated tactical decks, pillars, 50% Overclock Pylon |
-| Depth `4–6` | `ALIEN_SANCTUM` | `#00ff88` | Depth 5 spawns Sector Boss (`THE CORE WARDEN`); Depth 6+ spawns 2 Room Elites |
-| Depth `7–9` | `SLAG_FOUNDRY` | `#ff6a00` | 3 animated molten lava floor hazard channels (`22 DPS`, `BURN`) |
-| Depth `10+` | `REACTOR_CORE` | `#e100ff` | Central rotating 3-ring quantum reactor pillar (suspended overhead on Depth `10n` Boss rooms) |
+| Hub (`depth = 0`) | `NEXUS_HUB` | `#00f2ff` | `46m x 46m` Observatory: Armory, Augment Shrine, Co-op Terminal, 2 Target Dummies, Rift Launch Portal |
+| Depth `1–3` | `DATA_VAULT` | `#1e78ff` | `68m x 68m` two-tier arena, server monolith alcoves, skybridges, 50% Overclock Pylon |
+| Depth `4–6` | `ALIEN_SANCTUM` | `#00ff88` | Levitating emerald crystal alcove shrines; Depth 5 spawns Sector Boss (`THE CORE WARDEN`); Depth 6+ spawns 2 Room Elites |
+| Depth `7–9` | `SLAG_FOUNDRY` | `#ff6a00` | Sunken animated molten slag channels (`22 DPS`, `BURN`), industrial smelt-pipes, crucibles & hazard barriers |
+| Depth `10+` | `REACTOR_CORE` | `#e100ff` | `-3.2m` grated singularity energy pit + towering rotating plasma reactor column & radial energy conduits (overhead on Depth `10n` Boss rooms) |
 
 *Note*: Safe Extraction Beacons (`EXTRACT_HUB_PORTAL`) spawn alongside `NEXT_DEPTH_PORTAL` whenever `depth % 3 === 0 || depth % 5 === 0`.
 
