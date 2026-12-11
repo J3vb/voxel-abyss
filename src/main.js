@@ -161,9 +161,11 @@ class VoxelAbyssApp {
       (killInfo) => {
         this.combat.notifyEnemyKilled(killInfo);
         const dropMultiplier = this.world.isOverclockActive ? 2 : 1;
+        const isLastEnemyInRoom = this.enemies.getAliveCount() === 0;
         this.loot.spawnDropsForKill({
           ...killInfo,
           dropMultiplier,
+          forceGuaranteedGear: isLastEnemyInRoom && this.loot.gearDropsThisRoom === 0,
         });
         if (!this.network || !this.network.isClient()) {
           this._checkRoomClear();
@@ -280,6 +282,11 @@ class VoxelAbyssApp {
         (this.gameState === GAME_STATES.COMBAT || this.gameState === GAME_STATES.DRAFT)
       ) {
         this.finishDungeonRun('SAFE EXTRACTION COMPLETE');
+        return;
+      }
+      // If Client is currently viewing their Run Summary modal, let them click
+      // "RETURN TO NEXUS STATION" themselves so PointerLock engages inside a real click gesture!
+      if (this.activeModal === 'SUMMARY' && this.network && this.network.isClient()) {
         return;
       }
       if (this.activeModal && this.activeModal !== 'COOP') {
@@ -399,6 +406,12 @@ class VoxelAbyssApp {
     this._refreshCurrencyHud();
     this._renderActiveBlessingsHud();
     this._refreshCoopUi();
+
+    if (!this.isPointerLocked && !this.activeModal && this.ui.overlay) {
+      this.ui.overlayStatus.textContent = 'CLICK TO DEPLOY INTO NEXUS';
+      this.ui.overlay.classList.add('visible');
+    }
+
     this._updateHud();
     this.world.render();
 
@@ -794,9 +807,13 @@ class VoxelAbyssApp {
         : 'COPY INVITE LINK';
     }
     if (this.ui.btnCoopLaunch) {
-      const canLaunch = active && this.network.isHost() && this.gameState === GAME_STATES.HUB;
-      this.ui.btnCoopLaunch.classList.toggle('hidden', !canLaunch);
-      this.ui.btnCoopLaunch.textContent = `LAUNCH SQUAD DELVE // DEPTH 01 (${squadSize}P)`;
+      const inHub = active && this.gameState === GAME_STATES.HUB;
+      this.ui.btnCoopLaunch.classList.toggle('hidden', !inHub);
+      if (this.network.isHost()) {
+        this.ui.btnCoopLaunch.textContent = `LAUNCH SQUAD DELVE // DEPTH 01 (${squadSize}P)`;
+      } else {
+        this.ui.btnCoopLaunch.textContent = `ENTER NEXUS STATION // PLAY (${squadSize}P SQUAD)`;
+      }
     }
 
     const roster = active
@@ -1234,6 +1251,11 @@ class VoxelAbyssApp {
     this.ui.overlay.addEventListener('click', (e) => {
       if (e.target === this.ui.overlay) this.requestPlay();
     });
+    this.canvas.addEventListener('click', () => {
+      if (!this.activeModal && !this.isPointerLocked) {
+        this.requestPlay();
+      }
+    });
 
     this.ui.btnCloseArmory.addEventListener('click', () => this.closeModal(true));
     this.ui.btnCloseAugment.addEventListener('click', () => this.closeModal(true));
@@ -1306,8 +1328,12 @@ class VoxelAbyssApp {
         const code = this.ui.coopJoinCodeInput ? this.ui.coopJoinCodeInput.value : '';
         const res = await this.network.joinSession(code, callsign);
         if (res.ok) {
+          if (this.gameState === GAME_STATES.HUB) {
+            const offsetX = this.network.getSpawnOffsetForSlot() * 1.35 || 1.35;
+            this.combat.resetSpawn(offsetX, 0.05, 11.2, 0);
+          }
           this.audio.playHit(true);
-          this.showToast(`JOINED SQUAD ROOM [${res.roomCode}]!`, 3.2);
+          this.showToast(`JOINED SQUAD ROOM [${res.roomCode}] — CLICK ENTER NEXUS STATION!`, 3.4);
         } else {
           this.showToast(res.reason || 'FAILED TO JOIN ROOM', 3.2);
         }
@@ -1338,10 +1364,14 @@ class VoxelAbyssApp {
     }
     if (this.ui.btnCoopLaunch) {
       this.ui.btnCoopLaunch.addEventListener('click', () => {
-        if (!this.network || !this.network.isHost()) return;
-        this.closeModal(true);
-        this.audio.playDash();
-        this.startOrAdvanceDungeon(1, true);
+        if (!this.network || !this.network.isActiveSession()) return;
+        if (this.network.isHost()) {
+          this.closeModal(true);
+          this.audio.playDash();
+          this.startOrAdvanceDungeon(1, true);
+        } else {
+          this.closeModal(true);
+        }
       });
     }
     const notifyUnloadLeave = () => {
@@ -1859,11 +1889,17 @@ class VoxelAbyssApp {
         }
       }
       if ((!this.activeModal || isLiveCoop) && !this._pendingPlayerDefeat) {
-        this.loot.update(dt, this.world.elapsed, this.combat.position, (kind, amount) => {
-          this._refreshCurrencyHud();
-          const label = kind === 'DATA_CORE' ? `+${amount} DATA CORE` : `+${amount} SCRAP`;
-          this.showToast(label, 1.1);
-        });
+        this.loot.update(
+          dt,
+          this.world.elapsed,
+          this.combat.position,
+          (kind, amount) => {
+            this._refreshCurrencyHud();
+            const label = kind === 'DATA_CORE' ? `+${amount} DATA CORE` : `+${amount} SCRAP`;
+            this.showToast(label, 1.1);
+          },
+          this.world.camera
+        );
       }
     }
 

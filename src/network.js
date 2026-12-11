@@ -22,7 +22,7 @@ import { createPlayerAvatarRig } from './models.js';
 
 export const PEER_NAMESPACE_PREFIX = 'va-abyss-v1-';
 export const MAX_SQUAD_SIZE = 4;
-export const REVIVE_RADIUS = 3.05;
+export const REVIVE_RADIUS = 3.25;
 export const REVIVE_DURATION = 3.0;
 
 const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -446,8 +446,19 @@ export class NetworkManager {
         const now = performance.now();
         for (const [peerId, m] of Array.from(this.members.entries())) {
           if (peerId === this.localPeerId) continue;
-          if (now - (m.lastSeenAt || now) > 3600) {
+          const conn = this.clientConnections.get(peerId);
+          if (!conn || !conn.open) {
             this._handleClientDisconnectedFromHost(peerId);
+            continue;
+          }
+          if (conn.isLocalBroadcast) {
+            const idleMs = now - (m.lastSeenAt || now);
+            if (idleMs > 4200) {
+              this._handleClientDisconnectedFromHost(peerId);
+            } else if (idleMs > 1500) {
+              // Event-driven BroadcastChannel ping replies immediately even on backgrounded tabs!
+              conn.send({ type: 'HOST_PING' });
+            }
           }
         }
       }
@@ -904,8 +915,15 @@ export class NetworkManager {
     });
   }
 
+  _isInDungeonRoom() {
+    return (
+      this.world.currentLayoutType === 'COMBAT' ||
+      this.world.currentLayoutType === 'DUNGEON'
+    );
+  }
+
   _buildActiveRunPayload() {
-    if (this.world.currentLayoutType !== 'DUNGEON') return null;
+    if (!this._isInDungeonRoom()) return null;
     return {
       ...this.world.getRoomDescriptor(),
       playerCount: this.getSquadSize(),
@@ -921,6 +939,7 @@ export class NetworkManager {
       if (existingMember) {
         existingMember.lastSeenAt = performance.now();
         this.clientConnections.set(peerId, conn);
+        this._ensureAndSyncRemoteAvatar(existingMember);
         safeConnSend(conn, {
           type: 'WELCOME',
           roomCode: this.roomCode,
@@ -948,8 +967,7 @@ export class NetworkManager {
       const cleanName = sanitizeCallsign(msg.name, `BREACHER-0${slotIndex + 1}`);
       const snap = msg.snapshot || {};
 
-      this.clientConnections.set(peerId, conn);
-      this.members.set(peerId, {
+      const newMember = {
         peerId,
         name: cleanName,
         isHost: false,
@@ -960,7 +978,7 @@ export class NetworkManager {
         lastSeenAt: performance.now(),
         x: snap.x ?? 0,
         y: snap.y ?? 0.05,
-        z: snap.z ?? 15.5,
+        z: snap.z ?? 13.5,
         vx: 0,
         vy: 0,
         vz: 0,
@@ -976,7 +994,11 @@ export class NetworkManager {
         shield: snap.shield ?? 75,
         maxShield: snap.maxShield ?? 75,
         reviveProgress: 0,
-      });
+      };
+
+      this.clientConnections.set(peerId, conn);
+      this.members.set(peerId, newMember);
+      this._ensureAndSyncRemoteAvatar(newMember);
 
       this._syncGameplayFlags();
       this.statusMessage = `HOSTING ROOM ${this.roomCode} // ${this.getSquadSize()}/${MAX_SQUAD_SIZE} SQUAD`;
@@ -1004,10 +1026,13 @@ export class NetworkManager {
     }
 
     const member = this.members.get(peerId);
-    if (!member) return;
+    if (!member) {
+      safeConnSend(conn, { type: 'REQUEST_HELLO' });
+      return;
+    }
     member.lastSeenAt = performance.now();
 
-    if (msg.type === 'PING') {
+    if (msg.type === 'PING' || msg.type === 'PONG') {
       return;
     }
 
@@ -1031,6 +1056,7 @@ export class NetworkManager {
       member.shield = s.shield;
       member.maxShield = s.maxShield;
       if (msg.name) member.name = sanitizeCallsign(msg.name, member.name);
+      this._ensureAndSyncRemoteAvatar(member);
       return;
     }
 
@@ -1095,6 +1121,16 @@ export class NetworkManager {
 
   _handleClientMessageFromHost(msg) {
     switch (msg.type) {
+      case 'HOST_PING':
+        this._sendToHost({ type: 'PONG' });
+        break;
+      case 'REQUEST_HELLO':
+        this._sendToHost({
+          type: 'JOIN_HELLO',
+          name: this.localName,
+          snapshot: this.combat.getNetworkStateSnapshot(),
+        });
+        break;
       case 'SQUAD_STATES':
         this._applySquadStates(msg.squad || []);
         break;
@@ -1501,7 +1537,7 @@ export class NetworkManager {
       this._squadWipeDebounce = 0;
       return;
     }
-    if (this.world.currentLayoutType !== 'DUNGEON') {
+    if (!this._isInDungeonRoom()) {
       this._squadWipeDebounce = 0;
       return;
     }
@@ -1539,9 +1575,9 @@ export class NetworkManager {
         const dx = (helper.x || 0) - (downedMember.x || 0);
         const dy = (helper.y || 0) - (downedMember.y || 0);
         const dz = (helper.z || 0) - (downedMember.z || 0);
-        const dist = Math.hypot(dx, dy, dz);
-        if (dist <= REVIVE_RADIUS && dist < nearestDist) {
-          nearestDist = dist;
+        const horizDist = Math.hypot(dx, dz);
+        if (horizDist <= REVIVE_RADIUS && Math.abs(dy) <= 2.4 && horizDist < nearestDist) {
+          nearestDist = horizDist;
           nearestReviver = helper;
         }
       }
@@ -1580,6 +1616,11 @@ export class NetworkManager {
               '#00ff88'
             );
           }
+        } else if (this.onBannerMessage) {
+          this.onBannerMessage(
+            `${downedMember.name} REVIVED BY ${nearestReviver.name}!`,
+            '#00ff88'
+          );
         }
 
         this._broadcastToClients({
@@ -1611,18 +1652,25 @@ export class NetworkManager {
       return;
     }
 
-    // Check if local player is standing inside a downed teammate's 3m revive ring
+    // Check if local player is standing inside (or near) a downed teammate's 3m revive ring
     let helpingMember = null;
+    let distantDownedMember = null;
+    let distantDownedMeters = Infinity;
+
     for (const m of this.members.values()) {
       if (m.peerId === this.localPeerId || !m.downed) continue;
-      const dist = Math.hypot(
+      const horizDist = Math.hypot(
         this.combat.position.x - (m.x || 0),
-        this.combat.position.y - (m.y || 0),
         this.combat.position.z - (m.z || 0)
       );
-      if (dist <= REVIVE_RADIUS) {
+      const vertDist = Math.abs(this.combat.position.y - (m.y || 0));
+      if (horizDist <= REVIVE_RADIUS && vertDist <= 2.4) {
         helpingMember = m;
         break;
+      }
+      if (horizDist < distantDownedMeters) {
+        distantDownedMeters = horizDist;
+        distantDownedMember = m;
       }
     }
 
@@ -1633,6 +1681,13 @@ export class NetworkManager {
         label: `REVIVING ${helpingMember.name}... ${Math.round(prog * 100)}%`,
         progress: prog,
         color: '#00ff88',
+      };
+    } else if (distantDownedMember) {
+      this._reviveBannerState = {
+        mode: 'ALLY_DOWN',
+        label: `${distantDownedMember.name} DOWNED (${Math.round(distantDownedMeters)}M) — STAND IN 3M RING TO REVIVE`,
+        progress: distantDownedMember.reviveProgress || 0,
+        color: '#ffb800',
       };
     } else {
       this._reviveBannerState = null;
@@ -1668,7 +1723,7 @@ export class NetworkManager {
 
       if (this.isHost()) {
         this._broadcastSquadStatesFromHost();
-        if (this.world.currentLayoutType === 'DUNGEON' && this.clientConnections.size > 0) {
+        if (this._isInDungeonRoom() && this.clientConnections.size > 0) {
           this._broadcastToClients({
             type: 'ENEMY_SYNC',
             snapshot: this.enemies.serializeSyncSnapshot(),
@@ -1680,6 +1735,18 @@ export class NetworkManager {
           name: this.localName,
           state: this.combat.getNetworkStateSnapshot(),
         });
+      }
+    }
+
+    // 3.5 Ensure every remote squadmate has a live 3D Breacher avatar on both Host & Clients
+    for (const m of this.members.values()) {
+      if (m.peerId !== this.localPeerId) {
+        this._ensureAndSyncRemoteAvatar(m);
+      }
+    }
+    for (const peerId of Array.from(this.remoteAvatars.keys())) {
+      if (!this.members.has(peerId) || peerId === this.localPeerId) {
+        this._disposeRemoteAvatar(peerId);
       }
     }
 
