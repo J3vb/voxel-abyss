@@ -1127,8 +1127,7 @@ class VoxelEnemy {
 
   _isBlockedAt(nx, nz, extraMargin = 0.06, testY = this.position.y) {
     const r = this.radius + extraMargin;
-    const halfArena = 20.8 - r;
-    if (nx < -halfArena || nx > halfArena || nz < -halfArena || nz > halfArena) {
+    if (!this.world.isPointInsideSector(nx, nz, r)) {
       return true;
     }
 
@@ -1194,9 +1193,9 @@ class VoxelEnemy {
 
   _resolveDepenetration() {
     const r = this.radius + 0.04;
-    const halfArena = 20.8 - r;
-    this.position.x = THREE.MathUtils.clamp(this.position.x, -halfArena, halfArena);
-    this.position.z = THREE.MathUtils.clamp(this.position.z, -halfArena, halfArena);
+    const clamped = this.world.clampToSectorBounds(this.position.x, this.position.z, r);
+    this.position.x = clamped.x;
+    this.position.z = clamped.z;
 
     const { minY, maxY } = this._getCollisionYBand();
     const colliders = this.world.colliders;
@@ -2153,6 +2152,7 @@ export class EnemyManager {
     this.shatterCubes = [];
 
     this._pendingWave2Specs = [];
+    this._pendingRoomEncounters = [];
     this._waveContext = {
       depth: 1,
       biomeAccent: '#1e78ff',
@@ -2162,6 +2162,8 @@ export class EnemyManager {
     };
     this._currentWave = 1;
     this._totalWaves = 1;
+    this._currentChamber = 1;
+    this._totalChambers = 1;
 
     this._sharedCubeGeom = new THREE.BoxGeometry(0.22, 0.22, 0.22);
     this._sharedProjGeom = new THREE.BoxGeometry(1, 1, 1);
@@ -2208,11 +2210,14 @@ export class EnemyManager {
     }
     this.enemies.length = 0;
     this._pendingWave2Specs.length = 0;
+    this._pendingRoomEncounters.length = 0;
     this._remotePendingWave2Count = 0;
     this._recentlyKilledIds.clear();
     this._netSeq = 0;
     this._currentWave = 1;
     this._totalWaves = 1;
+    this._currentChamber = 1;
+    this._totalChambers = 1;
 
     for (const p of this.projectiles) {
       this.enemyGroup.remove(p.mesh);
@@ -2283,20 +2288,30 @@ export class EnemyManager {
     return null;
   }
 
+  _getQueuedEnemyCount() {
+    let queued = this._pendingWave2Specs.length;
+    for (let i = 0; i < this._pendingRoomEncounters.length; i++) {
+      queued += this._pendingRoomEncounters[i].specs.length;
+    }
+    return queued;
+  }
+
   getWaveStatus() {
     return {
       currentWave: this._currentWave,
       totalWaves: this._totalWaves,
+      currentChamber: this._currentChamber,
+      totalChambers: this._totalChambers,
       pendingWave2Count: this.isClientReplica
         ? this._remotePendingWave2Count
-        : this._pendingWave2Specs.length,
+        : this._getQueuedEnemyCount(),
     };
   }
 
   getAliveCount() {
     return (
       this.enemies.length +
-      (this.isClientReplica ? this._remotePendingWave2Count : this._pendingWave2Specs.length)
+      (this.isClientReplica ? this._remotePendingWave2Count : this._getQueuedEnemyCount())
     );
   }
 
@@ -2310,14 +2325,8 @@ export class EnemyManager {
     const base = BASE_ARCHETYPES[type] || BASE_ARCHETYPES.HOVER_DRONE;
     const isFlying = Boolean(base.isFlying);
     const pad = base.radius + 0.36;
-    const arenaLimit = 19.6 - pad;
 
-    if (
-      pos.x < -arenaLimit ||
-      pos.x > arenaLimit ||
-      pos.z < -arenaLimit ||
-      pos.z > arenaLimit
-    ) {
+    if (!this.world.isPointInsideSector(pos.x, pos.z, pad)) {
       return false;
     }
 
@@ -2383,11 +2392,15 @@ export class EnemyManager {
     const minClearance = options.minClearance ?? DIFFICULTY_SCALING.minPlayerSpawnClearance;
     const preferFlanks = Boolean(options.preferFlanks);
     const preferredSide = options.preferredSide || null;
+    const targetRoom = options.room || null;
 
-    const rawNodes =
-      this.world.spawnNodes && this.world.spawnNodes.length > 0
-        ? [...this.world.spawnNodes]
+    const sourceNodes =
+      targetRoom && Array.isArray(targetRoom.spawnNodes) && targetRoom.spawnNodes.length > 0
+        ? targetRoom.spawnNodes
+        : this.world.spawnNodes && this.world.spawnNodes.length > 0
+        ? this.world.spawnNodes
         : [];
+    const rawNodes = [...sourceNodes];
     shuffleInPlace(rawNodes);
 
     rawNodes.sort((a, b) => {
@@ -2408,10 +2421,16 @@ export class EnemyManager {
       return score(b) - score(a);
     });
 
-    for (const clearance of [minClearance, 7.8]) {
+    const roomCenterX = targetRoom ? targetRoom.x : 0;
+    const roomBaseY = targetRoom ? targetRoom.y : 0;
+    const roomCenterZ = targetRoom ? targetRoom.z : 0;
+    const sampleSpanX = targetRoom ? Math.max(24, targetRoom.w - 14) : 36;
+    const sampleSpanZ = targetRoom ? Math.max(22, targetRoom.d - 14) : 32;
+
+    for (const clearance of [minClearance, 7.2, 4.8]) {
       for (const node of rawNodes) {
         for (let attempt = 0; attempt < 4; attempt++) {
-          const j = attempt === 0 ? 0 : 0.65;
+          const j = attempt === 0 ? 0 : 0.7;
           const cand = new THREE.Vector3(
             node.pos.x + (Math.random() - 0.5) * 2 * j,
             node.pos.y,
@@ -2426,9 +2445,9 @@ export class EnemyManager {
 
       for (let sample = 0; sample < 56; sample++) {
         const cand = new THREE.Vector3(
-          (Math.random() - 0.5) * 32,
-          0,
-          -14 + Math.random() * 22
+          roomCenterX + (Math.random() - 0.5) * sampleSpanX,
+          roomBaseY,
+          roomCenterZ + (Math.random() - 0.5) * sampleSpanZ
         );
         if (this._isSpawnPositionValid(cand, type, placedList, playerPos, clearance)) {
           placedList.push({ pos: cand.clone(), radius: base.radius });
@@ -2437,9 +2456,9 @@ export class EnemyManager {
       }
     }
 
-    const fx = playerPos.x >= 0 ? -15.5 : 15.5;
-    const fz = playerPos.z >= 0 ? -12.0 : 8.5;
-    const fallback = new THREE.Vector3(fx, 0, fz);
+    const fx = roomCenterX + (playerPos.x >= roomCenterX ? -12.5 : 12.5);
+    const fz = roomCenterZ - 6.0;
+    const fallback = new THREE.Vector3(fx, roomBaseY, fz);
     placedList.push({ pos: fallback.clone(), radius: base.radius });
     return fallback;
   }
@@ -2550,20 +2569,30 @@ export class EnemyManager {
       squadHpMult: 1,
     };
     const placedList = [];
+    const rooms =
+      Array.isArray(this.world.rooms) && this.world.rooms.length > 0 ? this.world.rooms : [];
+    this._totalChambers = Math.max(1, rooms.length);
+    this._currentChamber = 1;
 
     if (depth % 5 === 0) {
-      let bossPos = new THREE.Vector3(0, 0, -1.5);
-      for (const anchor of BOSS_COURT_ANCHORS) {
+      const bossCenter = this.world.bossArenaCenter || new THREE.Vector3(0, 0, 0);
+      let bossPos = new THREE.Vector3(bossCenter.x, bossCenter.y, bossCenter.z - 1.5);
+      for (const relAnchor of BOSS_COURT_ANCHORS) {
+        const worldAnchor = new THREE.Vector3(
+          bossCenter.x + relAnchor.x,
+          bossCenter.y + relAnchor.y,
+          bossCenter.z + relAnchor.z
+        );
         if (
           this._isSpawnPositionValid(
-            anchor,
+            worldAnchor,
             ENEMY_TYPES.SECTOR_BOSS,
             placedList,
             playerSpawnPos,
             9.0
           )
         ) {
-          bossPos = anchor.clone();
+          bossPos = worldAnchor;
           break;
         }
       }
@@ -2578,6 +2607,19 @@ export class EnemyManager {
       );
       this.enemies.push(boss);
       this.spawnWarpInBeam(bossPos, boss.accentHex, 6.5);
+
+      // Spawn a light 2-3 scout vanguard in the entry Breach Vestibule (Room 0) if multi-room Boss Sector
+      if (rooms.length >= 2) {
+        const vestCount = Math.min(4, Math.max(2, Math.round(2 * Math.sqrt(squadMult))));
+        for (let v = 0; v < vestCount; v++) {
+          const vType = this._rollBiomeEnemyType(biomeKey);
+          const safeType = vType === ENEMY_TYPES.AEGIS_ORB ? ENEMY_TYPES.HOVER_DRONE : vType;
+          const vPos = this._pickDynamicSpawnNode(safeType, placedList, playerSpawnPos, {
+            room: rooms[0],
+          });
+          this._instantiateEnemy({ type: safeType, affixId: null }, vPos);
+        }
+      }
       return this.getAliveCount();
     }
 
@@ -2588,8 +2630,9 @@ export class EnemyManager {
     const forcedAffix = ELITE_AFFIXES[urlAffix] ? urlAffix : null;
 
     const specs = [];
-    const soloEliteCount = depth >= 7 ? 2 : 1;
-    const eliteCount = Math.min(4, Math.max(1, Math.round(soloEliteCount * Math.sqrt(squadMult))));
+    const roomScaleFactor = 1 + 0.36 * Math.max(0, this._totalChambers - 1);
+    const soloEliteCount = Math.max(1, (depth >= 7 ? 2 : 1) + Math.floor((this._totalChambers - 1) * 0.5));
+    const eliteCount = Math.min(5, Math.max(1, Math.round(soloEliteCount * Math.sqrt(squadMult))));
     for (let e = 0; e < eliteCount; e++) {
       specs.push({
         type: ENEMY_TYPES.HEAVY_GOLEM,
@@ -2597,12 +2640,11 @@ export class EnemyManager {
       });
     }
 
-    const soloBaseSlots = Math.min(12, 5 + Math.floor(depth * 0.95));
+    const soloBaseSlots = Math.min(18, Math.round((5 + Math.floor(depth * 0.95)) * roomScaleFactor));
     const rawScaledSlots = Math.round(soloBaseSlots * squadMult);
-    const baseSlots = Math.min(20, rawScaledSlots);
-    // Any excess beyond the 20-grunt cap folds into grunt HP so 4-player difficulty stays proportional
+    const baseSlots = Math.min(28, rawScaledSlots);
     this._waveContext.squadHpMult =
-      rawScaledSlots > 20 ? rawScaledSlots / 20 : 1 + 0.15 * Math.max(0, playerCount - 1);
+      rawScaledSlots > 28 ? rawScaledSlots / 28 : 1 + 0.15 * Math.max(0, playerCount - 1);
 
     for (let i = 0; i < baseSlots; i++) {
       const rolledType = this._rollBiomeEnemyType(biomeKey);
@@ -2610,7 +2652,7 @@ export class EnemyManager {
         type: rolledType,
         affixId: this._rollEliteAffixForDepth(depth, i === 0 ? forcedAffix : null),
       });
-      if (rolledType === ENEMY_TYPES.SHOCK_SPIDER && specs.length < 22) {
+      if (rolledType === ENEMY_TYPES.SHOCK_SPIDER && specs.length < 30) {
         specs.push({
           type: ENEMY_TYPES.SHOCK_SPIDER,
           affixId: this._rollEliteAffixForDepth(depth, null),
@@ -2642,6 +2684,47 @@ export class EnemyManager {
       }
     };
 
+    // Multi-Room Encounter Distribution across Chambers 0 .. K-1
+    if (rooms.length >= 2) {
+      const buckets = rooms.map(() => []);
+      // Put primary Heavy Golem Elite(s) in the final chamber first, then spread backward
+      const elites = specs.filter((s) => s.type === ENEMY_TYPES.HEAVY_GOLEM);
+      const grunts = shuffleInPlace(specs.filter((s) => s.type !== ENEMY_TYPES.HEAVY_GOLEM));
+
+      elites.forEach((el, idx) => {
+        const targetIdx = rooms.length - 1 - (idx % rooms.length);
+        buckets[targetIdx].push(el);
+      });
+      grunts.forEach((gr, idx) => {
+        buckets[idx % rooms.length].push(gr);
+      });
+
+      buckets.forEach((b) => ensureOrbHasAlly(b));
+
+      // Spawn Chamber 0 immediately on delve entry
+      const room0Specs = buckets[0];
+      for (const spec of room0Specs) {
+        const pos = this._pickDynamicSpawnNode(spec.type, placedList, playerSpawnPos, {
+          room: rooms[0],
+        });
+        this._instantiateEnemy(spec, pos);
+      }
+
+      // Queue Chambers 1 .. K-1 to trigger dynamically as players breach each chamber threshold!
+      for (let rIdx = 1; rIdx < rooms.length; rIdx++) {
+        if (buckets[rIdx].length === 0) continue;
+        this._pendingRoomEncounters.push({
+          roomIndex: rIdx,
+          room: rooms[rIdx],
+          specs: buckets[rIdx],
+        });
+      }
+
+      this._totalWaves = rooms.length;
+      this._currentWave = 1;
+      return this.getAliveCount();
+    }
+
     if (depth >= DIFFICULTY_SCALING.staggeredWaveStartDepth && specs.length >= 6) {
       this._totalWaves = 2;
       this._currentWave = 1;
@@ -2667,6 +2750,84 @@ export class EnemyManager {
     }
 
     return this.getAliveCount();
+  }
+
+  /**
+   * Dynamically triggers queued encounters in connected Chambers 1..K-1 when any living
+   * squadmate enters a chamber's corridor/threshold `triggerBox` (or clears the active chamber
+   * and pushes forward).
+   */
+  _checkMultiRoomBreachTriggers(fallbackPlayerPos) {
+    if (this._pendingRoomEncounters.length === 0) return;
+
+    const playerPositions = [];
+    if (typeof this.getTargetPlayersCallback === 'function') {
+      const squad = this.getTargetPlayersCallback();
+      if (Array.isArray(squad)) {
+        for (const p of squad) {
+          if (p && p.position && !p.isDead) {
+            playerPositions.push(p.position);
+          }
+        }
+      }
+    }
+    if (playerPositions.length === 0 && fallbackPlayerPos) {
+      playerPositions.push(fallbackPlayerPos);
+    }
+
+    for (let i = 0; i < this._pendingRoomEncounters.length; i++) {
+      const enc = this._pendingRoomEncounters[i];
+      const rm = enc.room;
+      let breached = false;
+
+      for (const pPos of playerPositions) {
+        if (rm.triggerBox && rm.triggerBox.containsPoint(pPos)) {
+          breached = true;
+          break;
+        }
+        // Also pre-trigger next sequential chamber if active chamber is cleared and player approaches corridor
+        if (
+          i === 0 &&
+          this.enemies.length === 0 &&
+          rm.bounds &&
+          pPos.z <= rm.bounds.max.z + 20.0
+        ) {
+          breached = true;
+          break;
+        }
+      }
+
+      if (!breached) continue;
+
+      this._pendingRoomEncounters.splice(i, 1);
+      i -= 1;
+
+      this._currentChamber = Math.max(this._currentChamber, enc.roomIndex + 1);
+      this._currentWave = this._currentChamber;
+
+      const placedList = this.enemies.map((e) => ({
+        pos: e.position.clone(),
+        radius: e.radius,
+      }));
+      const anchorPlayer = playerPositions[0] || fallbackPlayerPos;
+
+      for (const spec of enc.specs) {
+        const pos = this._pickDynamicSpawnNode(spec.type, placedList, anchorPlayer, {
+          room: rm,
+          minClearance: 7.5,
+        });
+        this._instantiateEnemy(spec, pos);
+      }
+
+      if (this.audio && typeof this.audio.playWaveWarp === 'function') {
+        this.audio.playWaveWarp();
+      }
+      if (this.onBossEventCallback) {
+        this.onBossEventCallback(
+          `CHAMBER ${enc.roomIndex + 1}/${this._totalChambers} BREACHED // ${enc.specs.length} HOSTILES WARPING IN!`
+        );
+      }
+    }
   }
 
   _triggerStaggeredWave2IfReady(playerPos) {
@@ -3107,7 +3268,9 @@ export class EnemyManager {
       biomeAccent: this._waveContext.biomeAccent,
       currentWave: this._currentWave,
       totalWaves: this._totalWaves,
-      pendingWave2Count: this._pendingWave2Specs.length,
+      currentChamber: this._currentChamber,
+      totalChambers: this._totalChambers,
+      pendingWave2Count: this._getQueuedEnemyCount(),
       boss: this.getActiveBoss(),
       enemies: this.enemies
         .filter((e) => e && !e.dead)
@@ -3150,6 +3313,8 @@ export class EnemyManager {
     this._waveContext.biomeAccent = snap.biomeAccent || this._waveContext.biomeAccent;
     this._currentWave = snap.currentWave || 1;
     this._totalWaves = snap.totalWaves || 1;
+    this._currentChamber = snap.currentChamber || snap.currentWave || 1;
+    this._totalChambers = snap.totalChambers || snap.totalWaves || 1;
     this._remotePendingWave2Count = snap.pendingWave2Count || 0;
 
     const liveIds = new Set();
@@ -3420,6 +3585,7 @@ export class EnemyManager {
       }
 
       this.harvestDeadEnemies();
+      this._checkMultiRoomBreachTriggers(playerPos);
       this._triggerStaggeredWave2IfReady(playerPos);
     }
 

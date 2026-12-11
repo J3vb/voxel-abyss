@@ -98,8 +98,9 @@ function createBumpFromCanvas(srcCanvas, repeatX = 1, repeatY = 1, gamma = 0.85)
 
 /**
  * Draws a sculpted dark charcoal/slate voxel masonry block with crisp mortar and 3D pixel bevels.
+ * Optional `rctx` paints paired roughness values (matte slate face ~214, deep mortar ~246, polished bevel edge ~168).
  */
-function drawVoxelBrick(ctx, x, y, w, h, baseHex) {
+function drawVoxelBrick(ctx, x, y, w, h, baseHex, rctx = null, faceRoughByte = 216) {
   const mortar = adjustHex(baseHex, 0.48, -3);
   const shadow = adjustHex(baseHex, 0.74, -2);
   const highlight = adjustHex(baseHex, 1.35, 11);
@@ -125,6 +126,17 @@ function drawVoxelBrick(ctx, x, y, w, h, baseHex) {
   ctx.fillRect(x + 3, y + h - 4, w - 5, 2);
   ctx.fillRect(x + w - 4, y + 3, 2, h - 5);
 
+  if (rctx) {
+    rctx.fillStyle = rgbStr(246, 246, 246);
+    rctx.fillRect(x, y, w, h);
+    rctx.fillStyle = rgbStr(faceRoughByte, faceRoughByte, faceRoughByte);
+    rctx.fillRect(x + 2, y + 2, w - 4, h - 4);
+    const bevelByte = Math.max(58, faceRoughByte - 48);
+    rctx.fillStyle = rgbStr(bevelByte, bevelByte, bevelByte);
+    rctx.fillRect(x + 2, y + 2, w - 5, 2);
+    rctx.fillRect(x + 2, y + 2, 2, h - 5);
+  }
+
   // Subtle internal 2x2 stone/carbon grain
   for (let py = y + 5; py < y + h - 5; py += 3) {
     for (let px = x + 5; px < x + w - 5; px += 3) {
@@ -132,17 +144,27 @@ function drawVoxelBrick(ctx, x, y, w, h, baseHex) {
       if (hsh < 4) {
         ctx.fillStyle = adjustHex(baseHex, 1.15, 5);
         ctx.fillRect(px, py, 2, 2);
+        if (rctx) {
+          const gByte = Math.max(70, faceRoughByte - 22);
+          rctx.fillStyle = rgbStr(gByte, gByte, gByte);
+          rctx.fillRect(px, py, 2, 2);
+        }
       } else if (hsh > 27) {
         ctx.fillStyle = adjustHex(baseHex, 0.84, -2);
         ctx.fillRect(px, py, 2, 2);
+        if (rctx) {
+          const gByte = Math.min(250, faceRoughByte + 18);
+          rctx.fillStyle = rgbStr(gByte, gByte, gByte);
+          rctx.fillRect(px, py, 2, 2);
+        }
       }
     }
   }
 }
 
 /**
- * Generates diffuse + emissive pixel-art textures for dark charcoal/slate cyber-voxel walls & pillars
- * with medium-density crisp vertical circuit conduit lines running up pillar centers and wall trim bands.
+ * Generates diffuse + emissive + bump + roughness pixel-art textures for dark charcoal/slate
+ * cyber-voxel walls & pillars with medium-density crisp vertical circuit conduit lines.
  */
 export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY = 1) {
   const size = 128;
@@ -156,6 +178,11 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
   emCanvas.height = size;
   const ectx = emCanvas.getContext('2d');
 
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rctx = roughCanvas.getContext('2d');
+
   // Rich readable dark slate/charcoal palette (#171d29 .. #273145) tinted by biome
   const charcoalDark = mixHex('#171d29', wallHex, 0.25);
   const slateMid = mixHex('#202838', wallHex, 0.25);
@@ -168,21 +195,25 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, size, size);
 
-  // 4 staggered masonry courses across 128x128
+  // Matte rough mortar default (~0.96)
+  rctx.fillStyle = rgbStr(246, 246, 246);
+  rctx.fillRect(0, 0, size, size);
+
+  // 4 staggered masonry courses across 128x128 (matte dark slate ~0.82-0.88 roughness)
   const rows = [
-    { y: 0, h: 32, bricks: [[0, 64, slateMid], [64, 64, charcoalDark]] },
-    { y: 32, h: 32, bricks: [[0, 32, charcoalDark], [32, 64, slateLight], [96, 32, charcoalDark]] },
-    { y: 64, h: 32, bricks: [[0, 64, charcoalDark], [64, 64, slateMid]] },
-    { y: 96, h: 32, bricks: [[0, 40, slateMid], [40, 56, charcoalDark], [96, 32, slateLight]] },
+    { y: 0, h: 32, bricks: [[0, 64, slateMid, 214], [64, 64, charcoalDark, 224]] },
+    { y: 32, h: 32, bricks: [[0, 32, charcoalDark, 224], [32, 64, slateLight, 198], [96, 32, charcoalDark, 222]] },
+    { y: 64, h: 32, bricks: [[0, 64, charcoalDark, 224], [64, 64, slateMid, 212]] },
+    { y: 96, h: 32, bricks: [[0, 40, slateMid, 212], [40, 56, charcoalDark, 224], [96, 32, slateLight, 196]] },
   ];
 
   for (const row of rows) {
-    for (const [bx, bw, col] of row.bricks) {
-      drawVoxelBrick(ctx, bx, row.y, bw, row.h, col);
+    for (const [bx, bw, col, rByte] of row.bricks) {
+      drawVoxelBrick(ctx, bx, row.y, bw, row.h, col, rctx, rByte);
     }
   }
 
-  // Recessed metallic bolts on select masonry blocks
+  // Recessed polished metallic bolts on select masonry blocks (low roughness ~0.26)
   const boltColor = adjustHex(slateLight, 1.35, 14);
   const boltShadow = adjustHex(charcoalDark, 0.45, 0);
   const bolts = [
@@ -195,9 +226,11 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
     ctx.fillRect(rx, ry, 3, 3);
     ctx.fillStyle = boltColor;
     ctx.fillRect(rx, ry, 2, 2);
+    rctx.fillStyle = rgbStr(66, 66, 66);
+    rctx.fillRect(rx, ry, 2, 2);
   }
 
-  // Medium-density vertical circuit conduit traces (2px crisp inlaid conduits running vertically + side branches)
+  // Medium-density vertical circuit conduit traces (glossy glass/metal conduit channels ~0.24 roughness)
   const veinGroove = adjustHex(charcoalDark, 0.4, 0);
   const diffuseVein = mixHex(slateMid, accentHex, 0.72);
   const emissiveVein = adjustHex(accentHex, 0.92, 0);
@@ -212,6 +245,11 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
 
     ectx.fillStyle = isNode ? emissiveNode : emissiveVein;
     ctx.fillRect(x, y, w, h);
+
+    rctx.fillStyle = rgbStr(92, 92, 92);
+    rctx.fillRect(x - 1, y - 1, w + 2, h + 2);
+    rctx.fillStyle = rgbStr(isNode ? 48 : 62, isNode ? 48 : 62, isNode ? 48 : 62);
+    rctx.fillRect(x, y, w, h);
   };
 
   // Primary central vertical conduit spine (aligns vertically down pillar/wall centers!)
@@ -221,7 +259,7 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
   drawConduit(53, 72, 12, 2, false);
   drawConduit(63, 72, 2, 56, false);
 
-  // Balanced secondary vertical circuit branches flanking the spine (like the concept art pillars/walls)
+  // Balanced secondary vertical circuit branches flanking the spine
   drawConduit(46, 12, 17, 1, false);
   drawConduit(46, 12, 1, 16, false);
 
@@ -250,12 +288,13 @@ export function createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
     bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
+    roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
   };
 }
 
 /**
- * Generates diffuse + emissive pixel-art textures for dark metallic slate floor grates
- * with readable 3D bevels and crisp subtle sub-grate node accents.
+ * Generates diffuse + emissive + bump + roughness pixel-art textures for dark metallic floor grates
+ * with high specular contrast between reflective brushed steel ribs/frames (~0.27-0.36) and matte sub-cavities (~0.92).
  */
 export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repeatY = 1) {
   const size = 128;
@@ -269,6 +308,11 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
   emCanvas.height = size;
   const ectx = emCanvas.getContext('2d');
 
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rctx = roughCanvas.getContext('2d');
+
   const plateBase = mixHex('#181f2c', floorHex, 0.25);
   const plateFrame = mixHex('#232c3e', floorHex, 0.22);
   const cavityDark = adjustHex(plateBase, 0.42, -2);
@@ -279,20 +323,24 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, size, size);
 
+  // Deep matte sub-grate shadow cavity (~0.93 roughness)
+  rctx.fillStyle = rgbStr(238, 238, 238);
+  rctx.fillRect(0, 0, size, size);
+
   // Faint thin under-grate conduit ticks so floor reads with depth without washing out
   ectx.fillStyle = adjustHex(accentHex, 0.34, 0);
   ectx.fillRect(63, 18, 2, 24);
   ectx.fillRect(63, 86, 2, 24);
 
-  // Heavy beveled dark metallic slate outer border & central cross-frame
-  drawVoxelBrick(ctx, 0, 0, size, 10, plateFrame);
-  drawVoxelBrick(ctx, 0, size - 10, size, 10, plateFrame);
-  drawVoxelBrick(ctx, 0, 10, 10, size - 20, plateFrame);
-  drawVoxelBrick(ctx, size - 10, 10, 10, size - 20, plateFrame);
-  drawVoxelBrick(ctx, 58, 10, 12, size - 20, plateFrame);
-  drawVoxelBrick(ctx, 10, 58, size - 20, 12, plateFrame);
+  // Heavy beveled metallic outer border & central cross-frame (reflective brushed metal ~0.35 roughness)
+  drawVoxelBrick(ctx, 0, 0, size, 10, plateFrame, rctx, 94);
+  drawVoxelBrick(ctx, 0, size - 10, size, 10, plateFrame, rctx, 94);
+  drawVoxelBrick(ctx, 0, 10, 10, size - 20, plateFrame, rctx, 94);
+  drawVoxelBrick(ctx, size - 10, 10, 10, size - 20, plateFrame, rctx, 94);
+  drawVoxelBrick(ctx, 58, 10, 12, size - 20, plateFrame, rctx, 88);
+  drawVoxelBrick(ctx, 10, 58, size - 20, 12, plateFrame, rctx, 88);
 
-  // Industrial metallic grate slats inside the 4 quadrants
+  // Industrial metallic grate slats inside the 4 quadrants (polished top rib ~0.28, matte recessed slot ~0.92)
   const ribTop = adjustHex(plateFrame, 1.3, 11);
   const ribBase = adjustHex(plateBase, 1.08, 5);
   const ribShadow = adjustHex(plateBase, 0.58, 0);
@@ -310,21 +358,32 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
       ctx.fillRect(qx, sy, qw, 3);
       ctx.fillStyle = ribTop;
       ctx.fillRect(qx, sy, qw, 1);
+
+      rctx.fillStyle = rgbStr(108, 108, 108);
+      rctx.fillRect(qx, sy, qw, 3);
+      rctx.fillStyle = rgbStr(70, 70, 70);
+      rctx.fillRect(qx, sy, qw, 1);
     }
     ctx.fillStyle = ribShadow;
     ctx.fillRect(qx + 13, qy, 3, qh);
     ctx.fillRect(qx + 28, qy, 3, qh);
+
+    rctx.fillStyle = rgbStr(118, 118, 118);
+    rctx.fillRect(qx + 13, qy, 3, qh);
+    rctx.fillRect(qx + 28, qy, 3, qh);
   }
 
-  // Subtle metallic rivets
+  // Polished specular rivets (~0.22 roughness)
   const boltHi = adjustHex(plateFrame, 1.42, 18);
   const bolts = [
     [4, 4], [122, 4], [4, 122], [122, 122],
     [63, 4], [63, 122], [4, 63], [122, 63],
   ];
   ctx.fillStyle = boltHi;
+  rctx.fillStyle = rgbStr(56, 56, 56);
   for (const [bx, by] of bolts) {
     ctx.fillRect(bx, by, 2, 2);
+    rctx.fillRect(bx, by, 2, 2);
   }
 
   // Subtle 3x3 intersection status node
@@ -332,17 +391,20 @@ export function createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repea
   ctx.fillRect(63, 63, 3, 3);
   ectx.fillStyle = adjustHex(accentHex, 0.75, 0);
   ectx.fillRect(63, 63, 3, 3);
+  rctx.fillStyle = rgbStr(52, 52, 52);
+  rctx.fillRect(63, 63, 3, 3);
 
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
     bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
+    roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
   };
 }
 
 /**
- * Generates diffuse + emissive pixel-art textures for glowing architectural trim bands:
- * dark beveled slate housing with a crisp 4px segmented neon core bar.
+ * Generates diffuse + emissive + bump + roughness pixel-art textures for glowing architectural trim bands:
+ * brushed metallic housing rails with a glossy 4px segmented neon core bar.
  */
 export function createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repeatX = 1, repeatY = 1) {
   const width = 64;
@@ -358,6 +420,11 @@ export function createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repea
   emCanvas.height = height;
   const ectx = emCanvas.getContext('2d');
 
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = width;
+  roughCanvas.height = height;
+  const rctx = roughCanvas.getContext('2d');
+
   const railColor = mixHex('#18202e', darkHex, 0.3);
 
   ctx.fillStyle = railColor;
@@ -366,7 +433,10 @@ export function createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repea
   ectx.fillStyle = '#000000';
   ectx.fillRect(0, 0, width, height);
 
-  // Beveled dark slate-metal top & bottom housing rails
+  rctx.fillStyle = rgbStr(156, 156, 156);
+  rctx.fillRect(0, 0, width, height);
+
+  // Beveled metallic top & bottom housing rails
   ctx.fillStyle = adjustHex(railColor, 1.42, 16);
   ctx.fillRect(0, 0, width, 4);
   ctx.fillRect(0, height - 4, width, 4);
@@ -374,7 +444,11 @@ export function createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repea
   ctx.fillRect(0, 3, width, 1);
   ctx.fillRect(0, height - 4, width, 1);
 
-  // Crisp 4px segmented neon filament
+  rctx.fillStyle = rgbStr(78, 78, 78);
+  rctx.fillRect(0, 0, width, 3);
+  rctx.fillRect(0, height - 3, width, 3);
+
+  // Crisp 4px segmented neon filament (glossy glass ~0.18 roughness)
   const filamentHot = adjustHex(accentHex, 1.0, 45);
   for (let x = 0; x < width; x += 16) {
     ctx.fillStyle = accentHex;
@@ -387,19 +461,26 @@ export function createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repea
     ectx.fillStyle = filamentHot;
     ectx.fillRect(x + 3, 7, 9, 2);
 
+    rctx.fillStyle = rgbStr(46, 46, 46);
+    rctx.fillRect(x + 2, 6, 11, 4);
+
     ctx.fillStyle = adjustHex(railColor, 1.18, 8);
     ctx.fillRect(x + 13, 4, 3, 8);
+    rctx.fillStyle = rgbStr(86, 86, 86);
+    rctx.fillRect(x + 13, 4, 3, 8);
   }
 
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
     bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
+    roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
   };
 }
 
 /**
- * Generates molten slag / lava crust pixel-art hazard textures for SLAG_FOUNDRY floor channels.
+ * Generates molten slag / lava crust pixel-art hazard textures for SLAG_FOUNDRY floor channels
+ * with glossy molten veins and rough cooled basalt crust islands.
  */
 export function createMoltenLavaTextures(repeatX = 4, repeatY = 1) {
   const size = 64;
@@ -413,12 +494,19 @@ export function createMoltenLavaTextures(repeatX = 4, repeatY = 1) {
   emCanvas.height = size;
   const ectx = emCanvas.getContext('2d');
 
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = size;
+  roughCanvas.height = size;
+  const rctx = roughCanvas.getContext('2d');
+
   ctx.fillStyle = '#ff4d00';
   ctx.fillRect(0, 0, size, size);
   ectx.fillStyle = '#ff4d00';
   ectx.fillRect(0, 0, size, size);
+  rctx.fillStyle = rgbStr(72, 72, 72);
+  rctx.fillRect(0, 0, size, size);
 
-  // Hot yellow-orange magma veins + dark cooled basalt crust islands
+  // Hot yellow-orange magma veins (glossy ~0.2) + dark cooled basalt crust islands (rough ~0.92)
   for (let y = 0; y < size; y += 4) {
     for (let x = 0; x < size; x += 4) {
       const h = ((x * 53 + y * 97) ^ (x * 13 + y * 7)) & 31;
@@ -427,16 +515,22 @@ export function createMoltenLavaTextures(repeatX = 4, repeatY = 1) {
         ctx.fillRect(x, y, 4, 4);
         ectx.fillStyle = '#ffb300';
         ectx.fillRect(x, y, 4, 4);
+        rctx.fillStyle = rgbStr(48, 48, 48);
+        rctx.fillRect(x, y, 4, 4);
       } else if (h > 22) {
         ctx.fillStyle = '#24140e';
         ctx.fillRect(x, y, 4, 4);
         ectx.fillStyle = '#180804';
         ectx.fillRect(x, y, 4, 4);
+        rctx.fillStyle = rgbStr(236, 236, 236);
+        rctx.fillRect(x, y, 4, 4);
       } else if (h < 13) {
         ctx.fillStyle = '#ff7700';
         ctx.fillRect(x, y, 4, 4);
         ectx.fillStyle = '#ff7700';
         ectx.fillRect(x, y, 4, 4);
+        rctx.fillStyle = rgbStr(60, 60, 60);
+        rctx.fillRect(x, y, 4, 4);
       }
     }
   }
@@ -445,6 +539,7 @@ export function createMoltenLavaTextures(repeatX = 4, repeatY = 1) {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
     bumpMap: createBumpFromCanvas(diffCanvas, repeatX, repeatY),
+    roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
   };
 }
 
