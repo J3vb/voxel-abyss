@@ -1130,15 +1130,77 @@ class VoxelEnemy {
     };
   }
 
-  _isBlockedAt(nx, nz, extraMargin = 0.06, testY = this.position.y) {
+  _getArenaMoveLimit(extraMargin = 0.04) {
+    const worldHalf = (this.world && this.world.arenaHalfSize) || 23;
+    return worldHalf - 2.2 - (this.radius + extraMargin);
+  }
+
+  /**
+   * Samples the progressive walkable elevation from `this.position` to `(nx, nz)` across
+   * multi-step ramps, catwalks, and hollow-underneath skybridges so lookahead steering
+   * and wide-radius elites/bosses recognize walkable stairways as open paths.
+   */
+  _sampleWalkableElevationAt(nx, nz) {
+    const colliders = this.world.colliders;
+    if (this.isFlying) {
+      let deckY = 0;
+      const r = this.radius;
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        if (c.max.y <= 0.05 || c.max.y > 2.68) continue;
+        if (nx + r > c.min.x && nx - r < c.max.x && nz + r > c.min.z && nz - r < c.max.z) {
+          if (c.max.y > deckY) deckY = c.max.y;
+        }
+      }
+      return Math.max(this.position.y, deckY);
+    }
+
+    let curY = this.position.y;
+    const dx = nx - this.position.x;
+    const dz = nz - this.position.z;
+    const dist = Math.hypot(dx, dz);
+    const totalSpan = dist + this.radius * 0.85;
+    const dirX = dist > 0.001 ? dx / dist : 0;
+    const dirZ = dist > 0.001 ? dz / dist : 0;
+    const steps = Math.max(2, Math.min(6, Math.ceil(totalSpan / 0.55)));
+    const footR = Math.max(0.28, this.radius * 0.55);
+
+    for (let s = 1; s <= steps; s++) {
+      const d = (s / steps) * totalSpan;
+      const sx = this.position.x + dirX * Math.min(dist, d);
+      const sz = this.position.z + dirZ * Math.min(dist, d);
+      const fx = this.position.x + dirX * d;
+      const fz = this.position.z + dirZ * d;
+      const maxClimb = curY + 0.45;
+      let stepSupportY = 0;
+
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        if (c.max.y <= 0.01 || c.max.y > maxClimb) continue;
+        const hitsCenter =
+          sx + footR > c.min.x && sx - footR < c.max.x && sz + footR > c.min.z && sz - footR < c.max.z;
+        const hitsLead =
+          fx + 0.24 > c.min.x && fx - 0.24 < c.max.x && fz + 0.24 > c.min.z && fz - 0.24 < c.max.z;
+        if ((hitsCenter || hitsLead) && c.max.y > stepSupportY) {
+          stepSupportY = c.max.y;
+        }
+      }
+      curY = stepSupportY;
+    }
+
+    return curY;
+  }
+
+  _isBlockedAt(nx, nz, extraMargin = 0.06, testY = undefined) {
     const r = this.radius + extraMargin;
-    const halfArena = 20.8 - r;
+    const halfArena = this._getArenaMoveLimit(extraMargin);
     if (nx < -halfArena || nx > halfArena || nz < -halfArena || nz > halfArena) {
       return true;
     }
 
-    const minY = this.isFlying ? testY + 1.32 : testY + 0.44;
-    const maxY = this.isFlying ? testY + 2.58 : testY + Math.max(0.95, this.height);
+    const resolvedY = testY !== undefined ? testY : this._sampleWalkableElevationAt(nx, nz);
+    const minY = this.isFlying ? resolvedY + 1.32 : resolvedY + 0.44;
+    const maxY = this.isFlying ? resolvedY + 2.58 : resolvedY + Math.max(0.95, this.height);
     const probe = new THREE.Box3(
       new THREE.Vector3(nx - r, minY, nz - r),
       new THREE.Vector3(nx + r, maxY, nz + r)
@@ -1155,13 +1217,34 @@ class VoxelEnemy {
   }
 
   _updateGroundElevation(dt) {
-    if (this.isFlying || this.type === ENEMY_TYPES.LASER_TURRET) return;
-
-    const footR = Math.max(0.28, this.radius * 0.62);
-    const maxClimbY = this.position.y + 0.44;
-    let supportY = 0;
+    if (this.type === ENEMY_TYPES.LASER_TURRET) return;
 
     const colliders = this.world.colliders;
+    if (this.isFlying) {
+      let deckY = 0;
+      const r = this.radius + 0.25;
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        if (c.max.y <= 0.05 || c.max.y > 2.68) continue;
+        if (
+          this.position.x + r > c.min.x &&
+          this.position.x - r < c.max.x &&
+          this.position.z + r > c.min.z &&
+          this.position.z - r < c.max.z
+        ) {
+          if (c.max.y > deckY) deckY = c.max.y;
+        }
+      }
+      const targetHint = THREE.MathUtils.clamp(this._targetAltitudeHint || 0, 0, 2.55);
+      const desiredY = Math.max(deckY, targetHint);
+      this.position.y = THREE.MathUtils.lerp(this.position.y, desiredY, Math.min(1, dt * 4.5));
+      return;
+    }
+
+    const footR = Math.max(0.28, this.radius * 0.62);
+    const maxClimbY = this.position.y + 0.45;
+    let supportY = 0;
+
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i];
       if (c.max.y <= 0.01 || c.max.y > maxClimbY) continue;
@@ -1199,7 +1282,7 @@ class VoxelEnemy {
 
   _resolveDepenetration() {
     const r = this.radius + 0.04;
-    const halfArena = 20.8 - r;
+    const halfArena = this._getArenaMoveLimit(0.04);
     this.position.x = THREE.MathUtils.clamp(this.position.x, -halfArena, halfArena);
     this.position.z = THREE.MathUtils.clamp(this.position.z, -halfArena, halfArena);
 
@@ -1288,12 +1371,14 @@ class VoxelEnemy {
     ) {
       const s = this._flankSign;
       const candidateAngles = [
-        0.72 * s,
-        -0.72 * s,
-        1.32 * s,
-        -1.32 * s,
-        1.92 * s,
-        -1.92 * s,
+        0.55 * s,
+        -0.55 * s,
+        0.95 * s,
+        -0.95 * s,
+        1.48 * s,
+        -1.48 * s,
+        2.05 * s,
+        -2.05 * s,
         Math.PI,
       ];
 
@@ -1308,7 +1393,7 @@ class VoxelEnemy {
           moveDir.copy(cand);
           this._flankAngle = ang;
           this._flankSign = ang >= 0 ? 1 : -1;
-          this._flankCommitTimer = 0.52;
+          this._flankCommitTimer = 0.65;
           break;
         }
       }
@@ -1333,8 +1418,8 @@ class VoxelEnemy {
       const expected = speed * 0.35;
       if (expected > 0.3 && moved < expected * 0.25) {
         this._flankSign *= -1;
-        this._flankAngle = this._flankSign * 1.45;
-        this._flankCommitTimer = 0.75;
+        this._flankAngle = this._flankSign * 1.48;
+        this._flankCommitTimer = 0.85;
       }
       this._lastCheckPos.copy(this.position);
       this._progressCheckTimer = 0.35;
@@ -1353,7 +1438,7 @@ class VoxelEnemy {
       for (const c of this.world.colliders) {
         if (
           c.max.y > 0.05 &&
-          c.max.y <= 2.55 &&
+          c.max.y <= 2.62 &&
           tx >= c.min.x + 0.45 &&
           tx <= c.max.x - 0.45 &&
           tz >= c.min.z + 0.45 &&
@@ -1467,6 +1552,7 @@ class VoxelEnemy {
 
     const targetActor = this.manager._selectNearestTargetPlayer(this.position, combat);
     const activeTargetPos = targetActor ? targetActor.position : playerPos;
+    this._targetAltitudeHint = activeTargetPos ? activeTargetPos.y : 0;
     const activeTargetVel =
       targetActor && targetActor.velocity
         ? targetActor.velocity
@@ -1543,6 +1629,7 @@ class VoxelEnemy {
       }
 
       if (nearestAlly) {
+        this._targetAltitudeHint = nearestAlly.position.y;
         this._activeTetherAllyId = nearestAlly.netId;
         nearestAlly.aegisProtectedTimer = 0.25;
         const orbCenter = this.getCenterWorldPos();
@@ -1676,8 +1763,9 @@ class VoxelEnemy {
         const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
 
         const pVel = activeTargetVel;
-        const predX = THREE.MathUtils.clamp(activeTargetPos.x + pVel.x * 0.62, -18.5, 18.5);
-        const predZ = THREE.MathUtils.clamp(activeTargetPos.z + pVel.z * 0.62, -18.5, 18.5);
+        const mortarBound = ((this.world && this.world.arenaHalfSize) || 23) - 4.5;
+        const predX = THREE.MathUtils.clamp(activeTargetPos.x + pVel.x * 0.62, -mortarBound, mortarBound);
+        const predZ = THREE.MathUtils.clamp(activeTargetPos.z + pVel.z * 0.62, -mortarBound, mortarBound);
         let impactY = 0;
         for (const c of this.world.colliders) {
           if (
@@ -2318,7 +2406,8 @@ export class EnemyManager {
     const base = BASE_ARCHETYPES[type] || BASE_ARCHETYPES.HOVER_DRONE;
     const isFlying = Boolean(base.isFlying);
     const pad = base.radius + 0.36;
-    const arenaLimit = 19.6 - pad;
+    const worldHalf = (this.world && this.world.arenaHalfSize) || 23;
+    const arenaLimit = worldHalf - 3.4 - pad;
 
     if (
       pos.x < -arenaLimit ||
@@ -2434,9 +2523,9 @@ export class EnemyManager {
 
       for (let sample = 0; sample < 56; sample++) {
         const cand = new THREE.Vector3(
-          (Math.random() - 0.5) * 32,
+          (Math.random() - 0.5) * 34,
           0,
-          -14 + Math.random() * 22
+          -10 + Math.random() * 24
         );
         if (this._isSpawnPositionValid(cand, type, placedList, playerPos, clearance)) {
           placedList.push({ pos: cand.clone(), radius: base.radius });
@@ -2445,8 +2534,8 @@ export class EnemyManager {
       }
     }
 
-    const fx = playerPos.x >= 0 ? -15.5 : 15.5;
-    const fz = playerPos.z >= 0 ? -12.0 : 8.5;
+    const fx = playerPos.x >= 0 ? -15.2 : 15.2;
+    const fz = playerPos.z >= 0 ? -9.5 : 9.5;
     const fallback = new THREE.Vector3(fx, 0, fz);
     placedList.push({ pos: fallback.clone(), radius: base.radius });
     return fallback;
