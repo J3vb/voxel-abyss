@@ -246,16 +246,16 @@ voxel-abyss/
     - `stashNearestGearDrop()` -> `GearItem | null`
     - `bankAndFinalizeRun(outcome = 'EXTRACTED')` -> `RunSummarySnapshot`
     - `getNearestGearComparison()` -> `{ item, beamHex, currentEquippedName, deltaText, deltaColor } | null`
-    - `update(dt, elapsed, playerPos, onCurrencyPickup = null)`
+    - `update(dt, elapsed, playerPos, onCurrencyPickup = null, camera = null)`
 
 #### `src/models.js` *(Centralized Shared Procedural Voxel Rig Factory)*
 - **Role**: Canonical home for PBR material tiers (`createCarbonMaterial`, `createGunmetalMaterial`, `createCoreMaterial`, `createTrimMaterial`, `createViewmodelMaterials`), articulated enemy rigs (`buildEnemyRig` across all 8 enemy archetypes + Sector Bosses), first-person & 3rd-person weapon rigs (`buildWeaponRig`), Hub target dummy/vendor rigs (`buildTargetDummyRig`, `buildVendorTerminalRig` including `'COOP'`), Rift Portals & Cyber-Forge Anvils (`buildRiftPortalRig`, `buildForgeAnvilRig`), loot light beams (`buildLightBeam`), procedural animations (`animateRig`), death shatter extraction (`createShatterPieces`), disposal (`disposeRig`), and the 3rd-person Co-op Breacher Exosuit Avatar (`createPlayerAvatarRig(accentColor, weaponId)` with floating nameplate + HP/Shield bar + `3.0m` revive ring).
 
 #### `src/network.js`
-- **Role**: Host-authoritative 2–4 Player Co-op Multiplayer Manager using PeerJS (`peerjs@1.5.5` loaded dynamically via `importmap`) with explicit STUN config + same-origin `BroadcastChannel` multi-tab P2P bridge and `1s / 3.6s` peer liveness monitoring.
+- **Role**: Host-authoritative 2–4 Player Co-op Multiplayer Manager using PeerJS (`peerjs@1.5.5` loaded dynamically via `importmap`) with explicit STUN config + same-origin `BroadcastChannel` multi-tab P2P bridge and `4s / 12s` peer liveness monitoring.
 - **Imports**: `* as THREE from 'three'`, `{ createPlayerAvatarRig } from './models.js'` (plus lazy `import('peerjs')` when hosting/joining)
 - **Public Exports**:
-  - `PEER_NAMESPACE_PREFIX` (`'va-abyss-v1-'`), `MAX_SQUAD_SIZE` (`4`), `REVIVE_RADIUS` (`3.05`), `REVIVE_DURATION` (`3.0`)
+  - `PEER_NAMESPACE_PREFIX` (`'va-abyss-v1-'`), `MAX_SQUAD_SIZE` (`4`), `REVIVE_RADIUS` (`3.25`), `REVIVE_DURATION` (`3.0`)
   - `sanitizeRoomCode(raw)` -> 4-char uppercase alphanumeric code
   - `class NetworkManager`
     - `hostSession(playerName)` -> `Promise<{ code, peerId }>`
