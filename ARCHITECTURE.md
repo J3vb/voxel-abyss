@@ -95,7 +95,7 @@ voxel-abyss/
     - `reset()`, `onChange(fn)` -> unsubscribe function
 
 #### `src/textures.js`
-- **Role**: Procedural pixel-art `<canvas>` texture generator returning `{ map, emissiveMap, bumpMap }` triples (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse).
+- **Role**: Procedural pixel-art `<canvas>` texture generator returning `{ map, emissiveMap, bumpMap, roughnessMap }` sets (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse, linear grayscale on `bumpMap` & `roughnessMap` for matte-slate vs reflective-metal specular contrast).
 - **Imports**: `* as THREE from 'three'`
 - **Public Exports**:
   - `createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY = 1)`
@@ -165,29 +165,32 @@ voxel-abyss/
 - **Cross-Module Contract with `VoxelWorld`**: Uses `world.envGroup`, `world.colliders`, `world.targetMeshes`, `world.interactables`, `world._addBox(...)`, `world._trackMaterial(...)`, `world._trackRig(...)`, `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. **Do not rename or remove these `VoxelWorld` members** without updating `src/hub.js`.
 
 #### `src/world.js`
-- **Role**: Owns the `THREE.WebGLRenderer`, `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `UnrealBloomPass` + `OutputPass`), lighting rig, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes` (18–26 collider-validated dynamic spawn points per room), deterministic room seed RNG (`createSeededRng`), 5 procedural room templates (`CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`), Optional Overclock Pylon, End-of-Room Cyber-Forge Anvil (with Co-op Squad readiness sync), and Standby/Active Exit & Extraction Portals.
+- **Role**: Owns the `THREE.WebGLRenderer` (`ACESFilmicToneMapping`), `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `0.5x` half-res `GTAOPass` on `HIGH` quality + sweet-spot `UnrealBloomPass` + `VignetteAberrationShader` `ShaderPass` + `OutputPass`), texel-snapped player-following directional shadow rig, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes`, deterministic multi-room connected sector generator (`2–4` interconnected `~1.6x` expanded chambers linked by walkable cyber-corridors, elevation ramps, and open blast-door frames + optional side Shrine / Treasure Alcove), batched `THREE.InstancedMesh` universal & biome scenery + animated ceiling turbines/rings/crystals/beacons, deterministic **Destructible Hazard Canisters** (`PYRO` volatile barrels & `CRYO` coolant cells), tilted volumetric skylight shafts, pooled 260-particle GPU `THREE.Points` biome motes, Optional Overclock Pylon, Supply Cache Shrine, and Final-Chamber Cyber-Forge Anvil + Exit/Extraction Portals.
 - **Imports**: `three`, `three/addons/postprocessing/*`, `./config.js`, `./textures.js`, `./hub.js`, `./models.js`
 - **Public Exports**:
   - `createSeededRng(seedInt = 1337)` -> `() => number`
   - `getBiomeKeyForDepth(depth = 1)` -> `'DATA_VAULT' | 'ALIEN_SANCTUM' | 'SLAG_FOUNDRY' | 'REACTOR_CORE'`
   - `class VoxelWorld`
     - `onResize()`
-    - `setGraphicsQuality(quality = 'HIGH')` — `'HIGH'`: calibrated bloom, 2048 sun shadows, up to 2x pixel ratio. `'LOW'`: bloom pass off, `dirLight.castShadow = false`, 1x pixel ratio. Never adds/removes lights; re-runs `_prewarmRoom()` so the new shader variants compile at once (from a menu).
-    - `clearEnvironment()` — disposes all tracked room geometries, materials, and textures and resets arrays/flags
+    - `triggerPostPulse({ aberration = 0.0058, vignette = 0.16 })` — triggers decaying radial chromatic aberration + edge vignette pulse
+    - `setGraphicsQuality(quality = 'HIGH')` — `'HIGH'`: `GTAOPass` enabled (on hardware GPUs), calibrated bloom, 2048 sun shadows, up to 2x pixel ratio. `'LOW'`: GTAO off, bloom off, `dirLight.castShadow = false`, 1x pixel ratio. Never adds/removes lights; re-runs `_prewarmRoom()`.
+    - `clearEnvironment()` — disposes all tracked room geometries, `InstancedMesh` materials, `Points` buffers, and `CanvasTexture`s (including `roughnessMap`)
+    - `isPointInsideSector(x, z, pad = 0)` -> `boolean`, `clampToSectorBounds(x, z, pad = 0.5)` -> `{ x, z }`
     - `loadHub(biomeOverrideKey = 'NEXUS_HUB')` -> `BiomeConfig`
-    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ roomSeed?, template?, hasOverclockPylon? }`)
-    - `getRoomDescriptor()` -> `{ depth, biomeKey, template, roomSeed, hasOverclockPylon }`
+    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ seed?, roomCount?, template?, hasOverclockPylon? }`)
+    - `getRoomDescriptor()` -> `{ depth, biomeKey, template, roomCount, seed, hasOverclockPylon }`
+    - `damageHazardCanister(canisterOrId, amount, isRemote = false)`, `detonateHazardCanister(canisterId, isRemote = false)`
+    - `claimSupplyCacheShrine()` -> `THREE.Vector3 | null`
     - `loadEnvironment(biomeKey = 'NEXUS_HUB', layoutType = 'HUB')` -> `BiomeConfig`
-    - `activateOverclockPylon()` -> `boolean`
-    - `disableOverclockPylonIfUnused()`
-    - `spawnRoomClearPortals(depth)`
-    - `powerDownCyberForgeAndActivatePortals()`
+    - `activateOverclockPylon()` -> `boolean`, `disableOverclockPylonIfUnused()`
+    - `spawnRoomClearPortals(depth)`, `powerDownCyberForgeAndActivatePortals()`
     - `claimLocalCyberForge(readyCount = 1, totalCount = 1)`, `updateCyberForgeSquadWait(readyCount = 1, totalCount = 1)`, `activateExitPortalsOnly()`
     - `getNearestInteractable(position)` -> `Interactable | null`
     - `update(dt)`, `render()`
+    - Multi-room state fields: `world.rooms`, `world.corridors`, `world.alcoveRoom`, `world.finalRoom`, `world.walkableZones`, `world.sectorBounds`, `world.entrySpawnPos`, `world.bossArenaCenter`, `world.hazardCanisters`, `world.onHazardCanisterDetonated`
 
 #### `src/combat.js`
-- **Role**: First-person kinematic controller (WASD, Sprint, Jump, Directional Dash with i-frames, sliding AABB collision with `0.42m` step-up), first-person 3D voxel weapon rigs (`src/models.js`), hitscan raycasting, all 12 Blessing combat hooks (with `85%` max Crit cap and Siphon diminishing returns), directional `BULWARK` / `SHIELDED` hit feedback, `Q` Tactical Abilities (`SHOCK_GRENADE`, `PHASE_NOVA`, `AUTO_TURRET`), environmental lava hazard damage, 4s out-of-combat shield regen, 3D floating damage/status sprites, Co-op `DOWNED` crawl + `3.0m` 3D revive ring, and remote peer shot FX / hit claim hooks.
+- **Role**: First-person kinematic controller (WASD, Sprint, Jump, Directional Dash with i-frames & post-processing chromatic pulse, sliding AABB collision with `0.42m` step-up), first-person 3D voxel weapon rigs (`src/models.js`) driven by damped Hooke's-law spring physics (recoil kickback/pitch/roll springs, mouse rotational sway spring, strafing bank, and landing suspension dip), hitscan raycasting against enemies, dummies & Destructible Hazard Canisters (`mesh.userData.hazardCanister`), dynamic reticle hit-marker states (`HIT`, `CRIT`, `KILL`), all 12 Blessing combat hooks, `Q` Tactical Abilities (`SHOCK_GRENADE`, `PHASE_NOVA`, `AUTO_TURRET`), environmental lava hazard damage, 4s out-of-combat shield regen, 3D floating damage/status sprites, Co-op `DOWNED` crawl + `3.0m` 3D revive ring, and remote peer shot FX / hit claim hooks.
 - **Imports**: `* as THREE from 'three'`, `{ DEFAULT_PLAYER_STATS, MAX_CRIT_CHANCE } from './config.js'`, `{ activeBlessingManager, computeVampiricSiphonStats } from './blessings.js'`, `./models.js`
 - **Public Exports**:
   - `class CombatController`
@@ -195,83 +198,51 @@ voxel-abyss/
     - `syncFromGear(fillVitals = false)`
     - `equipWeaponByStashIndex(slotIndex)`, `cycleStashWeapon(delta)`, `reload()`
     - `resetSpawn(x = 0, y = 0.05, z = 13.5, yaw = 0)`
-    - `setMouseSensitivity(multiplier = 1)` (`0.0021 rad/px * multiplier`), `setBaseFov(fovDeg = 76)` (sprint `+3`, dash `+8` on top)
+    - `setMouseSensitivity(multiplier = 1)`, `setBaseFov(fovDeg = 76)`
     - `onMouseMove(movementX, movementY)`, `setKey(code, isDown)`, `setPrimaryFire(isDown)`, `clearInputs()`
     - `triggerJump()`, `triggerDash()`, `triggerAbility()`, `getEffectiveAbilityCooldown()`
+    - `triggerHitMarker(type = 'HIT')` — `'HIT' | 'CRIT' | 'KILL'`
+    - `executeHazardCanisterBlast(payload)` — renders zero-light dual elemental shockwave rings + voxel sparks & applies `PYRO`/`CRYO` AoE damage
     - `notifyEnemyKilled({ centerPos, position, wasChilled })`
     - `takePlayerDamage(rawAmount, sourcePos = null, isHazard = false)`
-    - `reviveFromDowned(hpFraction = 0.5, shieldFraction = 0.6)`, `forceSquadWipeDefeat()`
+    - `reviveFromDowned(hpFraction = 0.55, shieldFraction = 0.5)`, `forceSquadWipeDefeat()`
     - `spawnRemotePeerShotFx(shotData)`, `getNetworkStateSnapshot()`
     - `spawnFloatingStatusText(worldPos, text, colorHex = '#00f2ff')`
     - `spawnFloatingDamageNumber(worldPos, amount, isCrit = false, elementColor = '#ecf4ff')`
     - `clearActiveEffects()`, `restoreFullVitals()`
     - `update(dt, controlsEnabled = true)`
-    - `getHudState()` -> `HudTelemetrySnapshot`
-    - Callback hooks: `combat.onPlayerDefeated`, `combat.onPlayerDowned`, `combat.onLocalShot`, `combat.onClientEnemyHitClaim`
+    - `getHudState()` -> `HudTelemetrySnapshot` (includes `hitMarkerActive`, `hitMarkerType`, `hitMarkerRatio`)
+    - Callback hooks: `combat.onPlayerDefeated`, `combat.onPlayerDowned`, `combat.onLocalShot`, `combat.onEnemyDamageClaim`, `combat.onCanisterDetonatedLocal`
 
 #### `src/enemies.js`
-- **Role**: Spawns, animates (`animateRig`), steers, and disposes 8 procedural voxel enemy archetypes (`HOVER_DRONE`, `STALKER_HOUND`, `LASER_TURRET`, `HEAVY_GOLEM`, `AEGIS_ORB`, `PHASE_BLINKER`, `SLAG_BOMBARDIER`, `SHOCK_SPIDER`) plus Depth-5n `SECTOR_BOSS` sovereigns (`THE CORE WARDEN` / `OBSIDIAN OVERLORD`) with 3 orbiting `BossShieldPylon` weakpoints, exponential difficulty scaling + squad size scaling (`getSquadScalingMultiplier`), deterministic `netId`s (`en_1`, `pylon_0`...), nearest-living multi-player target selection, Host->Client `20Hz` replica interpolation, and authoritative hit/kill arbitration.
+- **Role**: Spawns, animates (`animateRig`), steers, and disposes 8 procedural voxel enemy archetypes plus Depth-5n `SECTOR_BOSS` sovereigns (`THE CORE WARDEN` / `OBSIDIAN OVERLORD` positioned at `world.bossArenaCenter` inside the final Boss Citadel chamber), distributes sector encounters across the `2–4` connected chambers (spawning Chamber 1 on entry and dynamically warping in Chambers `2..K` via `_checkMultiRoomBreachTriggers` as squadmates breach each chamber threshold), clamps navigation against `world.isPointInsideSector` / `world.clampToSectorBounds`, and runs `20Hz` Host->Client replica sync.
 - **Imports**: `* as THREE from 'three'`, `./config.js`, `./models.js`
 - **Public Exports**:
-  - `ENEMY_TYPES` (`Object.freeze({ HOVER_DRONE, STALKER_HOUND, LASER_TURRET, HEAVY_GOLEM, AEGIS_ORB, PHASE_BLINKER, SLAG_BOMBARDIER, SHOCK_SPIDER, SECTOR_BOSS })`)
-  - `getSquadScalingMultiplier(playerCount = 1)` -> `1 + 0.55 * (playerCount - 1)`
+  - `ENEMY_TYPES`, `getSquadScalingMultiplier(playerCount = 1)`
   - `class EnemyManager`
-    - Constructor: `new EnemyManager(world, audio, onEnemyKilledCallback = null, onBossEventCallback = null)`
-    - `clearAll()`, `applyOverclockModifiers()`
-    - `getActiveBoss()` -> `{ name, subtitle, hp, maxHp, activePylons, totalPylons, isShielded, accentHex } | null`
-    - `getWaveStatus()` -> `{ currentWave, totalWaves, pendingWave2Count }`
-    - `spawnWaveForDepth(depth, biomeAccent = '#1e78ff', playerSpawnPos, biomeKeyOverride = null, playerCount = 1)` -> `number` (total room enemy count including queued Wave 2)
-    - `getAliveCount()` -> `number` (`enemies.length + _pendingWave2Specs.length`)
+    - `clearAll()`, `applyOverclockModifiers()`, `getActiveBoss()`
+    - `getWaveStatus()` -> `{ currentWave, totalWaves, currentChamber, totalChambers, pendingWave2Count }`
+    - `spawnWaveForDepth(depth, biomeAccent = '#1e78ff', playerSpawnPos, biomeKeyOverride = null, playerCount = 1)` -> `number` (total sector enemy count across all chambers)
+    - `getAliveCount()` -> `number` (`enemies.length` + queued wave/chamber encounters)
     - `serializeSyncSnapshot()`, `applyHostSyncSnapshot(snapshot)`, `applyRemoteAttackFx(evt)`, `applyAuthoritativeDamageClaim(claim)`, `applyRemoteKill(payload)`
-    - `spawnWarpInBeam(pos, colorHex, height)`, `spawnMortarShell(startPos, targetGroundPos, damage, flightDuration)`, `spawnVolatileDeathBomb(groundPos, damage)`
-    - `spawnShockwaveRing(origin, damage, colorHex = '#ff3d57', maxRadius = 23.5, speed = 13.5)`
-    - `spawnEnemyProjectile(origin, targetPos, speed, damage, colorHex, size = 0.16)`
-    - `spawnShatterBurst(...)`, `spawnRigShatter(...)`
-    - `handleEnemyKilled(enemy)`, `harvestDeadEnemies()`
-    - `update(dt, elapsed, combat)`
+    - `spawnWarpInBeam`, `spawnMortarShell`, `spawnVolatileDeathBomb`, `spawnShockwaveRing`, `spawnEnemyProjectile`, `spawnShatterBurst`, `spawnRigShatter`, `handleEnemyKilled`, `harvestDeadEnemies`, `update(dt, elapsed, combat)`
 
 #### `src/loot.js`
-- **Role**: Spawns physical 3D loot drops (`SCRAP` gold cubes, `DATA_CORE` cyan octahedrons, and `GEAR` encrypted voxel cubes with tall Diablo-style rarity light beams via `src/models.js`), handles `5.4m` currency auto-magnetism, computes ground-vs-equipped gear comparison deltas (`[E] Equip Now` / `[F] Send to Hub Stash`), tracks `runInventory`, and permanently banks run rewards into `GearManager` on extraction or defeat. In Co-op, each connected peer rolls local instanced loot on authoritative `ENEMY_KILLED` broadcasts.
+- **Role**: Spawns physical 3D loot drops (`SCRAP` gold cubes, `DATA_CORE` cyan octahedrons, and `GEAR` encrypted voxel cubes with tall Diablo-style rarity light beams via `src/models.js`), clamps ballistic drop bounces within `world.clampToSectorBounds`, handles `5.4m` currency auto-magnetism, computes ground-vs-equipped gear comparison deltas (`[E] Equip Now` / `[F] Send to Hub Stash`), tracks `runInventory`, and permanently banks run rewards into `GearManager` on extraction or defeat.
 - **Imports**: `* as THREE from 'three'`, `{ generateGearItem } from './gear.js'`, `./models.js`
-- **Public Exports**:
-  - `BEAM_COLORS` (`Object.freeze({ COMMON, RARE, EPIC, LEGENDARY })`)
-  - `class LootManager`
-    - Constructor: `new LootManager(world, audio, gearManager)`
-    - `resetRunInventory(startDepth = 1)`
-    - `clearGroundDrops()`
-    - `spawnDropsForKill({ position, isElite = false, isBoss = false, depth = 1, dropMultiplier = 1 })`
-    - `spawnCurrencyDrop(kind, amount, origin)` — `kind: 'SCRAP' | 'DATA_CORE'`
-    - `spawnGearDrop(item, origin)`
-    - `equipNearestGearDrop()` -> `GearItem | null`
-    - `stashNearestGearDrop()` -> `GearItem | null`
-    - `bankAndFinalizeRun(outcome = 'EXTRACTED')` -> `RunSummarySnapshot`
-    - `getNearestGearComparison()` -> `{ item, beamHex, currentEquippedName, deltaText, deltaColor } | null`
-    - `update(dt, elapsed, playerPos, onCurrencyPickup = null, camera = null)`
+- **Public Exports**: `BEAM_COLORS`, `class LootManager`
 
 #### `src/models.js` *(Centralized Shared Procedural Voxel Rig Factory)*
-- **Role**: Canonical home for PBR material tiers (`createCarbonMaterial`, `createGunmetalMaterial`, `createCoreMaterial`, `createTrimMaterial`, `createViewmodelMaterials`), articulated enemy rigs (`buildEnemyRig` across all 8 enemy archetypes + Sector Bosses), first-person & 3rd-person weapon rigs (`buildWeaponRig`), Hub target dummy/vendor rigs (`buildTargetDummyRig`, `buildVendorTerminalRig` including `'COOP'`), Rift Portals & Cyber-Forge Anvils (`buildRiftPortalRig`, `buildForgeAnvilRig`), loot light beams (`buildLightBeam`), procedural animations (`animateRig`), death shatter extraction (`createShatterPieces`), disposal (`disposeRig`), and the 3rd-person Co-op Breacher Exosuit Avatar (`createPlayerAvatarRig(accentColor, weaponId)` with floating nameplate + HP/Shield bar + `3.0m` revive ring).
+- **Role**: Canonical home for PBR material tiers, articulated enemy & Sector Boss rigs (`buildEnemyRig`), first-person & 3rd-person weapon rigs (`buildWeaponRig`), Hub target dummy/vendor rigs (`buildTargetDummyRig`, `buildVendorTerminalRig`), Rift Portals & Cyber-Forge Anvils (`buildRiftPortalRig`, `buildForgeAnvilRig`), loot light beams (`buildLightBeam`), 3rd-person Co-op Breacher Exosuit Avatars (`createPlayerAvatarRig`), cached merged `THREE.InstancedMesh` environmental scenery geometries (`getSceneryBatchGeometries()` covering 15 universal, animated & biome-specific prop archetypes), and procedural Destructible Hazard Canister rigs (`buildHazardCanisterRig('PYRO' | 'CRYO')`).
 
 #### `src/network.js`
-- **Role**: Host-authoritative 2–4 Player Co-op Multiplayer Manager using PeerJS (`peerjs@1.5.5` loaded dynamically via `importmap`) with explicit STUN config + same-origin `BroadcastChannel` multi-tab P2P bridge and `4s / 12s` peer liveness monitoring.
-- **Imports**: `* as THREE from 'three'`, `{ createPlayerAvatarRig } from './models.js'` (plus lazy `import('peerjs')` when hosting/joining)
-- **Public Exports**:
-  - `PEER_NAMESPACE_PREFIX` (`'va-abyss-v1-'`), `MAX_SQUAD_SIZE` (`4`), `REVIVE_RADIUS` (`3.25`), `REVIVE_DURATION` (`3.0`)
-  - `sanitizeRoomCode(raw)` -> 4-char uppercase alphanumeric code
-  - `class NetworkManager`
-    - `hostSession(playerName)` -> `Promise<{ code, peerId }>`
-    - `joinSession(code, playerName)` -> `Promise<{ code, peerId }>`
-    - `leaveSession(silent = false)`
-    - `isActiveSession()`, `isHost()`, `isClient()`, `getPlayerCount()`, `getSquadRoster()`, `getTargetPlayers()`
-    - `getInviteUrl()`, `getLocalSpawnSlotIndex()`
-    - `broadcastLaunchRun(roomDescriptor)`, `broadcastReturnToHub()`, `broadcastRoomClear(depth)`, `broadcastOverclockActivated()`
-    - `broadcastEnemyKilled(killInfo)`, `broadcastEnemyAttackFx(fxPayload)`, `broadcastLocalShot(shotPayload)`
-    - `sendEnemyHitClaim(claim)`, `notifyPlayerDowned()`, `notifyLocalForgeDraftReady()`, `resetRoomForgeReady(forgeAlreadyClaimed)`
-    - `getForgeProgress()`, `getLocalReviveStatus()`, `update(dt)`
+- **Role**: Host-authoritative 2–4 Player Co-op Multiplayer Manager using PeerJS (`peerjs@1.5.5` loaded dynamically via `importmap`) with explicit STUN config + same-origin `BroadcastChannel` multi-tab P2P bridge. Synchronizes deterministic multi-room sector descriptors (`seed`, `roomCount`, `template`, `hasOverclockPylon`), `20Hz` player/enemy/Boss telemetry, `CANISTER_DETONATE` barrel explosions, `SUPPLY_CACHE_CLAIM` alcove shrine breaches, `DOWNED` `3.0m / 3.0s` revives, and `FORGE_SYNC` squad blessing drafts.
+- **Imports**: `* as THREE from 'three'`, `{ createPlayerAvatarRig } from './models.js'`
+- **Public Exports**: `PEER_NAMESPACE_PREFIX`, `MAX_SQUAD_SIZE`, `REVIVE_RADIUS`, `REVIVE_DURATION`, `sanitizeRoomCode`, `class NetworkManager` (including `notifyCanisterDetonated(canisterId)` & `notifySupplyCacheClaimed()`)
 
 #### `src/main.js`
-- **Role**: Entry orchestrator (`class VoxelAbyssApp`, attached to `window.__voxelAbyss` on `DOMContentLoaded`). Manages `GAME_STATES` transitions, PointerLock lifecycle, modal rendering (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`, `COOP`), HUD & Squad Co-op synchronization, `?room=XXXX` invite auto-fill, background-tab co-op simulation heartbeat, URL QA shortcuts (`?depth=N`, `?forge=1`, `?overclock=1`, `?template=NAME`, `?affix=ID`), and the fail-safe `requestAnimationFrame` loop.
+- **Role**: Entry orchestrator (`class VoxelAbyssApp`, attached to `window.__voxelAbyss` on `DOMContentLoaded`). Manages `GAME_STATES` transitions, PointerLock lifecycle, modal rendering (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`, `COOP`, `SETTINGS`), HUD chamber counter & dynamic crosshair hit-marker ticks, destructible canister & supply cache callbacks, `?room=XXXX` invite auto-fill, URL QA shortcuts (`?depth=N`, `?rooms=N`, `?forge=1`, `?overclock=1`, `?template=NAME`, `?affix=ID`), and the fail-safe `requestAnimationFrame` loop.
 - **Imports**: `./config.js`, `./audio.js`, `./gear.js`, `./blessings.js`, `./world.js`, `./combat.js`, `./enemies.js`, `./loot.js`, `./network.js`, `./settings.js`
-- **Main Menu / Pause flow**: Boots into `GAME_STATES.TITLE` (`mainMenuOpen = true`) with the Nexus Hub loaded and a slow camera orbit (`_updateTitleCamera`); combat, enemies and the viewmodel don't update. `enterNexusFromMenu()` switches to `HUB` and requests PointerLock from the button click. Losing PointerLock with no modal open shows the Pause menu (`_showPauseMenu`); `returnToMainMenu()` needs a second click when a run or squad would end (run loot is banked via `loot.bankAndFinalizeRun`, squad is left). A host's `LAUNCH_RUN` pulls a client off the Main Menu into the run.
 - **Public Exports**: *None* (top-level application bootstrapper).
 
 ---
@@ -464,7 +435,10 @@ Any shootable 3D entity in the world registers its hitboxes into `world.targetMe
      - `dummy.root` (`THREE.Group`)
      - `dummy.takeDamage(amount, nowSec)` -> `{ damage: number, worldPos: THREE.Vector3 }`
 
-3. **`EnemyManager` Kill Callback Payload (`onEnemyKilledCallback(killInfo)`)**:
+3. **Destructible Hazard Canisters (`src/world.js`)**:
+   - Every canister hitbox sets `mesh.userData.hazardCanister = canisterInstance` (`{ id, kind: 'PYRO' | 'CRYO', element: 'BURN' | 'CRYO', color, position, hp, maxHp, exploded }`), resolved via `world.damageHazardCanister(canister, dmg)` -> `combat.executeHazardCanisterBlast(payload)` + `CANISTER_DETONATE` co-op broadcast.
+
+4. **`EnemyManager` Kill Callback Payload (`onEnemyKilledCallback(killInfo)`)**:
    ```js
    {
      position: THREE.Vector3,   // Floor position for loot drop spawn
@@ -481,16 +455,17 @@ Any shootable 3D entity in the world registers its hitboxes into `world.targetMe
 
 Each entry in `world.interactables` has `{ id: string, label: string, position: THREE.Vector3, radius: number }`:
 - Hub (`src/hub.js`): `'ARMORY_TERMINAL'`, `'AUGMENT_SHRINE'`, `'COOP_TERMINAL'`, `'RIFT_PORTAL'`
-- Dungeon (`src/world.js`): `'OVERCLOCK_PYLON'`, `'CYBER_FORGE_PEDESTAL'`, `'NEXT_DEPTH_PORTAL'`, `'EXTRACT_HUB_PORTAL'`
+- Dungeon (`src/world.js`): `'OVERCLOCK_PYLON'`, `'SUPPLY_CACHE_SHRINE'`, `'CYBER_FORGE_PEDESTAL'`, `'NEXT_DEPTH_PORTAL'`, `'EXTRACT_HUB_PORTAL'`
 
 ### 3.7 Invite & QA URL Query Parameters
 
 Supported out of the box for instant co-op invites and rapid browser testing without modifying code:
 - `?room=XXXX` — Opens the Main Menu's Join panel with the 4-character room code pre-filled so friends opening a shared invite link only press CONNECT.
-- `?depth=5` — Skips the Main Menu and boots directly into Combat Depth `N` (e.g., `?depth=5` or `?depth=10` for Sector Bosses, `?depth=7` for Slag Foundry lava hazards).
-- `?depth=3&forge=1` — Auto-clears the wave, spawns the Cyber-Forge Anvil + Exit/Extraction Portals, and teleports the player in front of the Anvil.
-- `?depth=2&overclock=1` — Forces the Optional Overclock Pylon to spawn near the room entrance (`100%` instead of `50%`).
-- `?template=PILLAR_LABYRINTH` / `?affix=SHIELDED` — Forces a specific room layout template or Elite affix during QA.
+- `?depth=5` — Skips the Main Menu and boots directly into Combat Depth `N` (e.g., `?depth=5` or `?depth=10` for 2-chamber Sector Boss Citadels, `?depth=7` for Slag Foundry lava hazards).
+- `?depth=2&rooms=3` — Forces a specific number of connected chambers (`2..4`) in the procedural dungeon sector.
+- `?depth=3&forge=1` — Auto-clears the sector, spawns the Final-Chamber Cyber-Forge Anvil + Exit/Extraction Portals, and teleports the player onto the final chamber's Citadel Mezzanine in front of the Anvil.
+- `?depth=2&overclock=1` — Forces the Optional Overclock Pylon to spawn near the room entrance (`100%` instead of `55%`).
+- `?template=PILLAR_LABYRINTH` / `?affix=SHIELDED` — Forces a specific primary room layout template or Elite affix during QA.
 
 ---
 

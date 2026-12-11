@@ -218,6 +218,20 @@ class VoxelAbyssApp {
       }
     );
 
+    // Destructible Hazard Canister AoE detonation & Co-op sync hooks
+    this.world.onHazardCanisterDetonated = (payload) => {
+      this.combat.executeHazardCanisterBlast(payload);
+      if (!this.network || !this.network.isClient()) {
+        this.enemies.harvestDeadEnemies();
+        this._checkRoomClear();
+      }
+    };
+    this.combat.onCanisterDetonatedLocal = (canisterId) => {
+      if (this.network && this.network.isActiveSession()) {
+        this.network.notifyCanisterDetonated(canisterId);
+      }
+    };
+
     // Phase 5 PeerJS WebRTC Co-op Manager
     this.network = new NetworkManager({
       world: this.world,
@@ -271,7 +285,8 @@ class VoxelAbyssApp {
         this._checkRoomClear();
         const forge = this.world.interactables.find((i) => i.id === 'CYBER_FORGE_PEDESTAL');
         if (forge) {
-          this.combat.resetSpawn(forge.position.x, 2.45, forge.position.z + 1.8, 0);
+          const mezY = (this.world.finalRoom ? this.world.finalRoom.y : 0) + 2.45;
+          this.combat.resetSpawn(forge.position.x, mezY, forge.position.z + 1.8, 0);
         }
       }
     } else {
@@ -351,8 +366,6 @@ class VoxelAbyssApp {
         this.finishDungeonRun('SAFE EXTRACTION COMPLETE');
         return;
       }
-      // If Client is currently viewing their Run Summary modal, let them click
-      // "RETURN TO NEXUS STATION" themselves so PointerLock engages inside a real click gesture!
       if (this.activeModal === 'SUMMARY' && this.network && this.network.isClient()) {
         return;
       }
@@ -370,7 +383,7 @@ class VoxelAbyssApp {
       this.world.spawnRoomClearPortals(depth || this.currentDepth || 1);
       this.audio.playHit(true);
       this.showToast(
-        'SECTOR CLEARED // APPROACH CYBER-FORGE ANVIL TO DRAFT BLESSING!',
+        'SECTOR CLEARED // APPROACH FINAL CHAMBER CYBER-FORGE TO DRAFT BLESSING!',
         3.5
       );
     };
@@ -383,6 +396,26 @@ class VoxelAbyssApp {
           `OVERCLOCK ENGAGED BY ${byName} // HOSTILES +35% SPD & DMG — 2X LOOT!`,
           3.4
         );
+      }
+    };
+
+    this.network.onRemoteCanisterDetonate = (canisterId) => {
+      this.world.detonateHazardCanister(canisterId, true);
+    };
+
+    this.network.onRemoteSupplyCache = (byName) => {
+      const cachePos = this.world.claimSupplyCacheShrine();
+      if (cachePos) {
+        this.loot.spawnDropsForKill({
+          position: cachePos,
+          isElite: true,
+          isBoss: false,
+          depth: Math.max(1, this.currentDepth),
+          dropMultiplier: this.world.isOverclockActive ? 2 : 1,
+          forceGuaranteedGear: true,
+        });
+        this.audio.playHit(true);
+        this.showToast(`SUPPLY CACHE BREACHED BY ${byName} // PERSONAL LOOT EJECTED!`, 2.8);
       }
     };
 
@@ -520,6 +553,7 @@ class VoxelAbyssApp {
     const roomOptions = remoteRoomDescriptor
       ? {
           seed: remoteRoomDescriptor.seed,
+          roomCount: remoteRoomDescriptor.roomCount,
           hasOverclockPylon: remoteRoomDescriptor.hasOverclockPylon,
         }
       : null;
@@ -538,7 +572,8 @@ class VoxelAbyssApp {
     this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} · ${tplLabel}`;
 
     const spawnOffsetX = this.network ? this.network.getSpawnOffsetForSlot() : 0;
-    this.combat.resetSpawn(spawnOffsetX, 0.05, 15.5, 0);
+    const entry = this.world.entrySpawnPos;
+    this.combat.resetSpawn(entry.x + spawnOffsetX, entry.y, entry.z, 0);
 
     const squadSize = this.network ? this.network.getSquadSize() : 1;
 
@@ -599,7 +634,7 @@ class VoxelAbyssApp {
       }
       this.audio.playHit(true);
       this.showToast(
-        'SECTOR CLEARED // APPROACH CYBER-FORGE ANVIL TO DRAFT BLESSING!',
+        'SECTOR CLEARED // APPROACH FINAL CHAMBER CYBER-FORGE TO DRAFT BLESSING!',
         3.5
       );
     }
@@ -714,6 +749,9 @@ class VoxelAbyssApp {
       document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
       this.ui.biomeName.textContent = biome.name;
       this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} · ${tplLabel}`;
+      const spawnOffsetX = this.network ? this.network.getSpawnOffsetForSlot() : 0;
+      const entry = this.world.entrySpawnPos;
+      this.combat.resetSpawn(entry.x + spawnOffsetX, entry.y, entry.z, 0);
       const squadSize = this.network ? this.network.getSquadSize() : 1;
       this.enemies.spawnWaveForDepth(
         depth,
@@ -1086,7 +1124,7 @@ class VoxelAbyssApp {
       btn.setAttribute('aria-checked', String(on));
     }
     this.ui.setQualityHint.textContent =
-      v.graphicsQuality === 'HIGH' ? 'Bloom + shadows' : 'Faster';
+      v.graphicsQuality === 'HIGH' ? 'GTAO + Bloom + shadows' : 'Faster';
   }
 
   _bindMenuEvents() {
@@ -2030,6 +2068,25 @@ class VoxelAbyssApp {
       case 'CYBER_FORGE_PEDESTAL':
         this.openModal('DRAFT');
         break;
+      case 'SUPPLY_CACHE_SHRINE': {
+        const cachePos = this.world.claimSupplyCacheShrine();
+        if (cachePos) {
+          this.loot.spawnDropsForKill({
+            position: cachePos,
+            isElite: true,
+            isBoss: false,
+            depth: Math.max(1, this.currentDepth),
+            dropMultiplier: this.world.isOverclockActive ? 2 : 1,
+            forceGuaranteedGear: true,
+          });
+          if (this.network && this.network.isActiveSession()) {
+            this.network.notifySupplyCacheClaimed();
+          }
+          this.audio.playHit(true);
+          this.showToast('SUPPLY CACHE BREACHED // BONUS SCRAP & GEAR CORE EJECTED!', 3.0);
+        }
+        break;
+      }
       case 'OVERCLOCK_PYLON':
         if (this.world.activateOverclockPylon()) {
           this.enemies.applyOverclockModifiers();
@@ -2214,7 +2271,12 @@ class VoxelAbyssApp {
 
       if (alive > 0) {
         if (activeBoss) {
-          this.ui.enemiesRemaining.textContent = `SECTOR BOSS // ${activeBoss.name}`;
+          this.ui.enemiesRemaining.textContent =
+            waveInfo.totalChambers > 1 && alive > 1
+              ? `CHAMBER ${waveInfo.currentChamber}/${waveInfo.totalChambers} · ${activeBoss.name} + ${alive - 1} VANGUARD`
+              : `SECTOR BOSS // ${activeBoss.name}`;
+        } else if (waveInfo.totalChambers > 1) {
+          this.ui.enemiesRemaining.textContent = `CHAMBER ${waveInfo.currentChamber}/${waveInfo.totalChambers} · HOSTILES: ${alive}`;
         } else if (waveInfo.totalWaves > 1) {
           this.ui.enemiesRemaining.textContent = `WAVE ${waveInfo.currentWave}/${waveInfo.totalWaves} · HOSTILES: ${alive}`;
         } else {
@@ -2307,6 +2369,16 @@ class VoxelAbyssApp {
     } else if (!this.combat.isPrimaryFireDown) {
       this.ui.crosshair.classList.remove('recoil');
     }
+
+    this.ui.crosshair.classList.toggle('hit-active', Boolean(hud.hitMarkerActive));
+    this.ui.crosshair.classList.toggle(
+      'hit-crit',
+      Boolean(hud.hitMarkerActive && hud.hitMarkerType === 'CRIT')
+    );
+    this.ui.crosshair.classList.toggle(
+      'hit-kill',
+      Boolean(hud.hitMarkerActive && hud.hitMarkerType === 'KILL')
+    );
 
     this._updateLootComparisonHud();
 

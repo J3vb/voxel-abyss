@@ -74,6 +74,7 @@ export class CombatController {
     this.dashDirection = new THREE.Vector3(0, 0, -1);
     this.dashTiltTarget = 0;
     this.dashTiltCurrent = 0;
+    this._dashTiltVel = 0;
 
     // Tactical Ability (Q) cooldown & active deployed turrets
     this.abilityCooldownTimer = 0;
@@ -103,12 +104,29 @@ export class CombatController {
     this.reloadTimer = 0;
     this.isReloading = false;
 
-    // Viewmodel kinematics
+    // Viewmodel damped spring physics & reticle hit-marker state
     this.recoilOffsetZ = 0;
     this.recoilPitch = 0;
+    this._recoilRoll = 0;
+    this._recoilVelZ = 0;
+    this._recoilPitchVel = 0;
+    this._recoilRollVel = 0;
     this.swayX = 0;
     this.swayY = 0;
+    this._swayTargetX = 0;
+    this._swayTargetY = 0;
+    this._swayVelX = 0;
+    this._swayVelY = 0;
+    this._strafeRoll = 0;
+    this._landDipY = 0;
+    this._landDipVelY = 0;
+    this._wasGrounded = true;
     this.muzzleFlashTimer = 0;
+
+    this.hitMarkerTimer = 0;
+    this.hitMarkerMaxTimer = 0.14;
+    this.hitMarkerType = 'HIT'; // 'HIT' | 'CRIT' | 'KILL'
+    this.onCanisterDetonatedLocal = null;
 
     // Visual FX containers (tracers, lightning arcs, sparks, floating 3D damage numbers, ability FX)
     this.fxGroup = new THREE.Group();
@@ -394,8 +412,16 @@ export class CombatController {
     const maxPitch = Math.PI * 0.485;
     this.pitch = Math.max(-maxPitch, Math.min(maxPitch, this.pitch));
 
-    this.swayX = THREE.MathUtils.clamp(this.swayX - movementX * 0.00035, -0.035, 0.035);
-    this.swayY = THREE.MathUtils.clamp(this.swayY + movementY * 0.00035, -0.035, 0.035);
+    this._swayTargetX = THREE.MathUtils.clamp(
+      this._swayTargetX - movementX * 0.00048,
+      -0.045,
+      0.045
+    );
+    this._swayTargetY = THREE.MathUtils.clamp(
+      this._swayTargetY + movementY * 0.00046,
+      -0.042,
+      0.042
+    );
   }
 
   setKey(code, isDown) {
@@ -463,6 +489,7 @@ export class CombatController {
     if (!this.isGrounded || this.isDowned) return;
     this.velocity.y = JUMP_VELOCITY;
     this.isGrounded = false;
+    this._landDipVelY += 0.34;
     this.audio.playJump();
   }
 
@@ -484,18 +511,23 @@ export class CombatController {
 
     if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
       dir.addScaledVector(forwardVec, moveZ).addScaledVector(rightVec, moveX).normalize();
-      this.dashTiltTarget = -moveX * 0.095;
+      this.dashTiltTarget = -moveX * 0.11;
     } else {
       dir.copy(forwardVec);
-      this.dashTiltTarget = 0.03;
+      this.dashTiltTarget = 0.036;
     }
 
+    this._dashTiltVel += this.dashTiltTarget * 9.5;
     this.dashDirection.copy(dir);
     this.dashActiveTimer = DASH_DURATION;
     this.dashCooldownTimer = this.stats.dashCooldown;
 
     if (this.velocity.y < 0) {
       this.velocity.y = 0;
+    }
+
+    if (typeof this.world.triggerPostPulse === 'function') {
+      this.world.triggerPostPulse({ aberration: 0.0058, vignette: 0.15 });
     }
 
     this.audio.playDash();
@@ -616,11 +648,10 @@ export class CombatController {
   }
 
   /**
-   * Called whenever an enemy is killed in combat to trigger kill-based Blessings:
-   * - Vampiric Siphon: Restores Shield (with diminishing returns above stack 2) & grants 4s haste
-   * - Cryo Shatter: Killing a chilled enemy triggers an Ice Nova that damages & chills nearby foes
+   * Called whenever an enemy is killed in combat to trigger kill-based Blessings & kill hit-marker!
    */
   notifyEnemyKilled({ centerPos, position, wasChilled = false }) {
+    this.triggerHitMarker('KILL');
     if (!this.blessings) return;
 
     const siphonStacks = this.blessings.getStacks('VAMPIRIC_SIPHON');
@@ -839,6 +870,18 @@ export class CombatController {
    * - In Co-op (`isCoopSession`), depleting HP enters `DOWNED` state with a 3m revive ring;
    *   in Solo, depleting HP triggers `onPlayerDefeated()` for the Run Summary / Extraction modal
    */
+  triggerHitMarker(type = 'HIT') {
+    const rank = { HIT: 1, CRIT: 2, KILL: 3 };
+    if (this.hitMarkerTimer > 0 && (rank[this.hitMarkerType] || 0) > (rank[type] || 1)) {
+      this.hitMarkerTimer = Math.max(this.hitMarkerTimer, 0.11);
+      return;
+    }
+    this.hitMarkerType = type;
+    const dur = type === 'KILL' ? 0.19 : type === 'CRIT' ? 0.15 : 0.11;
+    this.hitMarkerMaxTimer = dur;
+    this.hitMarkerTimer = dur;
+  }
+
   takePlayerDamage(rawAmount, sourcePos = null, isHazard = false) {
     if (this.isDead || this.isDowned || this.reviveGraceTimer > 0) return;
     if (!isHazard && this.dashActiveTimer > 0) return; // Dash evade i-frames!
@@ -846,6 +889,14 @@ export class CombatController {
     const dmg = Math.max(1, Math.round(rawAmount));
     this.shieldRegenDelayTimer = 4.0;
     this.damageFlashTimer = 0.24;
+
+    const brokeShieldOrHeavy = dmg >= 18 || (this.shield > 0 && dmg >= this.shield);
+    if (typeof this.world.triggerPostPulse === 'function') {
+      this.world.triggerPostPulse({
+        aberration: brokeShieldOrHeavy ? 0.0088 : 0.0048,
+        vignette: brokeShieldOrHeavy ? 0.26 : 0.16,
+      });
+    }
 
     if (this.shield > 0) {
       const absorbed = Math.min(this.shield, dmg);
@@ -858,8 +909,10 @@ export class CombatController {
       this.hp = Math.max(0, this.hp - dmg);
     }
 
-    // Subtle camera flinch
-    this.recoilPitch = Math.min(0.2, this.recoilPitch + 0.045);
+    // Spring-driven camera/weapon flinch
+    this.recoilPitch = Math.min(0.22, this.recoilPitch + 0.035);
+    this._recoilPitchVel += 0.55;
+    this._recoilRollVel += (Math.random() - 0.5) * 0.8;
     this.audio.playHit(false);
 
     if (sourcePos && !isHazard) {
@@ -919,8 +972,18 @@ export class CombatController {
     const elem = overrideElement || (this.ability ? this.ability.element : 'VOLT');
     const cappedCrit = Math.min(MAX_CRIT_CHANCE, this.stats.critChance);
     const seenTargets = new Set();
+    const hitCanisters = [];
 
     for (const mesh of this.world.targetMeshes) {
+      const canister = mesh.userData?.hazardCanister;
+      if (canister && !canister.exploded && !seenTargets.has(canister)) {
+        seenTargets.add(canister);
+        if (canister.position.distanceTo(center) <= radius) {
+          hitCanisters.push(canister);
+        }
+        continue;
+      }
+
       const dummy = mesh.userData?.dummyTarget;
       const enemy = mesh.userData?.enemyTarget;
       const target = enemy || dummy;
@@ -944,12 +1007,116 @@ export class CombatController {
           } else {
             this.spawnFloatingDamageNumber(targetPos, res.damage ?? dmg, isCrit, colorHex);
           }
+          this.triggerHitMarker(res.killed ? 'KILL' : isCrit ? 'CRIT' : 'HIT');
         } else {
           const res = dummy.takeDamage(dmg, this.world.elapsed);
           this.spawnFloatingDamageNumber(res.worldPos, res.damage, isCrit, colorHex);
+          this.triggerHitMarker(isCrit ? 'CRIT' : 'HIT');
         }
         this.audio.playHit(isCrit);
       }
+    }
+
+    for (const can of hitCanisters) {
+      const res = this.world.damageHazardCanister(can, baseDamage, false);
+      if (res && res.detonated && this.onCanisterDetonatedLocal) {
+        this.onCanisterDetonatedLocal(can.id);
+      }
+    }
+  }
+
+  /**
+   * Executes the elemental AoE explosion for a detonated PYRO Barrel or CRYO Cell canister
+   * without allocating any dynamic lights.
+   */
+  executeHazardCanisterBlast(payload) {
+    if (!payload || !payload.origin) return;
+    const { origin, radius, damage, color, element, kind, isRemote } = payload;
+
+    // Dual layered expanding elemental shockwave rings + spark shower
+    for (const [scaleMult, dur, opacity] of [
+      [1.65, 0.38, 0.92],
+      [1.15, 0.28, 0.72],
+    ]) {
+      const ringGeom = new THREE.RingGeometry(0.4, 0.8, 28);
+      const ringMat = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(color),
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity,
+        depthWrite: false,
+      });
+      const ringMesh = new THREE.Mesh(ringGeom, ringMat);
+      ringMesh.position.copy(origin);
+      ringMesh.rotation.x = Math.PI * 0.5;
+      this.fxGroup.add(ringMesh);
+      this.activeNovas.push({
+        mesh: ringMesh,
+        geom: ringGeom,
+        mat: ringMat,
+        life: dur,
+        maxLife: dur,
+        maxScale: radius * scaleMult,
+      });
+    }
+
+    this._spawnImpactSparks(origin, new THREE.Vector3(0, 1, 0), color, true);
+    this._spawnImpactSparks(origin, new THREE.Vector3(0, 0.6, 0.4).normalize(), color, false);
+
+    if (kind === 'CRYO' && typeof this.audio.playCryoShatter === 'function') {
+      this.audio.playCryoShatter();
+    } else if (typeof this.audio.playBossSlam === 'function') {
+      this.audio.playBossSlam();
+    } else {
+      this.audio.playShoot('scatter');
+    }
+
+    this.spawnFloatingStatusText(
+      origin.clone().add(new THREE.Vector3(0, 0.55, 0)),
+      kind === 'CRYO' ? 'CRYO RUPTURE!' : 'VOLATILE PYRO!',
+      color
+    );
+
+    // Authoritative enemy damage runs on Solo / Host (avoid double-claiming on Client replicas)
+    if (!this.isClientReplicaMode || !isRemote) {
+      const seen = new Set();
+      for (const mesh of this.world.targetMeshes) {
+        const enemy = mesh.userData?.enemyTarget;
+        const dummy = mesh.userData?.dummyTarget;
+        const target = enemy || dummy;
+        if (!target || seen.has(target) || (enemy && enemy.dead)) continue;
+        seen.add(target);
+
+        const tPos = enemy
+          ? enemy.getCenterWorldPos()
+          : new THREE.Vector3().setFromMatrixPosition(dummy.root.matrixWorld);
+        if (tPos.distanceTo(origin) <= radius) {
+          if (enemy) {
+            if (!this.isClientReplicaMode) {
+              const res = enemy.takeDamage(damage, element, {
+                sourcePos: origin,
+                isAoE: true,
+              });
+              if (res.shielded) {
+                this.spawnFloatingStatusText(tPos, 'SHIELDED', '#00f2ff');
+              } else {
+                this.spawnFloatingDamageNumber(tPos, res.damage ?? damage, true, color);
+              }
+              if (!isRemote) {
+                this.triggerHitMarker(res.killed ? 'KILL' : 'CRIT');
+              }
+            }
+          } else {
+            const res = dummy.takeDamage(damage, this.world.elapsed);
+            this.spawnFloatingDamageNumber(res.worldPos, res.damage, true, color);
+          }
+        }
+      }
+    }
+
+    // Mild proximity hazard splash if player stands right beside an exploding barrel (< 2.6m)
+    if (this.position.distanceTo(origin) < 2.6) {
+      this.takePlayerDamage(16, origin, true);
     }
   }
 
@@ -1375,15 +1542,18 @@ export class CombatController {
       ? dominantSchool.color
       : this.weapon.color;
 
-    // Punchy recoil kickback
+    // Punchy spring-driven recoil kickback impulse
     const kickScale =
       this.weapon.archetypeId === 'ARC_SCATTERGUN'
         ? 1.55
         : this.weapon.archetypeId === 'RAIL_REVOLVER'
         ? 1.4
         : 1.0;
-    this.recoilOffsetZ = Math.min(0.145, this.recoilOffsetZ + 0.058 * kickScale);
-    this.recoilPitch = Math.min(0.25, this.recoilPitch + 0.066 * kickScale);
+    this.recoilOffsetZ = Math.min(0.145, this.recoilOffsetZ + 0.036 * kickScale);
+    this._recoilVelZ = Math.min(1.65, this._recoilVelZ + 0.72 * kickScale);
+    this.recoilPitch = Math.min(0.26, this.recoilPitch + 0.038 * kickScale);
+    this._recoilPitchVel = Math.min(2.1, this._recoilPitchVel + 0.85 * kickScale);
+    this._recoilRollVel += (Math.random() - 0.5) * 0.95 * kickScale;
 
     this.camera.updateMatrixWorld(true);
     const muzzleWorldPos = new THREE.Vector3();
@@ -1407,12 +1577,13 @@ export class CombatController {
       bonusPellets > 0 ? Math.max(0.017, this.weapon.spread) : this.weapon.spread;
 
     const combinedTargets = [...this.world.targetMeshes, ...this.world.raycastMeshes];
-    let anyHit = false;
+    let anyTargetHit = false;
     let anyCrit = false;
     const shotEndpoints = [];
 
     // Aggregate multi-pellet & ricochet hits per target
     const targetDamageAccumulator = new Map();
+    const canisterDamageAccumulator = new Map();
 
     const recordTargetDamage = (targetEntity, isEnemy, dmg, isCrit, hitPoint) => {
       const prev = targetDamageAccumulator.get(targetEntity) || {
@@ -1430,24 +1601,19 @@ export class CombatController {
     const computePelletDamage = (enemy, isCrit) => {
       let mult = isCrit ? this.stats.critMultiplier : 1.0;
 
-      // Solar Flare Core active buff
       if (this.solarBuffTimer > 0 && solarStacks > 0) {
         mult *= 1 + 0.25 + (solarStacks - 1) * 0.15;
       }
-      // Static Overload 4th shot bonus
       if (isOverloadedShot) {
         mult *= 1 + 0.75 + (staticStacks - 1) * 0.45;
       }
-      // Inferno Payload bonus Pyro damage
       if (infernoStacks > 0) {
         mult *= 1 + 0.2 + (infernoStacks - 1) * 0.12;
       }
       if (enemy) {
-        // Cryo Shatter bonus vs chilled foes
         if (cryoStacks > 0 && enemy.cryoTimer > 0) {
           mult *= 1 + 0.25 + (cryoStacks - 1) * 0.15;
         }
-        // Executioner bonus vs foes below 40% HP or Sector Bosses
         const lowHp = enemy.maxHp > 0 && enemy.hp / enemy.maxHp <= 0.4;
         if (execStacks > 0 && (lowHp || enemy.isBoss)) {
           mult *= 1 + 0.6 + (execStacks - 1) * 0.35;
@@ -1468,7 +1634,7 @@ export class CombatController {
 
       this.raycaster.set(camOrigin, rayDir);
       this.raycaster.near = 0.1;
-      this.raycaster.far = 150;
+      this.raycaster.far = 180;
 
       const hits = this.raycaster.intersectObjects(combinedTargets, false);
       let endPoint;
@@ -1482,6 +1648,7 @@ export class CombatController {
 
         const dummy = hit.object.userData?.dummyTarget;
         const enemy = hit.object.userData?.enemyTarget;
+        const canister = hit.object.userData?.hazardCanister;
         const targetEntity = enemy || dummy;
 
         const isWeakpoint = Boolean(hit.object.userData?.isWeakpoint);
@@ -1495,17 +1662,27 @@ export class CombatController {
         );
         const isCrit = isWeakpoint || Math.random() < cappedCritChance;
 
-        if (isCrit) anyCrit = true;
-        anyHit = true;
-
         if (targetEntity) {
+          anyTargetHit = true;
+          if (isCrit) anyCrit = true;
           const dmg = computePelletDamage(enemy, isCrit);
           recordTargetDamage(targetEntity, Boolean(enemy), dmg, isCrit, endPoint);
+        } else if (canister && !canister.exploded) {
+          anyTargetHit = true;
+          const dmg = computePelletDamage(null, false);
+          const prev = canisterDamageAccumulator.get(canister) || {
+            total: 0,
+            hitPoint: endPoint.clone(),
+          };
+          prev.total += dmg;
+          prev.hitPoint = endPoint.clone();
+          canisterDamageAccumulator.set(canister, prev);
         } else if (ricochetStacks > 0) {
-          // Blessing: Ricochet Rounds — shots bounce off walls/floors toward nearest enemy within 10m+
           const ricoRange = 10 + (ricochetStacks - 1) * 3;
           const nearby = this._findNearestTargets(endPoint, ricoRange);
           if (nearby.length > 0) {
+            anyTargetHit = true;
+            if (isCrit) anyCrit = true;
             const bounce = nearby[0];
             const ricoMult = 0.75 + (ricochetStacks - 1) * 0.15;
             const ricoDmg = Math.max(
@@ -1518,9 +1695,14 @@ export class CombatController {
           }
         }
 
-        this._spawnImpactSparks(endPoint, normal, activeShotColor, isCrit);
+        this._spawnImpactSparks(
+          endPoint,
+          normal,
+          canister ? canister.color : activeShotColor,
+          Boolean(targetEntity && isCrit)
+        );
       } else {
-        endPoint = camOrigin.clone().addScaledVector(rayDir, 90);
+        endPoint = camOrigin.clone().addScaledVector(rayDir, 95);
       }
 
       shotEndpoints.push(endPoint);
@@ -1544,6 +1726,19 @@ export class CombatController {
       });
     }
 
+    // Resolve Destructible Hazard Canister hits
+    for (const [canister, cInfo] of canisterDamageAccumulator.entries()) {
+      const res = this.world.damageHazardCanister(canister, cInfo.total, false);
+      if (res && res.detonated) {
+        anyCrit = true;
+        if (this.onCanisterDetonatedLocal) {
+          this.onCanisterDetonatedLocal(canister.id);
+        }
+      } else if (res) {
+        this.spawnFloatingDamageNumber(cInfo.hitPoint, cInfo.total, false, canister.color);
+      }
+    }
+
     // Resolve primary element imbue (weapon element + Cryo/Pyro blessings)
     let resolvedElement = this.weapon.element || 'KINETIC';
     if (cryoStacks > 0 || glacialStacks > 0) {
@@ -1559,6 +1754,8 @@ export class CombatController {
         ? this.weapon.color
         : '#ffffff';
 
+    let anyKilled = false;
+
     for (const [target, info] of targetDamageAccumulator.entries()) {
       const numOrigin = info.hitPoint.clone().add(new THREE.Vector3(0, 0.25, 0));
       let wasShielded = false;
@@ -1569,6 +1766,7 @@ export class CombatController {
           sourcePos: this.position,
           isAoE: false,
         });
+        if (res.killed) anyKilled = true;
         if (res.shielded) {
           wasShielded = true;
           this.spawnFloatingStatusText(numOrigin, 'SHIELDED', '#00f2ff');
@@ -1618,6 +1816,7 @@ export class CombatController {
                 sourcePos: currentOrigin,
                 isAoE: true,
               });
+              if (hopRes.killed) anyKilled = true;
               if (hopRes.shielded) {
                 this.spawnFloatingStatusText(hop.pos, 'SHIELDED', '#00f2ff');
               } else {
@@ -1653,8 +1852,9 @@ export class CombatController {
       }
     }
 
-    if (anyHit) {
+    if (anyTargetHit) {
       this.audio.playHit(anyCrit);
+      this.triggerHitMarker(anyKilled ? 'KILL' : anyCrit ? 'CRIT' : 'HIT');
     }
 
     if (this.ammoByItemId[wId] <= 0) {
@@ -1924,11 +2124,10 @@ export class CombatController {
     if (this.dashActiveTimer <= 0) {
       this.dashTiltTarget = 0;
     }
-    this.dashTiltCurrent = THREE.MathUtils.lerp(
-      this.dashTiltCurrent,
-      this.dashTiltTarget,
-      Math.min(1, dt * 16)
-    );
+    // Damped spring roll for directional Shift Dash
+    const tiltForce = (this.dashTiltTarget - this.dashTiltCurrent) * 260;
+    this._dashTiltVel = (this._dashTiltVel + tiltForce * dt) * Math.exp(-19 * dt);
+    this.dashTiltCurrent += this._dashTiltVel * dt;
 
     const desiredEye = this.isDowned ? 0.76 : EYE_HEIGHT;
     this._currentEyeHeight = THREE.MathUtils.lerp(
@@ -1953,7 +2152,7 @@ export class CombatController {
     const downedTilt = this.isDowned ? 0.08 : 0;
     this.camera.position.set(
       this.position.x + camBobX,
-      this.position.y + this._currentEyeHeight + camBobY,
+      this.position.y + this._currentEyeHeight + camBobY + this._landDipY * 0.45,
       this.position.z
     );
     this.camera.rotation.set(this.pitch, this.yaw, this.dashTiltCurrent + downedTilt, 'YXZ');
@@ -1975,10 +2174,37 @@ export class CombatController {
     if (this.weaponAnchor) {
       this.weaponAnchor.visible = !this.isDowned;
     }
-    this.recoilOffsetZ = THREE.MathUtils.lerp(this.recoilOffsetZ, 0, Math.min(1, dt * 18));
-    this.recoilPitch = THREE.MathUtils.lerp(this.recoilPitch, 0, Math.min(1, dt * 16));
-    this.swayX = THREE.MathUtils.lerp(this.swayX, 0, Math.min(1, dt * 12));
-    this.swayY = THREE.MathUtils.lerp(this.swayY, 0, Math.min(1, dt * 12));
+
+    // 1. Damped Hooke's-law spring physics for weapon recoil kickback, pitch, and roll
+    const recDamp = Math.exp(-23 * dt);
+    this._recoilVelZ = (this._recoilVelZ - this.recoilOffsetZ * 295 * dt) * recDamp;
+    this.recoilOffsetZ = THREE.MathUtils.clamp(this.recoilOffsetZ + this._recoilVelZ * dt, -0.025, 0.17);
+
+    this._recoilPitchVel = (this._recoilPitchVel - this.recoilPitch * 275 * dt) * recDamp;
+    this.recoilPitch = THREE.MathUtils.clamp(this.recoilPitch + this._recoilPitchVel * dt, -0.18, 0.32);
+
+    this._recoilRollVel = (this._recoilRollVel - this._recoilRoll * 260 * dt) * recDamp;
+    this._recoilRoll = THREE.MathUtils.clamp(this._recoilRoll + this._recoilRollVel * dt, -0.18, 0.18);
+
+    // 2. Rotational mouse sway inertia spring + strafe bank + landing suspension dip
+    this._swayTargetX = THREE.MathUtils.lerp(this._swayTargetX, 0, Math.min(1, dt * 14));
+    this._swayTargetY = THREE.MathUtils.lerp(this._swayTargetY, 0, Math.min(1, dt * 14));
+    const swayDamp = Math.exp(-20 * dt);
+    this._swayVelX = (this._swayVelX + (this._swayTargetX - this.swayX) * 215 * dt) * swayDamp;
+    this._swayVelY = (this._swayVelY + (this._swayTargetY - this.swayY) * 215 * dt) * swayDamp;
+    this.swayX = THREE.MathUtils.clamp(this.swayX + this._swayVelX * dt, -0.052, 0.052);
+    this.swayY = THREE.MathUtils.clamp(this.swayY + this._swayVelY * dt, -0.052, 0.052);
+
+    const landDamp = Math.exp(-18 * dt);
+    this._landDipVelY = (this._landDipVelY - this._landDipY * 210 * dt) * landDamp;
+    this._landDipY = THREE.MathUtils.clamp(this._landDipY + this._landDipVelY * dt, -0.075, 0.035);
+
+    const strafeInput = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
+    this._strafeRoll = THREE.MathUtils.lerp(
+      this._strafeRoll,
+      -strafeInput * 0.032,
+      Math.min(1, dt * 12)
+    );
 
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer -= dt;
@@ -2010,11 +2236,11 @@ export class CombatController {
     );
     this._vmFireImpulse = 0;
 
-    const dashOffsetZ = this.dashActiveTimer > 0 ? 0.045 : 0;
+    const dashOffsetZ = this.dashActiveTimer > 0 ? 0.048 : 0;
 
     this.weaponModelGroup.position.set(
       this.swayX + vmBobX,
-      this.swayY + vmBobY + idleBreath + reloadDipY,
+      this.swayY + vmBobY + idleBreath + reloadDipY + this._landDipY,
       this.recoilOffsetZ + dashOffsetZ
     );
 
@@ -2023,9 +2249,9 @@ export class CombatController {
       horizontalSpeed / (this.stats.moveSpeed * this.stats.sprintMultiplier)
     );
     this.weaponModelGroup.rotation.set(
-      this.recoilPitch - speedRatio * 0.03,
-      this.swayX * 0.8,
-      -this.dashTiltCurrent * 1.4 - reloadRoll
+      this.recoilPitch - speedRatio * 0.032 + this.swayY * 0.75 + this._landDipY * 0.6,
+      this.swayX * 1.15,
+      -this.dashTiltCurrent * 1.55 + this._strafeRoll + this._recoilRoll - reloadRoll
     );
   }
 
@@ -2045,6 +2271,9 @@ export class CombatController {
     }
     if (this.damageFlashTimer > 0) {
       this.damageFlashTimer = Math.max(0, this.damageFlashTimer - dt);
+    }
+    if (this.hitMarkerTimer > 0) {
+      this.hitMarkerTimer = Math.max(0, this.hitMarkerTimer - dt);
     }
     if (this.reviveGraceTimer > 0) {
       this.reviveGraceTimer = Math.max(0, this.reviveGraceTimer - dt);
@@ -2132,7 +2361,13 @@ export class CombatController {
       this.velocity.y -= GRAVITY * dt;
     }
 
+    const preMoveVelY = this.velocity.y;
+    const wasGroundedBefore = this.isGrounded;
     this._moveAndSlide(dt);
+    if (!wasGroundedBefore && this.isGrounded && preMoveVelY < -2.2) {
+      this._landDipVelY -= Math.min(0.95, Math.abs(preMoveVelY) * 0.085);
+    }
+    this._wasGrounded = this.isGrounded;
 
     // Local 3D 3.0m Co-op Revive Ring animation when DOWNED
     if (this.localReviveGroup) {
@@ -2237,6 +2472,10 @@ export class CombatController {
       isDowned: this.isDowned,
       reviveProgress: this.reviveProgress,
       damageFlashRatio: Math.min(1, this.damageFlashTimer / 0.24),
+      hitMarkerActive: this.hitMarkerTimer > 0.001,
+      hitMarkerType: this.hitMarkerType,
+      hitMarkerRatio:
+        this.hitMarkerMaxTimer > 0 ? Math.min(1, this.hitMarkerTimer / this.hitMarkerMaxTimer) : 0,
       weapon: this.weapon,
       ability: this.ability,
       ammo: curAmmo,
