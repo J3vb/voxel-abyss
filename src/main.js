@@ -24,6 +24,7 @@ import { CombatController } from './combat.js';
 import { EnemyManager } from './enemies.js';
 import { LootManager } from './loot.js';
 import { NetworkManager, sanitizeRoomCode } from './network.js';
+import { SettingsManager } from './settings.js';
 
 class VoxelAbyssApp {
   constructor() {
@@ -32,8 +33,49 @@ class VoxelAbyssApp {
     this.ui = {
       damageVignette: document.getElementById('damage-vignette'),
       overlay: document.getElementById('pointer-overlay'),
-      btnDeploy: document.getElementById('btn-deploy'),
       overlayStatus: document.getElementById('overlay-status-text'),
+      pauseTitle: document.getElementById('pause-title'),
+      btnPauseResume: document.getElementById('btn-pause-resume'),
+      btnPauseSettings: document.getElementById('btn-pause-settings'),
+      btnPauseMenu: document.getElementById('btn-pause-menu'),
+
+      // Main Menu (GAME_STATES.TITLE)
+      mainMenu: document.getElementById('main-menu'),
+      btnMenuSolo: document.getElementById('btn-menu-solo'),
+      btnMenuHost: document.getElementById('btn-menu-host'),
+      btnMenuJoin: document.getElementById('btn-menu-join'),
+      btnMenuSettings: document.getElementById('btn-menu-settings'),
+      btnMenuControls: document.getElementById('btn-menu-controls'),
+      menuHostPanel: document.getElementById('menu-host-panel'),
+      menuHostCallsign: document.getElementById('menu-host-callsign'),
+      menuHostStatus: document.getElementById('menu-host-status'),
+      menuHostRoom: document.getElementById('menu-host-room'),
+      menuHostCode: document.getElementById('menu-host-code'),
+      btnMenuCopyCode: document.getElementById('btn-menu-copy-code'),
+      btnMenuCopyLink: document.getElementById('btn-menu-copy-link'),
+      btnMenuHostEnter: document.getElementById('btn-menu-host-enter'),
+      btnMenuHostCancel: document.getElementById('btn-menu-host-cancel'),
+      menuJoinPanel: document.getElementById('menu-join-panel'),
+      menuJoinCallsign: document.getElementById('menu-join-callsign'),
+      menuJoinCode: document.getElementById('menu-join-code'),
+      btnMenuConnect: document.getElementById('btn-menu-connect'),
+      menuJoinStatus: document.getElementById('menu-join-status'),
+      btnMenuJoinEnter: document.getElementById('btn-menu-join-enter'),
+      btnMenuJoinCancel: document.getElementById('btn-menu-join-cancel'),
+      menuControlsPanel: document.getElementById('menu-controls-panel'),
+
+      // Settings Modal
+      settingsModal: document.getElementById('settings-modal'),
+      btnCloseSettings: document.getElementById('btn-close-settings'),
+      setSensitivity: document.getElementById('set-sensitivity'),
+      setSensitivityVal: document.getElementById('set-sensitivity-val'),
+      setFov: document.getElementById('set-fov'),
+      setFovVal: document.getElementById('set-fov-val'),
+      setVolume: document.getElementById('set-volume'),
+      setVolumeVal: document.getElementById('set-volume-val'),
+      setQualityHint: document.getElementById('set-quality-hint'),
+      qualityButtons: Array.from(document.querySelectorAll('#settings-modal .quality-btn')),
+      btnSettingsReset: document.getElementById('btn-settings-reset'),
 
       // Armory Modal
       armoryModal: document.getElementById('armory-modal'),
@@ -185,6 +227,11 @@ class VoxelAbyssApp {
     });
     this._bindNetworkCallbacks();
 
+    // Persistent player settings (applied before the first room loads so LOW quality never recompiles mid-run)
+    this.settings = new SettingsManager();
+    this._applySettings(this.settings.get(), null);
+    this.settings.onChange((values, changed) => this._applySettings(values, changed));
+
     // Player defeat handler -> queue Run Summary transition cleanly outside enemy tick loops
     this._pendingPlayerDefeat = false;
     this.combat.onPlayerDefeated = () => {
@@ -198,7 +245,10 @@ class VoxelAbyssApp {
     this._currentRoomDraftChoices = null;
     this.biomeIndex = 0;
     this.isPointerLocked = false;
-    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | 'COOP' | null
+    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | 'COOP' | 'SETTINGS' | null
+    this.mainMenuOpen = false;
+    this._titleOrbitTime = 0;
+    this._menuConfirmArmed = false;
     this.stashFilter = 'ALL';
     this.activeInteractable = null;
     this._lastRenderedLootId = null;
@@ -209,7 +259,7 @@ class VoxelAbyssApp {
       this._renderActiveBlessingsHud();
     });
 
-    // Start in Nexus Station Hub by default (supports ?room=XXXX invite links + ?depth=N & ?forge=1 QA params)
+    // Boot into the Main Menu over the live Nexus Hub scene (?depth=N & ?forge=1 QA params skip the menu)
     const params = new URLSearchParams(window.location.search);
     const urlRoom = sanitizeRoomCode(params.get('room') || '');
     const urlDepth = parseInt(params.get('depth') || '0', 10);
@@ -225,6 +275,7 @@ class VoxelAbyssApp {
         }
       }
     } else {
+      this.mainMenuOpen = true;
       this.enterHub(false);
     }
 
@@ -244,13 +295,24 @@ class VoxelAbyssApp {
     this._refreshCoopUi();
     this._bindEvents();
 
-    // Auto-fill and surface Squad Co-op modal if player opened a ?room=XXXX invite link
+    if (this.mainMenuOpen) {
+      this.openMainMenu();
+    } else {
+      this.ui.mainMenu.classList.remove('visible');
+      document.body.classList.remove('on-title');
+      this._showPauseMenu('CLICK TO PLAY');
+    }
+
+    // ?room=XXXX invite link: open the Join panel with the code filled in
     if (urlRoom.length === 4) {
-      if (this.ui.coopJoinCodeInput) {
-        this.ui.coopJoinCodeInput.value = urlRoom;
-      }
-      this.openModal('COOP');
-      this.showToast(`INVITE CODE [${urlRoom}] PRE-FILLED — CLICK JOIN SQUAD!`, 4.0);
+      if (this.ui.coopJoinCodeInput) this.ui.coopJoinCodeInput.value = urlRoom;
+      this.ui.menuJoinCode.value = urlRoom;
+      this._showMenuPanel('JOIN');
+      this._setMenuStatus(
+        this.ui.menuJoinStatus,
+        `Invite code ${urlRoom} filled in. Press CONNECT.`,
+        'ok'
+      );
     }
 
     this._updateHud();
@@ -273,7 +335,12 @@ class VoxelAbyssApp {
       if (this.activeModal && this.activeModal !== 'SUMMARY') {
         this.closeModal(false);
       }
+      const wasOnMenu = this.mainMenuOpen;
+      if (wasOnMenu) this.closeMainMenu();
       this.startOrAdvanceDungeon(roomDesc.depth || 1, isNewRun, roomDesc);
+      if (wasOnMenu && !this.isPointerLocked) {
+        this._showPauseMenu('YOUR SQUAD LAUNCHED A DELVE — CLICK TO PLAY');
+      }
     };
 
     this.network.onRemoteReturnHub = (summaryOutcome) => {
@@ -388,7 +455,7 @@ class VoxelAbyssApp {
     this.biomeIndex = 0;
 
     const biome = this.world.loadHub('NEXUS_HUB');
-    this.setGameState(GAME_STATES.HUB);
+    this.setGameState(this.mainMenuOpen ? GAME_STATES.TITLE : GAME_STATES.HUB);
 
     document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
     this.ui.biomeName.textContent = 'NEXUS STATION // OBSERVATORY';
@@ -407,9 +474,8 @@ class VoxelAbyssApp {
     this._renderActiveBlessingsHud();
     this._refreshCoopUi();
 
-    if (!this.isPointerLocked && !this.activeModal && this.ui.overlay) {
-      this.ui.overlayStatus.textContent = 'CLICK TO DEPLOY INTO NEXUS';
-      this.ui.overlay.classList.add('visible');
+    if (!this.isPointerLocked && !this.activeModal) {
+      this._showPauseMenu('CLICK TO PLAY');
     }
 
     this._updateHud();
@@ -671,7 +737,7 @@ class VoxelAbyssApp {
 
   requestPlay() {
     this.audio.ensureContext();
-    if (this.activeModal) return;
+    if (this.activeModal || this.mainMenuOpen) return;
 
     if (!this.isPointerLocked && this.canvas.requestPointerLock) {
       try {
@@ -691,6 +757,7 @@ class VoxelAbyssApp {
     this.ui.blessingModal.classList.add('hidden');
     this.ui.summaryModal.classList.add('hidden');
     if (this.ui.coopModal) this.ui.coopModal.classList.add('hidden');
+    this.ui.settingsModal.classList.add('hidden');
   }
 
   openModal(modalType) {
@@ -717,6 +784,9 @@ class VoxelAbyssApp {
     } else if (modalType === 'COOP' && this.ui.coopModal) {
       this._refreshCoopUi();
       this.ui.coopModal.classList.remove('hidden');
+    } else if (modalType === 'SETTINGS') {
+      this._renderSettingsModal();
+      this.ui.settingsModal.classList.remove('hidden');
     }
 
     this.audio.playInteract();
@@ -726,9 +796,17 @@ class VoxelAbyssApp {
     if (!this.activeModal) return;
     const wasSummary = this.activeModal === 'SUMMARY';
     const wasDraft = this.activeModal === 'DRAFT';
+    const wasSettings = this.activeModal === 'SETTINGS';
     this.activeModal = null;
 
     this._hideAllModals();
+
+    // Settings goes back to wherever it was opened from (Main Menu or Pause Menu), never re-locks
+    if (wasSettings) {
+      this.audio.playInteract();
+      if (!this.mainMenuOpen) this._showPauseMenu();
+      return;
+    }
 
     if (wasSummary) {
       if (this.network && this.network.isHost()) {
@@ -744,15 +822,400 @@ class VoxelAbyssApp {
     if (reLockPointer) {
       this.requestPlay();
       setTimeout(() => {
-        if (!this.isPointerLocked && !this.activeModal) {
-          this.ui.overlayStatus.textContent = 'CLICK TO RESUME POINTER LOCK';
-          this.ui.overlay.classList.add('visible');
-        }
+        if (!this.isPointerLocked && !this.activeModal) this._showPauseMenu();
       }, 80);
     } else {
-      this.ui.overlayStatus.textContent = 'CLICK TO RESUME POINTER LOCK';
-      this.ui.overlay.classList.add('visible');
+      this._showPauseMenu();
     }
+  }
+
+  // ==========================================================================
+  // Main Menu (GAME_STATES.TITLE), Pause Menu & Settings
+  // ==========================================================================
+
+  openMainMenu() {
+    this.mainMenuOpen = true;
+    this._menuConfirmArmed = false;
+    this.combat.clearInputs();
+    if (document.pointerLockElement) document.exitPointerLock();
+    this.ui.overlay.classList.remove('visible');
+    this.ui.mainMenu.classList.add('visible');
+    document.body.classList.add('on-title');
+    if (this.combat.weaponAnchor) this.combat.weaponAnchor.visible = false;
+    if (this.gameState === GAME_STATES.HUB) this.setGameState(GAME_STATES.TITLE);
+    this.ui.menuHostCallsign.value = this.network.localName;
+    this.ui.menuJoinCallsign.value = this.network.localName;
+    this._showMenuPanel(null);
+    this._refreshMenuCoopUi();
+  }
+
+  closeMainMenu() {
+    if (!this.mainMenuOpen) return;
+    this.mainMenuOpen = false;
+    this.ui.mainMenu.classList.remove('visible');
+    document.body.classList.remove('on-title');
+    if (this.combat.weaponAnchor) this.combat.weaponAnchor.visible = true;
+    if (this.gameState === GAME_STATES.TITLE) this.setGameState(GAME_STATES.HUB);
+    this._refreshCoopUi();
+  }
+
+  /**
+   * Leaves the Main Menu into Nexus Station and grabs PointerLock (needs a fresh click, so this
+   * always runs straight from a button press).
+   */
+  enterNexusFromMenu() {
+    this.audio.ensureContext();
+    this.closeMainMenu();
+    if (this.gameState === GAME_STATES.HUB) {
+      const spawnOffsetX = this.network.getSpawnOffsetForSlot();
+      this.combat.resetSpawn(spawnOffsetX, 0.05, 13.5, 0);
+    }
+    this.audio.playDash();
+    this.requestPlay();
+    setTimeout(() => {
+      if (!this.isPointerLocked && !this.activeModal && !this.mainMenuOpen) {
+        this._showPauseMenu('CLICK TO PLAY');
+      }
+    }, 150);
+  }
+
+  /**
+   * Abandons the current run (loot collected so far is banked), leaves any co-op session
+   * and goes back to the Main Menu. Asks for a second click when something would be lost.
+   */
+  returnToMainMenu() {
+    const inRun =
+      this.gameState === GAME_STATES.COMBAT || this.gameState === GAME_STATES.DRAFT;
+    const inSquad = this.network.isActiveSession();
+    if ((inRun || inSquad) && !this._menuConfirmArmed) {
+      this._menuConfirmArmed = true;
+      this.ui.btnPauseMenu.classList.add('confirm');
+      this.ui.btnPauseMenu.textContent = inRun
+        ? 'END RUN? CLICK AGAIN (LOOT IS KEPT)'
+        : 'LEAVE SQUAD? CLICK AGAIN';
+      this.audio.playInteract();
+      return;
+    }
+    this._resetPauseConfirm();
+    if (inSquad) this.network.leaveSession();
+    if (inRun) {
+      this.combat.clearActiveEffects();
+      this.loot.bankAndFinalizeRun('RUN ENDED FROM MENU');
+      this._refreshCurrencyHud();
+    }
+    if (this.activeModal) {
+      this.activeModal = null;
+      this._hideAllModals();
+    }
+    this.mainMenuOpen = true;
+    this.enterHub(false);
+    this.openMainMenu();
+    this.audio.playInteract();
+  }
+
+  _resetPauseConfirm() {
+    this._menuConfirmArmed = false;
+    this.ui.btnPauseMenu.classList.remove('confirm');
+    this.ui.btnPauseMenu.textContent = 'RETURN TO MAIN MENU';
+  }
+
+  _showPauseMenu(statusText = null) {
+    if (this.mainMenuOpen) return;
+    this._resetPauseConfirm();
+    const liveSquad = this.network.isActiveSession() && this.network.getSquadSize() >= 2;
+    this.ui.pauseTitle.textContent = liveSquad ? 'MENU' : 'PAUSED';
+    this.ui.overlayStatus.textContent =
+      statusText ||
+      (liveSquad ? 'YOUR SQUAD IS STILL PLAYING — CLICK TO RESUME' : 'CLICK TO RESUME');
+    this.ui.overlay.classList.add('visible');
+  }
+
+  /**
+   * Shows one Main Menu sub-panel: 'HOST' | 'JOIN' | 'CONTROLS' | null (none).
+   */
+  _showMenuPanel(which) {
+    this._menuPanel = which;
+    this.ui.menuHostPanel.classList.toggle('is-collapsed', which !== 'HOST');
+    this.ui.menuJoinPanel.classList.toggle('is-collapsed', which !== 'JOIN');
+    this.ui.menuControlsPanel.classList.toggle('is-collapsed', which !== 'CONTROLS');
+    this.ui.btnMenuHost.classList.toggle('active', which === 'HOST');
+    this.ui.btnMenuJoin.classList.toggle('active', which === 'JOIN');
+    this.ui.btnMenuControls.classList.toggle('active', which === 'CONTROLS');
+    this.ui.btnMenuHost.setAttribute('aria-expanded', String(which === 'HOST'));
+    this.ui.btnMenuJoin.setAttribute('aria-expanded', String(which === 'JOIN'));
+    this.ui.btnMenuControls.setAttribute('aria-expanded', String(which === 'CONTROLS'));
+    this._refreshMenuCoopUi();
+  }
+
+  _setMenuStatus(el, text, kind = '') {
+    el.textContent = text;
+    el.classList.remove('ok', 'error', 'busy');
+    if (kind) el.classList.add(kind);
+  }
+
+  async _menuHost() {
+    this._showMenuPanel('HOST');
+    if (this.network.isHost() || this.network.status === 'CONNECTING') return;
+    this._setMenuStatus(this.ui.menuHostStatus, 'Creating room...', 'busy');
+    const res = await this.network.hostSession(this.ui.menuHostCallsign.value);
+    this.ui.menuHostCallsign.value = this.network.localName;
+    if (res.ok) {
+      this.audio.playHit(true);
+      this._setMenuStatus(
+        this.ui.menuHostStatus,
+        'Room ready. Share the code, then enter Nexus Station.',
+        'ok'
+      );
+    } else {
+      this._setMenuStatus(
+        this.ui.menuHostStatus,
+        `${res.reason || 'Could not create room'}. Press HOST MULTIPLAYER to retry.`,
+        'error'
+      );
+    }
+    this._refreshMenuCoopUi();
+  }
+
+  async _menuJoin() {
+    const code = sanitizeRoomCode(this.ui.menuJoinCode.value);
+    this.ui.menuJoinCode.value = code;
+    if (code.length !== 4) {
+      this._setMenuStatus(this.ui.menuJoinStatus, 'Room codes are 4 characters.', 'error');
+      return;
+    }
+    if (this.network.status === 'CONNECTING') return;
+    this._setMenuStatus(this.ui.menuJoinStatus, `Connecting to ${code}...`, 'busy');
+    this.ui.btnMenuConnect.disabled = true;
+    const res = await this.network.joinSession(code, this.ui.menuJoinCallsign.value);
+    this.ui.btnMenuConnect.disabled = false;
+    this.ui.menuJoinCallsign.value = this.network.localName;
+    if (res.ok) {
+      this.audio.playHit(true);
+      this._setMenuStatus(
+        this.ui.menuJoinStatus,
+        `Connected to room ${res.roomCode || code}. Enter when ready.`,
+        'ok'
+      );
+    } else {
+      this._setMenuStatus(
+        this.ui.menuJoinStatus,
+        `${res.reason || 'Could not connect'}. Check the code and try again.`,
+        'error'
+      );
+    }
+    this._refreshMenuCoopUi();
+  }
+
+  async _copyText(text, okToast) {
+    let copied = false;
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        copied = true;
+      } catch (_) {
+        copied = false;
+      }
+    }
+    if (!copied) {
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text;
+        ta.style.position = 'fixed';
+        ta.style.opacity = '0';
+        document.body.appendChild(ta);
+        ta.select();
+        copied = document.execCommand('copy');
+        document.body.removeChild(ta);
+      } catch (_) {
+        copied = false;
+      }
+    }
+    this.audio.playInteract();
+    return copied;
+  }
+
+  _refreshMenuCoopUi() {
+    if (!this.ui.mainMenu || !this.network) return;
+    const isHost = this.network.isHost();
+    const isClient = this.network.isClient();
+    const code = this.network.roomCode;
+    const squad = this.network.getSquadSize();
+
+    this.ui.menuHostRoom.classList.toggle('is-collapsed', !(isHost && code));
+    this.ui.menuHostCode.textContent = code || '----';
+    this.ui.btnMenuHostEnter.disabled = !isHost;
+    this.ui.btnMenuHostEnter.textContent = isHost
+      ? `ENTER NEXUS STATION (${squad}/4)`
+      : 'ENTER NEXUS STATION';
+    this.ui.btnMenuJoinEnter.classList.toggle('is-collapsed', !isClient);
+    this.ui.btnMenuConnect.disabled = this.network.status === 'CONNECTING';
+
+    if (this._menuPanel === 'HOST' && !isHost && this.network.status !== 'CONNECTING') {
+      if (this.ui.menuHostStatus.classList.contains('ok')) {
+        this._setMenuStatus(this.ui.menuHostStatus, 'Room closed. Press HOST MULTIPLAYER to open a new one.', 'error');
+      }
+    }
+    if (this._menuPanel === 'JOIN' && !isClient && this.ui.menuJoinStatus.classList.contains('ok') && this.network.status !== 'CONNECTING' && this._lastMenuClientState) {
+      this._setMenuStatus(this.ui.menuJoinStatus, 'Disconnected from host.', 'error');
+    }
+    this._lastMenuClientState = isClient;
+  }
+
+  _applySettings(values, changedKeys) {
+    const all = !changedKeys;
+    const has = (k) => all || changedKeys.includes(k);
+    if (has('mouseSensitivity')) this.combat.setMouseSensitivity(values.mouseSensitivity);
+    if (has('fov')) this.combat.setBaseFov(values.fov);
+    if (has('masterVolume')) this.audio.setMasterVolume(values.masterVolume);
+    if (has('graphicsQuality')) this.world.setGraphicsQuality(values.graphicsQuality);
+    if (this.activeModal === 'SETTINGS') this._renderSettingsModal();
+  }
+
+  _renderSettingsModal() {
+    const v = this.settings.get();
+    this.ui.setSensitivity.value = String(v.mouseSensitivity);
+    this.ui.setSensitivityVal.textContent = v.mouseSensitivity.toFixed(2);
+    this.ui.setFov.value = String(v.fov);
+    this.ui.setFovVal.textContent = `${v.fov}°`;
+    const volPct = Math.round(v.masterVolume * 100);
+    this.ui.setVolume.value = String(volPct);
+    this.ui.setVolumeVal.textContent = `${volPct}%`;
+    for (const btn of this.ui.qualityButtons) {
+      const on = btn.dataset.quality === v.graphicsQuality;
+      btn.classList.toggle('active', on);
+      btn.setAttribute('aria-checked', String(on));
+    }
+    this.ui.setQualityHint.textContent =
+      v.graphicsQuality === 'HIGH' ? 'Bloom + shadows' : 'Faster';
+  }
+
+  _bindMenuEvents() {
+    const syncCallsign = (input) => {
+      input.value = this.network.setLocalCallsign(input.value);
+      this.ui.menuHostCallsign.value = input.value;
+      this.ui.menuJoinCallsign.value = input.value;
+      if (this.ui.coopCallsignInput) this.ui.coopCallsignInput.value = input.value;
+    };
+    this.ui.menuHostCallsign.addEventListener('change', () => syncCallsign(this.ui.menuHostCallsign));
+    this.ui.menuJoinCallsign.addEventListener('change', () => syncCallsign(this.ui.menuJoinCallsign));
+
+    this.ui.btnMenuSolo.addEventListener('click', () => {
+      if (this.network.isActiveSession()) this.network.leaveSession(true);
+      this.enterNexusFromMenu();
+    });
+    this.ui.btnMenuHost.addEventListener('click', () => {
+      this.audio.ensureContext();
+      this.audio.playInteract();
+      this._menuHost();
+    });
+    this.ui.btnMenuJoin.addEventListener('click', () => {
+      this.audio.ensureContext();
+      this.audio.playInteract();
+      this._showMenuPanel(this._menuPanel === 'JOIN' ? null : 'JOIN');
+      if (this._menuPanel === 'JOIN') this.ui.menuJoinCode.focus();
+    });
+    this.ui.btnMenuControls.addEventListener('click', () => {
+      this.audio.ensureContext();
+      this.audio.playInteract();
+      this._showMenuPanel(this._menuPanel === 'CONTROLS' ? null : 'CONTROLS');
+    });
+    this.ui.btnMenuSettings.addEventListener('click', () => {
+      this.audio.ensureContext();
+      this.openModal('SETTINGS');
+    });
+
+    this.ui.btnMenuCopyCode.addEventListener('click', async () => {
+      if (!this.network.roomCode) return;
+      const ok = await this._copyText(this.network.roomCode);
+      this._setMenuStatus(
+        this.ui.menuHostStatus,
+        ok ? `Code ${this.network.roomCode} copied.` : `Code: ${this.network.roomCode}`,
+        'ok'
+      );
+    });
+    this.ui.btnMenuCopyLink.addEventListener('click', async () => {
+      const url = this.network.getInviteUrl();
+      if (!url) return;
+      const ok = await this._copyText(url);
+      this._setMenuStatus(
+        this.ui.menuHostStatus,
+        ok ? 'Invite link copied.' : `Invite link: ${url}`,
+        'ok'
+      );
+    });
+    this.ui.btnMenuHostEnter.addEventListener('click', () => this.enterNexusFromMenu());
+    this.ui.btnMenuHostCancel.addEventListener('click', () => {
+      if (this.network.isHost()) this.network.leaveSession();
+      this._setMenuStatus(this.ui.menuHostStatus, '', '');
+      this._showMenuPanel(null);
+    });
+
+    this.ui.menuJoinCode.addEventListener('input', () => {
+      const pos = this.ui.menuJoinCode.selectionStart;
+      this.ui.menuJoinCode.value = this.ui.menuJoinCode.value.toUpperCase();
+      this.ui.menuJoinCode.setSelectionRange(pos, pos);
+    });
+    this.ui.menuJoinCode.addEventListener('keydown', (e) => {
+      if (e.code === 'Enter' || e.code === 'NumpadEnter') {
+        e.preventDefault();
+        this._menuJoin();
+      }
+    });
+    this.ui.btnMenuConnect.addEventListener('click', () => this._menuJoin());
+    this.ui.btnMenuJoinEnter.addEventListener('click', () => this.enterNexusFromMenu());
+    this.ui.btnMenuJoinCancel.addEventListener('click', () => {
+      if (this.network.isClient()) this.network.leaveSession();
+      this._setMenuStatus(this.ui.menuJoinStatus, 'Enter the 4-character code from your host.', '');
+      this._showMenuPanel(null);
+    });
+
+    // Pause menu
+    this.ui.btnPauseResume.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.requestPlay();
+      setTimeout(() => {
+        if (!this.isPointerLocked && !this.activeModal && !this.mainMenuOpen) {
+          this._showPauseMenu('BROWSER BLOCKED THE MOUSE LOCK — CLICK RESUME AGAIN');
+        }
+      }, 250);
+    });
+    this.ui.btnPauseSettings.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.openModal('SETTINGS');
+    });
+    this.ui.btnPauseMenu.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.returnToMainMenu();
+    });
+
+    // Settings modal
+    this.ui.btnCloseSettings.addEventListener('click', () => this.closeModal(false));
+    this.ui.settingsModal.addEventListener('click', (e) => {
+      if (e.target === this.ui.settingsModal) this.closeModal(false);
+    });
+    this.ui.setSensitivity.addEventListener('input', () => {
+      this.settings.update({ mouseSensitivity: parseFloat(this.ui.setSensitivity.value) });
+    });
+    this.ui.setFov.addEventListener('input', () => {
+      this.settings.update({ fov: parseInt(this.ui.setFov.value, 10) });
+    });
+    this.ui.setVolume.addEventListener('input', () => {
+      this.settings.update({ masterVolume: parseInt(this.ui.setVolume.value, 10) / 100 });
+    });
+    this.ui.setVolume.addEventListener('change', () => {
+      this.audio.ensureContext();
+      this.audio.playInteract();
+    });
+    for (const btn of this.ui.qualityButtons) {
+      btn.addEventListener('click', () => {
+        this.settings.update({ graphicsQuality: btn.dataset.quality });
+        this.audio.playInteract();
+      });
+    }
+    this.ui.btnSettingsReset.addEventListener('click', () => {
+      this.settings.reset();
+      this.audio.playInteract();
+    });
   }
 
   /**
@@ -760,6 +1223,7 @@ class VoxelAbyssApp {
    */
   _refreshCoopUi() {
     if (!this.network) return;
+    this._refreshMenuCoopUi();
     const active = this.network.isActiveSession();
     const squadSize = this.network.getSquadSize();
     const code = this.network.roomCode;
@@ -1005,10 +1469,7 @@ class VoxelAbyssApp {
     // Re-lock PointerLock smoothly on card selection
     this.requestPlay();
     setTimeout(() => {
-      if (!this.isPointerLocked && !this.activeModal) {
-        this.ui.overlayStatus.textContent = 'CLICK TO RESUME POINTER LOCK';
-        this.ui.overlay.classList.add('visible');
-      }
+      if (!this.isPointerLocked && !this.activeModal) this._showPauseMenu();
     }, 90);
     void fromClick;
   }
@@ -1247,14 +1708,7 @@ class VoxelAbyssApp {
   }
 
   _bindEvents() {
-    this.ui.btnDeploy.addEventListener('click', () => this.requestPlay());
-    const btnOverlayCoop = document.getElementById('btn-overlay-coop');
-    if (btnOverlayCoop) {
-      btnOverlayCoop.addEventListener('click', (e) => {
-        e.stopPropagation();
-        this.openModal('COOP');
-      });
-    }
+    this._bindMenuEvents();
     this.ui.overlay.addEventListener('click', (e) => {
       if (e.target === this.ui.overlay) this.requestPlay();
     });
@@ -1412,12 +1866,11 @@ class VoxelAbyssApp {
       if (this.isPointerLocked) {
         this._pointerLockEngageTime = performance.now();
         this.ui.overlay.classList.remove('visible');
+        this._resetPauseConfirm();
       } else {
         this.combat.clearInputs();
-        if (!this.activeModal) {
-          this.ui.overlayStatus.textContent = 'LINK PAUSED — CLICK TO RESUME POINTER LOCK';
-          this.ui.overlay.classList.add('visible');
-        }
+        this.combat.setPrimaryFire(false);
+        if (!this.activeModal && !this.mainMenuOpen) this._showPauseMenu();
       }
     });
 
@@ -1481,6 +1934,9 @@ class VoxelAbyssApp {
         return;
       }
 
+      // Main Menu and Pause Menu: no gameplay keys (typing in menu inputs, E/F/C never open modals behind it)
+      if (this.mainMenuOpen || !this.isPointerLocked) return;
+
       if (
         e.repeat &&
         (e.code === 'KeyB' ||
@@ -1522,8 +1978,6 @@ class VoxelAbyssApp {
         this._handleInteract();
         return;
       }
-
-      if (!this.isPointerLocked) return;
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -1878,6 +2332,14 @@ class VoxelAbyssApp {
       }
     }
 
+    if (this.mainMenuOpen && this.gameState === GAME_STATES.TITLE) {
+      this._updateTitleCamera(dt);
+      if (this.network) this.network.update(dt, this.world.elapsed);
+      this.world.update(dt);
+      if (shouldRender) this.world.render();
+      return;
+    }
+
     const canControl =
       shouldRender && this.isPointerLocked && !this.activeModal && !this._pendingPlayerDefeat;
     this.combat.update(dt, canControl);
@@ -1925,6 +2387,26 @@ class VoxelAbyssApp {
     this._updateHud();
     if (shouldRender) {
       this.world.render();
+    }
+  }
+
+  /**
+   * Slow cinematic orbit around the Nexus Hub behind the Main Menu.
+   */
+  _updateTitleCamera(dt) {
+    this._titleOrbitTime += dt;
+    const t = this._titleOrbitTime * 0.05 + 0.6;
+    const cam = this.world.camera;
+    const radius = 15.5;
+    cam.position.set(
+      Math.sin(t) * radius,
+      5.2 + Math.sin(this._titleOrbitTime * 0.21) * 0.6,
+      Math.cos(t) * radius
+    );
+    cam.lookAt(0, 3.4, -2);
+    if (Math.abs(cam.fov - this.combat.baseFov) > 0.01) {
+      cam.fov = this.combat.baseFov;
+      cam.updateProjectionMatrix();
     }
   }
 

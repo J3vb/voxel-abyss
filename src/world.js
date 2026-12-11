@@ -108,7 +108,9 @@ export class VoxelWorld {
       antialias: true,
       powerPreference: 'high-performance',
     });
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.graphicsQuality = 'HIGH';
+    this._maxPixelRatio = 2;
+    const dpr = Math.min(window.devicePixelRatio || 1, this._maxPixelRatio);
     this.renderer.setPixelRatio(dpr);
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -224,10 +226,39 @@ export class VoxelWorld {
     window.addEventListener('resize', () => this.onResize());
   }
 
+  /**
+   * 'HIGH': calibrated bloom, 2048 sun shadows, up to 2x pixel ratio.
+   * 'LOW': bloom pass off, sun shadows off, 1x pixel ratio (for weak GPUs / itch.io iframes).
+   * Light count never changes. Toggling castShadow does change the shader variant, so this
+   * re-runs _prewarmRoom() to compile the new variants right away (call it from a menu, not mid-fight).
+   */
+  setGraphicsQuality(quality = 'HIGH') {
+    const q = quality === 'LOW' ? 'LOW' : 'HIGH';
+    const changed = q !== this.graphicsQuality;
+    this.graphicsQuality = q;
+    const isHigh = q === 'HIGH';
+
+    this.bloomPass.enabled = isHigh;
+    this._maxPixelRatio = isHigh ? 2 : 1;
+
+    const wantShadows = isHigh;
+    if (this.dirLight.castShadow !== wantShadows) {
+      this.dirLight.castShadow = wantShadows;
+      if (this.dirLight.shadow.map) {
+        this.dirLight.shadow.map.dispose();
+        this.dirLight.shadow.map = null;
+      }
+    }
+
+    this.onResize();
+    if (changed) this._prewarmRoom();
+    return q;
+  }
+
   onResize() {
     const w = window.innerWidth;
     const h = window.innerHeight;
-    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const dpr = Math.min(window.devicePixelRatio || 1, this._maxPixelRatio || 2);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(dpr);

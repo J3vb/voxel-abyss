@@ -42,7 +42,8 @@ voxel-abyss/
 │   └── rules/
 │       └── project-rules.md         # Antigravity always-on workspace rule mirror
 └── src/
-    ├── config.js                    # Core frozen constants: GAME_STATES, BIOMES, scaling, room templates & spawn tables
+    ├── config.js                    # Core frozen constants: GAME_STATES, BIOMES, scaling, room templates, spawn tables & DEFAULT_SETTINGS
+    ├── settings.js                  # Persistent player settings (sensitivity, FOV, volume, quality) in localStorage
     ├── textures.js                  # Procedural HTML5 <canvas> pixel-art diffuse + emissive + bump CanvasTextures
     ├── audio.js                     # Zero-dependency Web Audio API procedural sound synthesizer
     ├── gear.js                      # Persistent PlayerProfile (localStorage), procedural gear & Cyber-Augments
@@ -60,7 +61,7 @@ voxel-abyss/
 ### Module-by-Module Dependency & Export Matrix
 
 #### `index.html`
-- **Role**: Declares the CDN `importmap` (`three@0.187.0`, `three/addons/`, and `peerjs@1.5.5`), Google Fonts (`Chakra Petch`, `JetBrains Mono`), `#game-canvas`, `#damage-vignette`, `#pointer-overlay`, 5 modals (`#armory-modal`, `#augment-modal`, `#blessing-modal`, `#summary-modal`, `#coop-modal`), `#hud` (including `#hud-coop-pill`, `#hud-squad-roster`, `#hud-revive-banner`, and `#hud-draft-wait-banner`), and loads `./src/main.js`.
+- **Role**: Declares the CDN `importmap` (`three@0.187.0`, `three/addons/`, and `peerjs@1.5.5`), Google Fonts (`Chakra Petch`, `JetBrains Mono`), `#game-canvas`, `#damage-vignette`, `#main-menu` (Title screen: `#btn-menu-solo`, `#btn-menu-host`, `#btn-menu-join`, `#btn-menu-settings`, `#btn-menu-controls` + `#menu-host-panel`, `#menu-join-panel`, `#menu-controls-panel`), `#pointer-overlay` (Pause menu: `#btn-pause-resume`, `#btn-pause-settings`, `#btn-pause-menu`), 6 modals (`#armory-modal`, `#augment-modal`, `#blessing-modal`, `#summary-modal`, `#coop-modal`, `#settings-modal`), `#hud` (including `#hud-coop-pill`, `#hud-squad-roster`, `#hud-revive-banner`, and `#hud-draft-wait-banner`), and loads `./src/main.js`.
 - **Dependencies**: `./style.css`, `./src/main.js`, CDN `three@0.187.0`, CDN `peerjs@1.5.5`.
 
 #### `style.css`
@@ -81,6 +82,17 @@ voxel-abyss/
   - `ELITE_AFFIXES` (`SHIELDED`, `HASTED`, `VOLATILE`, `BULWARK`), `ELITE_AFFIX_IDS`
   - `ROOM_TEMPLATES` (`CENTRAL_CORE`, `TWIN_CATWALKS`, `PILLAR_LABYRINTH`, `SUNKEN_ARENA`, `TIERED_FORTRESS`), `ROOM_TEMPLATE_LABELS`
   - `BIOME_SPAWN_TABLES` (`DATA_VAULT`, `ALIEN_SANCTUM`, `SLAG_FOUNDRY`, `REACTOR_CORE`)
+  - `SETTINGS_STORAGE_KEY` (`'voxel_abyss_settings_v1'`), `SETTINGS_LIMITS`, `GRAPHICS_QUALITY_LEVELS` (`['HIGH', 'LOW']`), `DEFAULT_SETTINGS` (`{ mouseSensitivity: 1.0, fov: 76, masterVolume: 0.8, graphicsQuality: 'HIGH' }`)
+
+#### `src/settings.js`
+- **Role**: Loads, clamps, saves and broadcasts player settings. Broken JSON or blocked storage (sandboxed iframes) falls back to `DEFAULT_SETTINGS` without throwing.
+- **Imports**: `./config.js`
+- **Public Exports**:
+  - `sanitizeSettings(raw)` -> clamped `PlayerSettings`
+  - `class SettingsManager`
+    - `get()` -> copy of `PlayerSettings`
+    - `update(partial)` -> saves and calls listeners with `(values, changedKeys)`
+    - `reset()`, `onChange(fn)` -> unsubscribe function
 
 #### `src/textures.js`
 - **Role**: Procedural pixel-art `<canvas>` texture generator returning `{ map, emissiveMap, bumpMap }` triples (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse).
@@ -98,6 +110,7 @@ voxel-abyss/
 - **Public Exports**:
   - `class ProceduralAudio`
     - `ensureContext()`
+    - `setMasterVolume(volume = 0.8)` — `0..1`; master gain = `0.45 * volume` (0.8 = original mix). Safe before the context exists.
     - `playShoot(type = 'pulse')` — `'pulse' | 'scatter' | 'rail'` (also accepts weapon/archetype IDs via substring match)
     - `playHit(isCrit = false)`
     - `playDash()`, `playJump()`, `playStep()`, `playInteract()`
@@ -159,6 +172,7 @@ voxel-abyss/
   - `getBiomeKeyForDepth(depth = 1)` -> `'DATA_VAULT' | 'ALIEN_SANCTUM' | 'SLAG_FOUNDRY' | 'REACTOR_CORE'`
   - `class VoxelWorld`
     - `onResize()`
+    - `setGraphicsQuality(quality = 'HIGH')` — `'HIGH'`: calibrated bloom, 2048 sun shadows, up to 2x pixel ratio. `'LOW'`: bloom pass off, `dirLight.castShadow = false`, 1x pixel ratio. Never adds/removes lights; re-runs `_prewarmRoom()` so the new shader variants compile at once (from a menu).
     - `clearEnvironment()` — disposes all tracked room geometries, materials, and textures and resets arrays/flags
     - `loadHub(biomeOverrideKey = 'NEXUS_HUB')` -> `BiomeConfig`
     - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ roomSeed?, template?, hasOverclockPylon? }`)
@@ -181,6 +195,7 @@ voxel-abyss/
     - `syncFromGear(fillVitals = false)`
     - `equipWeaponByStashIndex(slotIndex)`, `cycleStashWeapon(delta)`, `reload()`
     - `resetSpawn(x = 0, y = 0.05, z = 13.5, yaw = 0)`
+    - `setMouseSensitivity(multiplier = 1)` (`0.0021 rad/px * multiplier`), `setBaseFov(fovDeg = 76)` (sprint `+3`, dash `+8` on top)
     - `onMouseMove(movementX, movementY)`, `setKey(code, isDown)`, `setPrimaryFire(isDown)`, `clearInputs()`
     - `triggerJump()`, `triggerDash()`, `triggerAbility()`, `getEffectiveAbilityCooldown()`
     - `notifyEnemyKilled({ centerPos, position, wasChilled })`
@@ -255,7 +270,8 @@ voxel-abyss/
 
 #### `src/main.js`
 - **Role**: Entry orchestrator (`class VoxelAbyssApp`, attached to `window.__voxelAbyss` on `DOMContentLoaded`). Manages `GAME_STATES` transitions, PointerLock lifecycle, modal rendering (`ARMORY`, `AUGMENT`, `DRAFT`, `SUMMARY`, `COOP`), HUD & Squad Co-op synchronization, `?room=XXXX` invite auto-fill, background-tab co-op simulation heartbeat, URL QA shortcuts (`?depth=N`, `?forge=1`, `?overclock=1`, `?template=NAME`, `?affix=ID`), and the fail-safe `requestAnimationFrame` loop.
-- **Imports**: `./config.js`, `./audio.js`, `./gear.js`, `./blessings.js`, `./world.js`, `./combat.js`, `./enemies.js`, `./loot.js`, `./network.js`
+- **Imports**: `./config.js`, `./audio.js`, `./gear.js`, `./blessings.js`, `./world.js`, `./combat.js`, `./enemies.js`, `./loot.js`, `./network.js`, `./settings.js`
+- **Main Menu / Pause flow**: Boots into `GAME_STATES.TITLE` (`mainMenuOpen = true`) with the Nexus Hub loaded and a slow camera orbit (`_updateTitleCamera`); combat, enemies and the viewmodel don't update. `enterNexusFromMenu()` switches to `HUB` and requests PointerLock from the button click. Losing PointerLock with no modal open shows the Pause menu (`_showPauseMenu`); `returnToMainMenu()` needs a second click when a run or squad would end (run loot is banked via `loot.bankAndFinalizeRun`, squad is left). A host's `LAUNCH_RUN` pulls a client off the Main Menu into the run.
 - **Public Exports**: *None* (top-level application bootstrapper).
 
 ---
@@ -266,7 +282,7 @@ voxel-abyss/
 
 ```js
 export const GAME_STATES = Object.freeze({
-  TITLE: 'TITLE',     // Reserved for Title / Co-op Lobby screen
+  TITLE: 'TITLE',     // Main Menu (live Nexus Hub orbit behind #main-menu)
   HUB: 'HUB',         // Nexus Station Observatory (safe zone, Armory, Shrine, Target Range)
   COMBAT: 'COMBAT',   // Active 4-biome dungeon room delve (also post-clear portal walk)
   DRAFT: 'DRAFT',     // 3-card Cyber-Forge Blessing selection modal open
@@ -274,7 +290,7 @@ export const GAME_STATES = Object.freeze({
 });
 ```
 
-- **PointerLock & Modal Rule**: Whenever `activeModal` is non-null (`'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY'`), `CombatController.clearInputs()` is called and `document.exitPointerLock()` releases the cursor. Closing a modal re-requests PointerLock cleanly.
+- **PointerLock & Modal Rule**: Whenever `activeModal` is non-null (`'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | 'COOP' | 'SETTINGS'`), `CombatController.clearInputs()` is called and `document.exitPointerLock()` releases the cursor. Closing a modal with its button re-requests PointerLock; closing with `ESC` (or closing `SETTINGS`) shows the Pause menu instead. Gameplay keys (`E`, `F`, `C`, `B`, movement) only work while PointerLock is held, so they never fire behind the Main/Pause menu.
 - **Deferred Defeat Transition**: Player death inside an enemy projectile/shockwave tick sets `this._pendingPlayerDefeat = true` and resolves **after** `enemies.update(...)` finishes so `enemies.clearAll()` never mutates arrays mid-iteration.
 
 ### 3.2 `BIOMES` & Depth Progression (`src/config.js`, `src/world.js`)
@@ -376,6 +392,18 @@ Combines `DEFAULT_PLAYER_STATS` + equipped `armor.baseStats` + unlocked `CYBER_A
 }
 ```
 
+### 3.3b `PlayerSettings` (`src/settings.js`)
+
+- **`localStorage` Key**: `'voxel_abyss_settings_v1'` (separate from the gear profile; missing or invalid fields fall back to `DEFAULT_SETTINGS`)
+```js
+{
+  mouseSensitivity: 1.0,     // 0.2 – 2.5 multiplier
+  fov: 76,                   // 70 – 110 degrees (vertical)
+  masterVolume: 0.8,         // 0 – 1
+  graphicsQuality: 'HIGH',   // 'HIGH' | 'LOW'
+}
+```
+
 ### 3.4 `Blessing` Catalog & Combat Hooks (`src/blessings.js`, `src/combat.js`)
 
 - **Schools (`BLESSING_SCHOOLS`)**: `VOLT` (`#00f2ff`), `CRYO` (`#40c4ff`), `PYRO` (`#ff6d00`), `KINETIC` (`#ffd54f`).
@@ -458,8 +486,8 @@ Each entry in `world.interactables` has `{ id: string, label: string, position: 
 ### 3.7 Invite & QA URL Query Parameters
 
 Supported out of the box for instant co-op invites and rapid browser testing without modifying code:
-- `?room=XXXX` — Auto-opens `#coop-modal` with the 4-character room code pre-filled so friends opening a shared GitHub Pages invite link can join in 1 click.
-- `?depth=5` — Boots directly into Combat Depth `N` (e.g., `?depth=5` or `?depth=10` for Sector Bosses, `?depth=7` for Slag Foundry lava hazards).
+- `?room=XXXX` — Opens the Main Menu's Join panel with the 4-character room code pre-filled so friends opening a shared invite link only press CONNECT.
+- `?depth=5` — Skips the Main Menu and boots directly into Combat Depth `N` (e.g., `?depth=5` or `?depth=10` for Sector Bosses, `?depth=7` for Slag Foundry lava hazards).
 - `?depth=3&forge=1` — Auto-clears the wave, spawns the Cyber-Forge Anvil + Exit/Extraction Portals, and teleports the player in front of the Anvil.
 - `?depth=2&overclock=1` — Forces the Optional Overclock Pylon to spawn near the room entrance (`100%` instead of `50%`).
 - `?template=PILLAR_LABYRINTH` / `?affix=SHIELDED` — Forces a specific room layout template or Elite affix during QA.

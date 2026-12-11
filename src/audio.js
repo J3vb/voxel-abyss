@@ -9,6 +9,23 @@ export class ProceduralAudio {
     this.masterGain = null;
     this.noiseBuffer = null;
     this.muted = false;
+    this.masterVolume = 0.8;
+  }
+
+  /**
+   * Sets the master volume (0..1). 0.8 matches the original mix level.
+   * Safe to call before the AudioContext exists; it is applied when the context is created.
+   */
+  setMasterVolume(volume = 0.8) {
+    const v = Number(volume);
+    this.masterVolume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.8;
+    if (this.ctx && this.masterGain) {
+      this.masterGain.gain.setTargetAtTime(this._masterGainValue(), this.ctx.currentTime, 0.02);
+    }
+  }
+
+  _masterGainValue() {
+    return 0.45 * this.masterVolume;
   }
 
   /**
@@ -23,7 +40,7 @@ export class ProceduralAudio {
 
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.36;
+      this.masterGain.gain.value = this._masterGainValue();
 
       // Subtle master limiter/compressor so rapid fire never clips
       const compressor = this.ctx.createDynamicsCompressor();

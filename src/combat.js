@@ -28,6 +28,8 @@ export class CombatController {
     this.gear = gearManager;
     this.blessings = blessingManager;
     this.camera = world.camera;
+    this.mouseSensitivity = 0.0021;
+    this.baseFov = 76;
     this.scene = world.scene;
 
     // Live computed stats & player vitals
@@ -367,8 +369,26 @@ export class CombatController {
     this._syncCameraTransform(0, 0);
   }
 
+  /**
+   * Scales mouse look speed. 1.0 = original feel (0.0021 rad per pixel).
+   */
+  setMouseSensitivity(multiplier = 1) {
+    const m = Number(multiplier);
+    this.mouseSensitivity = 0.0021 * (Number.isFinite(m) && m > 0 ? m : 1);
+  }
+
+  /**
+   * Sets the base vertical FOV in degrees. Sprint (+3) and dash (+8) kicks are added on top.
+   */
+  setBaseFov(fovDeg = 76) {
+    const f = Number(fovDeg);
+    this.baseFov = Number.isFinite(f) ? Math.min(110, Math.max(50, f)) : 76;
+    this.camera.fov = this.baseFov;
+    this.camera.updateProjectionMatrix();
+  }
+
   onMouseMove(movementX, movementY) {
-    const sensitivity = 0.0021;
+    const sensitivity = this.mouseSensitivity || 0.0021;
     this.yaw -= movementX * sensitivity;
     this.pitch -= movementY * sensitivity;
     const maxPitch = Math.PI * 0.485;
@@ -1938,8 +1958,13 @@ export class CombatController {
     );
     this.camera.rotation.set(this.pitch, this.yaw, this.dashTiltCurrent + downedTilt, 'YXZ');
 
+    const baseFov = this.baseFov || 76;
     const targetFov =
-      this.dashActiveTimer > 0 ? 84 : this.keys.sprint && horizontalSpeed > 1 && !this.isDowned ? 79 : 76;
+      this.dashActiveTimer > 0
+        ? baseFov + 8
+        : this.keys.sprint && horizontalSpeed > 1 && !this.isDowned
+        ? baseFov + 3
+        : baseFov;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 14));
       this.camera.updateProjectionMatrix();
