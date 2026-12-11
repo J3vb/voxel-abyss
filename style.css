@@ -632,6 +632,7 @@ kbd {
 .hud {
   position: fixed;
   inset: 0;
+  z-index: 15;
   pointer-events: none;
 }
 
@@ -639,8 +640,28 @@ kbd {
   z-index: 10;
 }
 
-.hud > .hud-top-right {
-  z-index: 32;
+.overlay-coop-btn {
+  appearance: none;
+  width: 100%;
+  cursor: pointer;
+  border: 1px solid rgba(0, 255, 136, 0.38);
+  background: rgba(0, 255, 136, 0.08);
+  color: var(--emerald-green);
+  padding: 0.68rem 1rem;
+  font-family: var(--font-mono);
+  font-size: 0.76rem;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 10px, 100% 100%, 10px 100%, 0 calc(100% - 10px));
+  transition: background 0.15s ease, border-color 0.15s ease, transform 0.12s ease;
+}
+
+.overlay-coop-btn:hover,
+.overlay-coop-btn:focus-visible {
+  outline: none;
+  border-color: var(--emerald-green);
+  background: rgba(0, 255, 136, 0.18);
+  transform: translateY(-1px);
 }
 
 .hud-top-left {

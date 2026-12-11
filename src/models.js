@@ -2471,7 +2471,12 @@ export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE
       rig.root.updateMatrixWorld(true);
       return muzzleTip.getWorldPosition(out);
     },
-    update(state = {}, dt = 1 / 60) {
+    update(stateOrDt = {}, dtOrElapsed = 1 / 60, maybeState = null) {
+      const state =
+        typeof stateOrDt === 'number'
+          ? { ...(maybeState || {}), time: dtOrElapsed }
+          : stateOrDt || {};
+      const dt = typeof stateOrDt === 'number' ? stateOrDt : dtOrElapsed;
       animateRig(rig, state, dt);
       const isDowned = Boolean(state.downed);
       reviveGroup.visible = isDowned;
