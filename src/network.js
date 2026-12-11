@@ -1787,16 +1787,21 @@ export class NetworkManager {
         maxShield: member.maxShield ?? 75,
         downed: Boolean(member.downed),
         reviveProgress: member.reviveProgress || 0,
+        isHost: Boolean(member.isHost),
       });
 
-      avatar.update(dt, elapsed, {
-        moveSpeed: Math.min(1.5, horizSpeed / 7.5),
-        isDashing: Boolean(member.isDashing),
-        aimPitch: avatar.targetPitch || 0,
-        downed: Boolean(member.downed),
-        reviveProgress: member.reviveProgress || 0,
-        fireImpulse: avatar.fireImpulse || 0,
-      });
+      avatar.update(
+        {
+          time: elapsed,
+          moveSpeed: Math.min(1.5, horizSpeed / 7.5),
+          isDashing: Boolean(member.isDashing),
+          aimPitch: avatar.targetPitch || 0,
+          downed: Boolean(member.downed),
+          reviveProgress: member.reviveProgress || 0,
+          fireImpulse: avatar.fireImpulse || 0,
+        },
+        dt
+      );
       avatar.fireImpulse = 0;
     }
 

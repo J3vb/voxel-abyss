@@ -1248,6 +1248,13 @@ class VoxelAbyssApp {
 
   _bindEvents() {
     this.ui.btnDeploy.addEventListener('click', () => this.requestPlay());
+    const btnOverlayCoop = document.getElementById('btn-overlay-coop');
+    if (btnOverlayCoop) {
+      btnOverlayCoop.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.openModal('COOP');
+      });
+    }
     this.ui.overlay.addEventListener('click', (e) => {
       if (e.target === this.ui.overlay) this.requestPlay();
     });
