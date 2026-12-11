@@ -4,7 +4,13 @@
  * and 3-Branch Permanent Cyber-Augment Tree saved automatically in localStorage.
  */
 
-import { DEFAULT_PLAYER_STATS, STARTER_WEAPONS, MAX_CRIT_CHANCE } from './config.js';
+import {
+  DEFAULT_PLAYER_STATS,
+  STARTER_WEAPONS,
+  MAX_CRIT_CHANCE,
+  MAX_WEAPON_LOADOUT,
+  DIFFICULTY_TIERS,
+} from './config.js';
 
 const STORAGE_KEY = 'voxel_abyss_profile_v2';
 
@@ -352,7 +358,7 @@ function uid() {
   return `itm_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`;
 }
 
-function rollRarity(forcedRarity = null) {
+export function rollRarity(forcedRarity = null) {
   if (forcedRarity && RARITIES[forcedRarity]) return forcedRarity;
   const r = Math.random();
   if (r < 0.42) return 'COMMON';
@@ -432,6 +438,7 @@ export function generateGearItem(
         soundType: arch.soundType,
       },
       affixes: chosenAffixes,
+      isLocked: false,
     };
   }
 
@@ -462,6 +469,7 @@ export function generateGearItem(
         duration: arch.duration || 0,
       },
       affixes: chosenAffixes,
+      isLocked: false,
     };
   }
 
@@ -489,6 +497,7 @@ export function generateGearItem(
       shieldRegen: Number((arch.baseShieldRegen * rarity.statMult).toFixed(1)),
     },
     affixes: chosenAffixes,
+    isLocked: false,
   };
 }
 
@@ -522,6 +531,8 @@ export class GearManager {
   constructor() {
     this.profile = null;
     this._listeners = new Set();
+    this._equipLocked = false;
+    this._equipLockReason = '';
     this.loadProfile();
   }
 
@@ -544,6 +555,7 @@ export class GearManager {
         const parsed = JSON.parse(raw);
         if (parsed && parsed.equipped && Array.isArray(parsed.inventory)) {
           this.profile = parsed;
+          this._normalizeProfile();
           return;
         }
       }
@@ -552,7 +564,57 @@ export class GearManager {
     }
 
     this.profile = this._createDefaultProfile();
+    this._normalizeProfile();
     this.saveProfile();
+  }
+
+  /**
+   * Fills fields added after the first v2 saves (loadout, highestDepthReached, lastLaunch, isLocked)
+   * so older profiles load cleanly.
+   */
+  _normalizeProfile() {
+    const p = this.profile;
+    p.scrap = Math.max(0, Math.round(Number(p.scrap) || 0));
+    p.dataCores = Math.max(0, Math.round(Number(p.dataCores) || 0));
+    if (!p.augments || typeof p.augments !== 'object') p.augments = {};
+    p.inventory = p.inventory.filter((it) => it && it.id && it.slot);
+    for (const it of p.inventory) {
+      it.isLocked = it.isLocked === true;
+    }
+
+    const weaponIds = new Set(p.inventory.filter((it) => it.slot === 'weapon').map((it) => it.id));
+    const loadout = [];
+    for (const id of Array.isArray(p.loadout) ? p.loadout : []) {
+      if (weaponIds.has(id) && !loadout.includes(id)) loadout.push(id);
+    }
+    if (!weaponIds.has(p.equipped.weapon)) {
+      p.equipped.weapon = loadout[0] || p.inventory.find((it) => it.slot === 'weapon')?.id || null;
+    }
+    if (p.equipped.weapon && !loadout.includes(p.equipped.weapon)) {
+      loadout.unshift(p.equipped.weapon);
+    }
+    if (!Array.isArray(p.loadout)) {
+      // Legacy save: fill the loadout from the stash in its saved order
+      for (const it of p.inventory) {
+        if (loadout.length >= MAX_WEAPON_LOADOUT) break;
+        if (it.slot === 'weapon' && !loadout.includes(it.id)) loadout.push(it.id);
+      }
+    }
+    if (loadout.length > MAX_WEAPON_LOADOUT) {
+      const active = p.equipped.weapon;
+      const trimmed = loadout.filter((id) => id !== active).slice(0, MAX_WEAPON_LOADOUT - 1);
+      loadout.length = 0;
+      loadout.push(...trimmed);
+      if (active) loadout.unshift(active);
+    }
+    p.loadout = loadout;
+
+    p.highestDepthReached = Math.max(1, Math.floor(Number(p.highestDepthReached) || 1));
+    const last = p.lastLaunch && typeof p.lastLaunch === 'object' ? p.lastLaunch : {};
+    p.lastLaunch = {
+      depth: Math.min(p.highestDepthReached, Math.max(1, Math.floor(Number(last.depth) || 1))),
+      difficulty: DIFFICULTY_TIERS[last.difficulty] ? last.difficulty : 'STANDARD',
+    };
   }
 
   saveProfile() {
@@ -586,6 +648,9 @@ export class GearManager {
         ability: shock.id,
         armor: armor.id,
       },
+      loadout: [pulse.id, scatter.id, rail.id],
+      highestDepthReached: 1,
+      lastLaunch: { depth: 1, difficulty: 'STANDARD' },
     };
   }
 
@@ -598,16 +663,117 @@ export class GearManager {
     return this.getItemById(id);
   }
 
+  /**
+   * The active weapon loadout (max `MAX_WEAPON_LOADOUT`), in hotkey order 1-4.
+   */
   getEquippedWeaponsList() {
-    return this.profile.inventory.filter((it) => it.slot === 'weapon');
+    return this.profile.loadout.map((id) => this.getItemById(id)).filter(Boolean);
   }
 
+  isItemEquipped(item) {
+    if (!item) return false;
+    if (this.profile.equipped[item.slot] === item.id) return true;
+    return item.slot === 'weapon' && this.profile.loadout.includes(item.id);
+  }
+
+  /**
+   * Gear swaps are only allowed at Nexus Station; `main.js` locks this for the length of a run.
+   */
+  setEquipLocked(locked, reason = 'Gear can only be changed at Nexus Station') {
+    this._equipLocked = Boolean(locked);
+    this._equipLockReason = reason;
+  }
+
+  isEquipLocked() {
+    return Boolean(this._equipLocked);
+  }
+
+  getEquipLockReason() {
+    return this._equipLockReason || 'Gear can only be changed at Nexus Station';
+  }
+
+  /**
+   * Equips a stash item. Weapons join the 4-slot loadout (or replace the active slot when full).
+   * Returns false while equipping is locked (mid-run) or when the item is missing.
+   */
   equipItem(itemId) {
     const item = this.getItemById(itemId);
-    if (!item) return false;
+    if (!item || this.isEquipLocked()) return false;
+    if (item.slot === 'weapon') {
+      const loadout = this.profile.loadout;
+      if (!loadout.includes(item.id)) {
+        if (loadout.length < MAX_WEAPON_LOADOUT) {
+          loadout.push(item.id);
+        } else {
+          const activeIdx = Math.max(0, loadout.indexOf(this.profile.equipped.weapon));
+          loadout[activeIdx] = item.id;
+        }
+      }
+    }
     this.profile.equipped[item.slot] = item.id;
     this._emit();
     return true;
+  }
+
+  /**
+   * Switches the active weapon to one already in the loadout (hotkeys 1-4 / mouse wheel).
+   * Allowed mid-run because it doesn't change the loadout itself.
+   */
+  setActiveWeapon(itemId) {
+    if (!this.profile.loadout.includes(itemId)) return false;
+    if (this.profile.equipped.weapon === itemId) return false;
+    this.profile.equipped.weapon = itemId;
+    this._emit();
+    return true;
+  }
+
+  /**
+   * Removes a weapon from the loadout (at least 1 weapon always stays).
+   */
+  removeFromLoadout(itemId) {
+    if (this.isEquipLocked()) return { ok: false, reason: this.getEquipLockReason() };
+    const loadout = this.profile.loadout;
+    const idx = loadout.indexOf(itemId);
+    if (idx === -1) return { ok: false, reason: 'Not in loadout' };
+    if (loadout.length <= 1) return { ok: false, reason: 'Keep at least 1 weapon equipped' };
+    loadout.splice(idx, 1);
+    if (this.profile.equipped.weapon === itemId) {
+      this.profile.equipped.weapon = loadout[Math.min(idx, loadout.length - 1)];
+    }
+    this._emit();
+    return { ok: true };
+  }
+
+  toggleItemLock(itemId) {
+    const item = this.getItemById(itemId);
+    if (!item) return false;
+    item.isLocked = !item.isLocked;
+    this._emit();
+    return item.isLocked;
+  }
+
+  getHighestDepthReached() {
+    return this.profile.highestDepthReached || 1;
+  }
+
+  recordDepthReached(depth) {
+    const d = Math.max(1, Math.floor(Number(depth) || 1));
+    if (d <= this.getHighestDepthReached()) return false;
+    this.profile.highestDepthReached = d;
+    this._emit();
+    return true;
+  }
+
+  getLastLaunch() {
+    return { ...this.profile.lastLaunch };
+  }
+
+  setLastLaunch(depth, difficulty) {
+    this.profile.lastLaunch = {
+      depth: Math.min(this.getHighestDepthReached(), Math.max(1, Math.floor(Number(depth) || 1))),
+      difficulty: DIFFICULTY_TIERS[difficulty] ? difficulty : 'STANDARD',
+    };
+    this.saveProfile();
   }
 
   getUpgradeCost(item) {
@@ -641,9 +807,12 @@ export class GearManager {
     const item = this.getItemById(itemId);
     if (!item) return { ok: false, reason: 'Item not found' };
 
-    // Prevent salvaging currently equipped gear
-    if (this.profile.equipped[item.slot] === item.id) {
+    // Prevent salvaging equipped gear (incl. any loadout weapon) and locked items
+    if (this.isItemEquipped(item)) {
       return { ok: false, reason: 'Cannot salvage equipped gear' };
+    }
+    if (item.isLocked) {
+      return { ok: false, reason: 'Item is locked' };
     }
 
     const scrapGain = this.getSalvageValue(item);
@@ -654,7 +823,29 @@ export class GearManager {
   }
 
   /**
-   * Grants test currencies and rolls a fresh randomized gear piece into the stash.
+   * Items a bulk sell of `rarity` would salvage: never equipped/loadout items, never locked ones.
+   */
+  getBulkSellPreview(rarity) {
+    const items = this.profile.inventory.filter(
+      (it) => it.rarity === rarity && !it.isLocked && !this.isItemEquipped(it)
+    );
+    const scrap = items.reduce((sum, it) => sum + this.getSalvageValue(it), 0);
+    return { rarity, count: items.length, scrap, items };
+  }
+
+  bulkSellByRarity(rarity) {
+    if (!RARITIES[rarity]) return { ok: false, reason: 'Invalid rarity' };
+    const preview = this.getBulkSellPreview(rarity);
+    if (preview.count === 0) return { ok: false, reason: 'Nothing to sell', count: 0, scrapGain: 0 };
+    const sellIds = new Set(preview.items.map((it) => it.id));
+    this.profile.inventory = this.profile.inventory.filter((it) => !sellIds.has(it.id));
+    this.profile.scrap += preview.scrap;
+    this._emit();
+    return { ok: true, count: preview.count, scrapGain: preview.scrap };
+  }
+
+  /**
+   * QA only (no UI button): grants test currencies and rolls a fresh randomized gear piece into the stash.
    */
   grantTestSupplyDrop() {
     this.profile.scrap += 500;
@@ -676,6 +867,7 @@ export class GearManager {
 
   addItemToStash(item) {
     if (!this.profile.inventory.some((it) => it.id === item.id)) {
+      item.isLocked = item.isLocked === true;
       this.profile.inventory.unshift(item);
       this._emit();
     }
@@ -687,11 +879,14 @@ export class GearManager {
   addAndEquipItem(item) {
     if (!item) return false;
     if (!this.profile.inventory.some((it) => it.id === item.id)) {
+      item.isLocked = item.isLocked === true;
       this.profile.inventory.unshift(item);
     }
-    this.profile.equipped[item.slot] = item.id;
-    this._emit();
-    return true;
+    if (this.isEquipLocked()) {
+      this._emit();
+      return false;
+    }
+    return this.equipItem(item.id);
   }
 
   /**
@@ -702,6 +897,7 @@ export class GearManager {
     this.profile.dataCores += Math.max(0, Math.round(dataCores));
     for (const item of items) {
       if (item && !this.profile.inventory.some((it) => it.id === item.id)) {
+        item.isLocked = item.isLocked === true;
         this.profile.inventory.unshift(item);
       }
     }

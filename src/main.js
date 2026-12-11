@@ -10,10 +10,14 @@
 
 import {
   GAME_STATES,
+  BIOMES,
   BIOME_ORDER,
+  DIFFICULTY_TIER_ORDER,
+  getDifficultyTier,
+  MAX_WEAPON_LOADOUT,
 } from './config.js';
 import { ProceduralAudio } from './audio.js';
-import { GearManager, CYBER_AUGMENT_TREE } from './gear.js';
+import { GearManager, CYBER_AUGMENT_TREE, RARITIES } from './gear.js';
 import {
   activeBlessingManager,
   rollBlessingChoices,
@@ -86,8 +90,25 @@ class VoxelAbyssApp {
       armoryStashList: document.getElementById('armory-stash-list'),
       stashCount: document.getElementById('stash-count'),
       filterTabs: document.getElementById('armory-filter-tabs'),
-      btnTestLoot: document.getElementById('btn-test-loot'),
+      armoryLockNotice: document.getElementById('armory-lock-notice'),
+      armoryLoadoutSlots: document.getElementById('armory-loadout-slots'),
+      armoryLoadoutCount: document.getElementById('armory-loadout-count'),
+      bulkSellBar: document.getElementById('armory-bulk-sell'),
       btnCloseArmory: document.getElementById('btn-close-armory'),
+
+      // Rift Deployment Modal
+      riftModal: document.getElementById('rift-modal'),
+      btnCloseRift: document.getElementById('btn-close-rift'),
+      riftHighestDepth: document.getElementById('rift-highest-depth'),
+      riftDepthVal: document.getElementById('rift-depth-val'),
+      riftDepthBiome: document.getElementById('rift-depth-biome'),
+      riftDepthSlider: document.getElementById('rift-depth-slider'),
+      btnRiftDepthDown: document.getElementById('btn-rift-depth-down'),
+      btnRiftDepthUp: document.getElementById('btn-rift-depth-up'),
+      riftCheckpoints: document.getElementById('rift-checkpoints'),
+      riftTierGrid: document.getElementById('rift-tier-grid'),
+      riftSquadNote: document.getElementById('rift-squad-note'),
+      btnRiftLaunch: document.getElementById('btn-rift-launch'),
 
       // Cyber-Augment Modal
       augmentModal: document.getElementById('augment-modal'),
@@ -185,6 +206,7 @@ class VoxelAbyssApp {
       abilityFill: document.getElementById('hud-ability-fill'),
       weaponRarity: document.getElementById('hud-weapon-rarity'),
       weaponName: document.getElementById('hud-weapon-name'),
+      weaponSlots: document.getElementById('hud-weapon-slots'),
       ammoCurrent: document.getElementById('hud-ammo-current'),
       ammoMax: document.getElementById('hud-ammo-max'),
       reloadTag: document.getElementById('hud-reload-tag'),
@@ -245,7 +267,11 @@ class VoxelAbyssApp {
     this._currentRoomDraftChoices = null;
     this.biomeIndex = 0;
     this.isPointerLocked = false;
-    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | 'COOP' | 'SETTINGS' | null
+    this.activeModal = null; // 'ARMORY' | 'AUGMENT' | 'DRAFT' | 'SUMMARY' | 'COOP' | 'SETTINGS' | 'RIFT' | null
+    this.runDifficulty = 'STANDARD';
+    this.riftSelection = this.gear.getLastLaunch();
+    this._bulkSellArmed = null;
+    this._weaponSlotsKey = '';
     this.mainMenuOpen = false;
     this._titleOrbitTime = 0;
     this._menuConfirmArmed = false;
@@ -265,6 +291,7 @@ class VoxelAbyssApp {
     const urlDepth = parseInt(params.get('depth') || '0', 10);
 
     if (Number.isFinite(urlDepth) && urlDepth >= 1 && !urlRoom) {
+      this._setRunDifficulty((params.get('difficulty') || 'STANDARD').toUpperCase());
       this.startOrAdvanceDungeon(urlDepth, true);
       if (params.get('forge') === '1') {
         this.enemies.clearAll();
@@ -331,7 +358,7 @@ class VoxelAbyssApp {
 
     this.network.onRemoteLaunchRun = (roomDesc) => {
       if (!roomDesc) return;
-      const isNewRun = (roomDesc.depth || 1) === 1 && this.currentDepth === 0;
+      const isNewRun = Boolean(roomDesc.isNewRun) || this.currentDepth === 0;
       if (this.activeModal && this.activeModal !== 'SUMMARY') {
         this.closeModal(false);
       }
@@ -400,8 +427,8 @@ class VoxelAbyssApp {
     this.network.onPortalRequestFromClient = (portalId, byName) => {
       if (!this.network.isHost()) return;
       if (portalId === 'RIFT_PORTAL' && this.gameState === GAME_STATES.HUB) {
-        this.audio.playDash();
-        this.startOrAdvanceDungeon(1, true);
+        this.audio.playInteract();
+        this.showToast(`${byName} IS READY // OPEN THE RIFT PORTAL TO PICK DEPTH & DIFFICULTY`, 3.0);
       } else if (
         portalId === 'NEXT_DEPTH_PORTAL' &&
         this.gameState === GAME_STATES.COMBAT &&
@@ -446,6 +473,7 @@ class VoxelAbyssApp {
    */
   enterHub(announce = true) {
     this._pendingPlayerDefeat = false;
+    this.gear.setEquipLocked(false);
     this.enemies.clearAll();
     this.loot.clearGroundDrops();
     this.blessings.resetRun();
@@ -487,11 +515,29 @@ class VoxelAbyssApp {
   }
 
   /**
-   * Starts a fresh dungeon run at Depth 1 (or advances to `depth` during an active run).
+   * Applies a Rift difficulty tier to every system that reads it (enemies, loot, room descriptor).
+   */
+  _setRunDifficulty(tierId = 'STANDARD') {
+    const tier = getDifficultyTier(tierId);
+    this.runDifficulty = tier.id;
+    this.world.difficultyTier = tier.id;
+    this.enemies.setDifficultyTier(tier.id);
+    this.loot.setDifficultyTier(tier.id);
+    return tier;
+  }
+
+  /**
+   * Starts a fresh dungeon run at `depth` (or advances to `depth` during an active run).
+   * Uses the current run difficulty (`_setRunDifficulty`), or the one in `remoteRoomDescriptor`.
    * In Co-op: Host generates deterministic room seed & broadcasts `LAUNCH_RUN`; Clients reconstruct exact room.
    */
   startOrAdvanceDungeon(depth = 1, isNewRun = false, remoteRoomDescriptor = null) {
     this._pendingPlayerDefeat = false;
+    if (remoteRoomDescriptor && remoteRoomDescriptor.difficulty) {
+      this._setRunDifficulty(remoteRoomDescriptor.difficulty);
+    }
+    this.gear.setEquipLocked(true);
+    this.gear.recordDepthReached(depth);
     this._currentRoomDraftChoices = null;
     if (this.ui.draftWaitBanner) this.ui.draftWaitBanner.classList.add('hidden');
 
@@ -533,9 +579,11 @@ class VoxelAbyssApp {
     this.setGameState(GAME_STATES.COMBAT);
 
     const tplLabel = this.world.currentRoomTemplateLabel || 'CENTRAL CORE';
+    const tier = getDifficultyTier(this.runDifficulty);
+    const tierTag = `TIER ${tier.numeral} ${tier.label}`;
     document.documentElement.style.setProperty('--biome-accent', biome.accentColor);
     this.ui.biomeName.textContent = `${biome.name}`;
-    this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} · ${tplLabel}`;
+    this.ui.biomeSubtitle.textContent = `DEPTH ${String(depth).padStart(2, '0')} · ${tplLabel} · ${tierTag}`;
 
     const spawnOffsetX = this.network ? this.network.getSpawnOffsetForSlot() : 0;
     this.combat.resetSpawn(spawnOffsetX, 0.05, 15.5, 0);
@@ -551,7 +599,7 @@ class VoxelAbyssApp {
       this._refreshCurrencyHud();
       const repCount = this.enemies.getAliveCount();
       this.showToast(
-        `SQUAD DELVE // DEPTH ${depth} [${tplLabel}] (${repCount || '?'} HOSTILES · ${squadSize}P)`,
+        `SQUAD DELVE // DEPTH ${depth} [${tplLabel}] ${tier.label} (${repCount || '?'} HOSTILES · ${squadSize}P)`,
         2.8
       );
       return;
@@ -568,7 +616,7 @@ class VoxelAbyssApp {
     this._refreshCurrencyHud();
 
     if (this.network && this.network.isHost()) {
-      this.network.broadcastLaunchRun(this.world.getRoomDescriptor());
+      this.network.broadcastLaunchRun({ ...this.world.getRoomDescriptor(), isNewRun });
     }
 
     const activeBoss = this.enemies.getActiveBoss();
@@ -580,8 +628,9 @@ class VoxelAbyssApp {
     } else {
       const shrineNote = this.world.hasOverclockPylon ? ' · OVERCLOCK PYLON' : '';
       const squadNote = squadSize > 1 ? ` · ${squadSize}P SQUAD` : '';
+      const tierNote = tier.id !== 'STANDARD' ? ` · ${tier.label}` : '';
       this.showToast(
-        `DEPTH ${depth} [${tplLabel}] — ${spawnedCount} HOSTILES${squadNote}${shrineNote}`,
+        `DEPTH ${depth} [${tplLabel}] — ${spawnedCount} HOSTILES${squadNote}${tierNote}${shrineNote}`,
         2.8
       );
     }
@@ -758,6 +807,7 @@ class VoxelAbyssApp {
     this.ui.summaryModal.classList.add('hidden');
     if (this.ui.coopModal) this.ui.coopModal.classList.add('hidden');
     this.ui.settingsModal.classList.add('hidden');
+    if (this.ui.riftModal) this.ui.riftModal.classList.add('hidden');
   }
 
   openModal(modalType) {
@@ -772,6 +822,7 @@ class VoxelAbyssApp {
     this._hideAllModals();
 
     if (modalType === 'ARMORY') {
+      this._bulkSellArmed = null;
       this.renderArmoryModal();
       this.ui.armoryModal.classList.remove('hidden');
     } else if (modalType === 'AUGMENT') {
@@ -787,6 +838,10 @@ class VoxelAbyssApp {
     } else if (modalType === 'SETTINGS') {
       this._renderSettingsModal();
       this.ui.settingsModal.classList.remove('hidden');
+    } else if (modalType === 'RIFT') {
+      this.riftSelection = this.gear.getLastLaunch();
+      this.renderRiftModal();
+      this.ui.riftModal.classList.remove('hidden');
     }
 
     this.audio.playInteract();
@@ -1529,13 +1584,15 @@ class VoxelAbyssApp {
   }
 
   _createGearCardElement(item, isEquippedView = false) {
-    const isEquipped = this.gear.profile.equipped[item.slot] === item.id;
+    const isEquipped = this.gear.isItemEquipped(item);
+    const loadout = this.gear.profile.loadout;
+    const loadoutIdx = item.slot === 'weapon' ? loadout.indexOf(item.id) : -1;
     const upgradeCost = this.gear.getUpgradeCost(item);
     const salvageVal = this.gear.getSalvageValue(item);
     const canAffordUpgrade = this.gear.profile.scrap >= upgradeCost;
 
     const card = document.createElement('div');
-    card.className = `gear-card${isEquipped ? ' equipped-highlight' : ''}`;
+    card.className = `gear-card${isEquipped ? ' equipped-highlight' : ''}${item.isLocked ? ' is-locked' : ''}`;
     card.style.borderLeft = `3px solid ${item.rarityColor}`;
 
     const statsHtml = this._formatItemPrimaryStats(item)
@@ -1546,11 +1603,24 @@ class VoxelAbyssApp {
       .map((af) => `<li>◈ ${af.text}</li>`)
       .join('');
 
+    const equipTag =
+      loadoutIdx >= 0
+        ? ` // SLOT ${loadoutIdx + 1}${this.gear.profile.equipped.weapon === item.id ? ' ACTIVE' : ''}`
+        : isEquipped
+        ? ' // EQUIPPED'
+        : '';
+
     card.innerHTML = `
       <div class="gear-card-top">
-        <span class="gear-slot-tag">${item.slot}${isEquipped ? ' // EQUIPPED' : ''}</span>
-        <span class="gear-rarity-tag" style="color:${item.rarityColor}">
-          ${item.rarity} · LVL ${item.level}
+        <span class="gear-slot-tag">${item.slot}${equipTag}</span>
+        <span class="gear-card-top-right">
+          <span class="gear-rarity-tag" style="color:${item.rarityColor}">
+            ${item.rarity} · LVL ${item.level}
+          </span>
+          <button type="button" class="gear-lock-btn${item.isLocked ? ' locked' : ''}"
+            aria-pressed="${item.isLocked ? 'true' : 'false'}"
+            title="${item.isLocked ? 'Locked: cannot be sold. Click to unlock.' : 'Lock to protect from selling'}"
+            aria-label="${item.isLocked ? 'Unlock item' : 'Lock item'}">${item.isLocked ? '🔒' : '🔓'}</button>
         </span>
       </div>
       <div class="gear-item-title">${item.name}</div>
@@ -1559,18 +1629,27 @@ class VoxelAbyssApp {
       <div class="gear-actions"></div>
     `;
 
+    card.querySelector('.gear-lock-btn').addEventListener('click', () => {
+      const nowLocked = this.gear.toggleItemLock(item.id);
+      this.audio.playInteract();
+      this.showToast(nowLocked ? `LOCKED // ${item.name}` : `UNLOCKED // ${item.name}`, 1.6);
+    });
+
     const actionsEl = card.querySelector('.gear-actions');
 
     if (!isEquipped) {
+      const full = loadout.length >= MAX_WEAPON_LOADOUT;
+      const activeSlot = Math.max(0, loadout.indexOf(this.gear.profile.equipped.weapon)) + 1;
       const equipBtn = document.createElement('button');
       equipBtn.type = 'button';
       equipBtn.className = 'cyber-action-btn';
-      equipBtn.textContent = 'EQUIP';
-      equipBtn.addEventListener('click', () => {
-        this.gear.equipItem(item.id);
-        this.audio.playInteract();
-        this.showToast(`EQUIPPED // ${item.name}`);
-      });
+      equipBtn.textContent =
+        item.slot !== 'weapon'
+          ? 'EQUIP'
+          : full
+          ? `EQUIP (REPLACES SLOT ${activeSlot})`
+          : 'ADD TO LOADOUT';
+      equipBtn.addEventListener('click', () => this._tryEquipFromArmory(item));
       actionsEl.appendChild(equipBtn);
     }
 
@@ -1592,12 +1671,15 @@ class VoxelAbyssApp {
       const slvBtn = document.createElement('button');
       slvBtn.type = 'button';
       slvBtn.className = 'cyber-action-btn salvage-btn';
-      slvBtn.textContent = `SALVAGE (+${salvageVal})`;
+      slvBtn.disabled = Boolean(item.isLocked);
+      slvBtn.textContent = item.isLocked ? 'LOCKED' : `SELL (+${salvageVal})`;
       slvBtn.addEventListener('click', () => {
         const res = this.gear.salvageItem(item.id);
         if (res.ok) {
           this.audio.playInteract();
-          this.showToast(`SALVAGED FOR +${res.scrapGain} SCRAP`);
+          this.showToast(`SOLD FOR +${res.scrapGain} SCRAP`);
+        } else {
+          this.showToast(res.reason.toUpperCase(), 1.8);
         }
       });
       actionsEl.appendChild(slvBtn);
@@ -1606,14 +1688,143 @@ class VoxelAbyssApp {
     return card;
   }
 
+  _tryEquipFromArmory(item) {
+    if (this.gear.isEquipLocked()) {
+      this.audio.playInteract();
+      this.showToast(`${this.gear.getEquipLockReason().toUpperCase()}`, 2.6);
+      return;
+    }
+    const prevActive = this.gear.getEquippedItem('weapon');
+    const wasFull = this.gear.profile.loadout.length >= MAX_WEAPON_LOADOUT;
+    if (!this.gear.equipItem(item.id)) return;
+    this.audio.playInteract();
+    if (item.slot === 'weapon' && wasFull && prevActive) {
+      this.showToast(`EQUIPPED ${item.name} // REPLACED ${prevActive.name}`, 2.6);
+    } else {
+      this.showToast(`EQUIPPED // ${item.name}`);
+    }
+  }
+
+  _collectNearestGearDrop() {
+    const item = this.loot.stashNearestGearDrop();
+    if (!item) return;
+    const note = this.gear.isEquipLocked() ? ' // EQUIP AT NEXUS STATION' : '';
+    this.showToast(`COLLECTED TO RUN STASH // [${item.rarity}] ${item.name}${note}`, 2.6);
+  }
+
+  _handleBulkSell(rarity) {
+    if (!RARITIES[rarity]) return;
+    const preview = this.gear.getBulkSellPreview(rarity);
+    if (preview.count === 0) {
+      this._bulkSellArmed = null;
+      this.audio.playInteract();
+      this.showToast(`NO UNLOCKED ${rarity} ITEMS TO SELL`, 1.8);
+      this.renderArmoryModal();
+      return;
+    }
+    const armed = this._bulkSellArmed;
+    if (armed && armed.rarity === rarity && performance.now() < armed.until) {
+      this._bulkSellArmed = null;
+      const res = this.gear.bulkSellByRarity(rarity);
+      if (res.ok) {
+        this.audio.playHit(true);
+        this.showToast(`SOLD ${res.count} ${rarity} ITEMS FOR +${res.scrapGain} SCRAP`, 2.6);
+      }
+      return;
+    }
+    this._bulkSellArmed = { rarity, until: performance.now() + 4000 };
+    this.audio.playInteract();
+    this.renderArmoryModal();
+  }
+
+  _renderBulkSellBar() {
+    const armed =
+      this._bulkSellArmed && performance.now() < this._bulkSellArmed.until ? this._bulkSellArmed : null;
+    for (const btn of this.ui.bulkSellBar.querySelectorAll('[data-rarity]')) {
+      const rarity = btn.dataset.rarity;
+      const preview = this.gear.getBulkSellPreview(rarity);
+      const isArmed = armed && armed.rarity === rarity;
+      btn.classList.toggle('confirm', Boolean(isArmed));
+      btn.disabled = preview.count === 0;
+      btn.textContent = isArmed
+        ? `CONFIRM: SELL ${preview.count} (+${preview.scrap})`
+        : `SELL ALL ${rarity} (${preview.count})`;
+    }
+  }
+
+  _renderLoadoutSlots() {
+    const weapons = this.gear.getEquippedWeaponsList();
+    const activeId = this.gear.profile.equipped.weapon;
+    const locked = this.gear.isEquipLocked();
+    this.ui.armoryLoadoutCount.textContent = String(weapons.length);
+    this.ui.armoryLoadoutSlots.innerHTML = '';
+
+    for (let i = 0; i < MAX_WEAPON_LOADOUT; i++) {
+      const item = weapons[i];
+      const slotEl = document.createElement('div');
+      if (!item) {
+        slotEl.className = 'loadout-slot empty';
+        slotEl.innerHTML = `<span class="loadout-slot-key">${i + 1}</span><span class="loadout-slot-empty">EMPTY // ADD A WEAPON FROM THE STASH</span>`;
+        this.ui.armoryLoadoutSlots.appendChild(slotEl);
+        continue;
+      }
+      const isActive = item.id === activeId;
+      slotEl.className = `loadout-slot${isActive ? ' active' : ''}`;
+      slotEl.style.borderLeftColor = item.rarityColor;
+      slotEl.innerHTML = `
+        <span class="loadout-slot-key">${i + 1}</span>
+        <span class="loadout-slot-info">
+          <span class="loadout-slot-name">${item.name}${item.isLocked ? ' 🔒' : ''}</span>
+          <span class="loadout-slot-meta" style="color:${item.rarityColor}">${item.rarity} · LVL ${item.level} · ${this._formatItemPrimaryStats(item).slice(0, 2).join(' · ')}</span>
+        </span>
+        <span class="loadout-slot-actions"></span>
+      `;
+      const actions = slotEl.querySelector('.loadout-slot-actions');
+      if (isActive) {
+        const tag = document.createElement('span');
+        tag.className = 'loadout-active-tag';
+        tag.textContent = 'ACTIVE';
+        actions.appendChild(tag);
+      } else {
+        const activeBtn = document.createElement('button');
+        activeBtn.type = 'button';
+        activeBtn.className = 'cyber-action-btn';
+        activeBtn.textContent = 'SET ACTIVE';
+        activeBtn.addEventListener('click', () => {
+          if (this.gear.setActiveWeapon(item.id)) this.audio.playInteract();
+        });
+        actions.appendChild(activeBtn);
+      }
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'cyber-action-btn salvage-btn';
+      removeBtn.textContent = 'REMOVE';
+      removeBtn.disabled = weapons.length <= 1 || locked;
+      removeBtn.addEventListener('click', () => {
+        const res = this.gear.removeFromLoadout(item.id);
+        if (res.ok) {
+          this.audio.playInteract();
+          this.showToast(`REMOVED FROM LOADOUT // ${item.name}`, 1.8);
+        } else {
+          this.showToast(res.reason.toUpperCase(), 1.8);
+        }
+      });
+      actions.appendChild(removeBtn);
+      this.ui.armoryLoadoutSlots.appendChild(slotEl);
+    }
+  }
+
   renderArmoryModal() {
     const { scrap, dataCores, inventory } = this.gear.profile;
     this.ui.armoryScrapVal.textContent = String(scrap);
     this.ui.armoryCoresVal.textContent = String(dataCores);
     this.ui.stashCount.textContent = String(inventory.length);
+    this.ui.armoryLockNotice.classList.toggle('hidden', !this.gear.isEquipLocked());
+
+    this._renderLoadoutSlots();
 
     this.ui.armoryEquippedSlots.innerHTML = '';
-    for (const slot of ['weapon', 'ability', 'armor']) {
+    for (const slot of ['ability', 'armor']) {
       const item = this.gear.getEquippedItem(slot);
       if (item) {
         this.ui.armoryEquippedSlots.appendChild(this._createGearCardElement(item, true));
@@ -1641,6 +1852,8 @@ class VoxelAbyssApp {
       )
       .join('');
 
+    this._renderBulkSellBar();
+
     this.ui.armoryStashList.innerHTML = '';
     const filtered =
       this.stashFilter === 'ALL'
@@ -1650,6 +1863,110 @@ class VoxelAbyssApp {
     for (const item of filtered) {
       this.ui.armoryStashList.appendChild(this._createGearCardElement(item, false));
     }
+  }
+
+  // ==========================================================================
+  // Rift Deployment (starting depth + difficulty tier)
+  // ==========================================================================
+
+  _setRiftDepth(depth) {
+    const highest = this.gear.getHighestDepthReached();
+    this.riftSelection.depth = Math.min(highest, Math.max(1, Math.floor(Number(depth) || 1)));
+    this.renderRiftModal();
+  }
+
+  _bindRiftEvents() {
+    this.ui.btnCloseRift.addEventListener('click', () => this.closeModal(true));
+    this.ui.riftModal.addEventListener('click', (e) => {
+      if (e.target === this.ui.riftModal) this.closeModal(true);
+    });
+    this.ui.btnRiftDepthDown.addEventListener('click', () => this._setRiftDepth(this.riftSelection.depth - 1));
+    this.ui.btnRiftDepthUp.addEventListener('click', () => this._setRiftDepth(this.riftSelection.depth + 1));
+    this.ui.riftDepthSlider.addEventListener('input', () => this._setRiftDepth(this.ui.riftDepthSlider.value));
+    this.ui.riftCheckpoints.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-depth]');
+      if (btn) this._setRiftDepth(btn.dataset.depth);
+    });
+    this.ui.riftTierGrid.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-tier]');
+      if (!btn) return;
+      this.riftSelection.difficulty = btn.dataset.tier;
+      this.audio.playInteract();
+      this.renderRiftModal();
+    });
+    this.ui.btnRiftLaunch.addEventListener('click', () => this.launchRiftDelve());
+  }
+
+  renderRiftModal() {
+    const highest = this.gear.getHighestDepthReached();
+    const depth = Math.min(highest, Math.max(1, this.riftSelection.depth || 1));
+    this.riftSelection.depth = depth;
+    const tier = getDifficultyTier(this.riftSelection.difficulty);
+    this.riftSelection.difficulty = tier.id;
+
+    this.ui.riftHighestDepth.textContent = String(highest);
+    this.ui.riftDepthVal.textContent = String(depth).padStart(2, '0');
+    const biome = BIOMES[getBiomeKeyForDepth(depth)];
+    const bossNote = depth % 5 === 0 ? ' · SECTOR BOSS' : '';
+    this.ui.riftDepthBiome.textContent = `${biome ? biome.name : ''}${bossNote}`;
+    this.ui.riftDepthBiome.style.color = biome ? biome.accentColor : '';
+    this.ui.riftDepthSlider.max = String(highest);
+    this.ui.riftDepthSlider.value = String(depth);
+    this.ui.riftDepthSlider.disabled = highest <= 1;
+    this.ui.btnRiftDepthDown.disabled = depth <= 1;
+    this.ui.btnRiftDepthUp.disabled = depth >= highest;
+
+    const checkpoints = [1];
+    for (let d = 5; d <= highest; d += 5) checkpoints.push(d);
+    if (!checkpoints.includes(highest)) checkpoints.push(highest);
+    this.ui.riftCheckpoints.innerHTML = checkpoints
+      .map(
+        (d) =>
+          `<button type="button" class="rift-checkpoint${d === depth ? ' active' : ''}" data-depth="${d}">${
+            d === highest && d !== 1 ? `DEEPEST ${d}` : `DEPTH ${d}`
+          }</button>`
+      )
+      .join('');
+
+    const pct = (v) => `${v >= 1 ? '+' : ''}${Math.round((v - 1) * 100)}%`;
+    this.ui.riftTierGrid.innerHTML = DIFFICULTY_TIER_ORDER.map((id) => {
+      const t = getDifficultyTier(id);
+      const active = t.id === tier.id;
+      const statLine =
+        t.id === 'STANDARD'
+          ? 'ENEMY HP ×1.0 · DMG ×1.0'
+          : `ENEMY HP ${pct(t.enemyHpMult)} · DMG ${pct(t.enemyDmgMult)}`;
+      const lootLine = t.id === 'STANDARD' ? 'SCRAP & LOOT ×1.0' : `SCRAP ${pct(t.scrapMult)} · LOOT ${pct(t.gearDropMult)}`;
+      return `
+        <button type="button" class="rift-tier-card${active ? ' active' : ''}" data-tier="${t.id}"
+          role="radio" aria-checked="${active ? 'true' : 'false'}" style="--tier-color:${t.color}">
+          <span class="rift-tier-numeral">TIER ${t.numeral}</span>
+          <span class="rift-tier-name">${t.label}</span>
+          <span class="rift-tier-stat">${statLine}</span>
+          <span class="rift-tier-stat loot">${lootLine}</span>
+          <span class="rift-tier-desc">${t.summary}</span>
+        </button>`;
+    }).join('');
+
+    const squadSize = this.network ? this.network.getSquadSize() : 1;
+    this.ui.riftSquadNote.textContent =
+      this.network && this.network.isHost() && squadSize > 1
+        ? `SQUAD OF ${squadSize} // DEPTH & TIER SYNC TO ALL TEAMMATES`
+        : `DEPTH ${depth} · TIER ${tier.numeral} ${tier.label}`;
+  }
+
+  launchRiftDelve() {
+    if (this.activeModal !== 'RIFT') return;
+    if (this.network && this.network.isClient()) {
+      this.closeModal(true);
+      return;
+    }
+    const { depth, difficulty } = this.riftSelection;
+    this.gear.setLastLaunch(depth, difficulty);
+    this.closeModal(true);
+    this.audio.playDash();
+    this._setRunDifficulty(difficulty);
+    this.startOrAdvanceDungeon(this.gear.getLastLaunch().depth, true);
   }
 
   renderAugmentModal() {
@@ -1827,9 +2144,11 @@ class VoxelAbyssApp {
       this.ui.btnCoopLaunch.addEventListener('click', () => {
         if (!this.network || !this.network.isActiveSession()) return;
         if (this.network.isHost()) {
-          this.closeModal(true);
-          this.audio.playDash();
-          this.startOrAdvanceDungeon(1, true);
+          if (this.gameState === GAME_STATES.HUB) {
+            this.openModal('RIFT');
+          } else {
+            this.closeModal(true);
+          }
         } else {
           this.closeModal(true);
         }
@@ -1843,11 +2162,12 @@ class VoxelAbyssApp {
     window.addEventListener('pagehide', notifyUnloadLeave);
     window.addEventListener('beforeunload', notifyUnloadLeave);
 
-    this.ui.btnTestLoot.addEventListener('click', () => {
-      const rolled = this.gear.grantTestSupplyDrop();
-      this.audio.playHit(true);
-      this.showToast(`+500 SCRAP, +5 CORES & ROLLED [${rolled.rarity}] ${rolled.name}!`, 3.0);
+    this.ui.bulkSellBar.addEventListener('click', (e) => {
+      const btn = e.target.closest('[data-rarity]');
+      if (btn) this._handleBulkSell(btn.dataset.rarity);
     });
+
+    this._bindRiftEvents();
 
     this.ui.filterTabs.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-filter]');
@@ -1924,6 +2244,12 @@ class VoxelAbyssApp {
           }
         }
 
+        if (this.activeModal === 'RIFT' && e.code === 'Enter') {
+          e.preventDefault();
+          this.launchRiftDelve();
+          return;
+        }
+
         if (
           e.code === 'Escape' ||
           (this.activeModal === 'SUMMARY' && (e.code === 'Enter' || e.code === 'Space'))
@@ -1960,16 +2286,13 @@ class VoxelAbyssApp {
         return;
       }
 
-      // [F] Send nearest Encrypted Gear Core to Hub Stash
+      // [F] Collect nearest Encrypted Gear Core to the Run Stash
       if (e.code === 'KeyF' && !this.combat.isDowned && this.loot.nearestGearDrop) {
-        const stashed = this.loot.stashNearestGearDrop();
-        if (stashed) {
-          this.showToast(`SENT TO HUB STASH // [${stashed.rarity}] ${stashed.name}`);
-        }
+        this._collectNearestGearDrop();
         return;
       }
 
-      // [E] Equip nearest Encrypted Gear Core OR interact with Hub/Forge/Overclock/Exit Portal
+      // [E] Collect nearest Encrypted Gear Core OR interact with Hub/Forge/Overclock/Exit Portal
       if (
         e.code === 'KeyE' &&
         !this.combat.isDowned &&
@@ -2004,6 +2327,10 @@ class VoxelAbyssApp {
     if (this.combat.isDowned) return;
 
     if (this.loot.nearestGearDrop) {
+      if (this.gear.isEquipLocked()) {
+        this._collectNearestGearDrop();
+        return;
+      }
       const equipped = this.loot.equipNearestGearDrop();
       if (equipped) {
         this.showToast(`EQUIPPED [${equipped.rarity}] ${equipped.name}!`);
@@ -2049,8 +2376,7 @@ class VoxelAbyssApp {
           this.network.requestPortalAction('RIFT_PORTAL');
           return;
         }
-        this.audio.playDash();
-        this.startOrAdvanceDungeon(1, true);
+        if (this.gameState === GAME_STATES.HUB) this.openModal('RIFT');
         break;
       case 'NEXT_DEPTH_PORTAL':
         if (this.network && this.network.isClient()) {
@@ -2185,6 +2511,22 @@ class VoxelAbyssApp {
     }
   }
 
+  _renderHudWeaponSlots() {
+    if (!this.ui.weaponSlots) return;
+    const loadout = this.gear.profile.loadout;
+    const activeId = this.gear.profile.equipped.weapon;
+    const key = `${loadout.join(',')}|${activeId}`;
+    if (key === this._weaponSlotsKey) return;
+    this._weaponSlotsKey = key;
+    let html = '';
+    for (let i = 0; i < MAX_WEAPON_LOADOUT; i++) {
+      const id = loadout[i];
+      const cls = !id ? 'ws empty' : id === activeId ? 'ws active' : 'ws';
+      html += `<b class="${cls}">${i + 1}</b>`;
+    }
+    this.ui.weaponSlots.innerHTML = html;
+  }
+
   _updateHud() {
     const hud = this.combat.getHudState();
 
@@ -2296,6 +2638,7 @@ class VoxelAbyssApp {
       this.ui.weaponRarity.textContent = `${hud.weapon.rarity} // LVL ${hud.weapon.level}`;
       this.ui.weaponRarity.style.color = hud.weapon.rarityColor || '#ffb800';
       this.ui.weaponName.textContent = hud.weapon.name;
+      this._renderHudWeaponSlots();
       this.ui.ammoCurrent.textContent = String(hud.ammo);
       this.ui.ammoCurrent.style.color = weaponAccent;
       this.ui.ammoMax.textContent = String(hud.magSize);

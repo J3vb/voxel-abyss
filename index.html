@@ -93,8 +93,8 @@
           <div class="control-item"><kbd>SHIFT</kbd><span>Dash</span></div>
           <div class="control-item"><kbd>Q</kbd><span>Ability</span></div>
           <div class="control-item"><kbd>LMB</kbd><span>Fire</span></div>
-          <div class="control-item"><kbd>E / F</kbd><span>Interact / Stash loot</span></div>
-          <div class="control-item"><kbd>1 - 3</kbd><span>Swap weapon</span></div>
+          <div class="control-item"><kbd>E / F</kbd><span>Interact / Collect loot</span></div>
+          <div class="control-item"><kbd>1 - 4</kbd><span>Swap weapon</span></div>
           <div class="control-item"><kbd>C</kbd><span>Co-op terminal</span></div>
           <div class="control-item"><kbd>ESC</kbd><span>Pause menu</span></div>
         </div>
@@ -162,6 +162,47 @@
     </div>
   </div>
 
+  <!-- RIFT DEPLOYMENT MODAL (Starting Depth + Difficulty Tier) -->
+  <div id="rift-modal" class="cyber-modal hidden" role="dialog" aria-modal="true" aria-labelledby="rift-title">
+    <div class="modal-window rift-window">
+      <header class="modal-header">
+        <div>
+          <span class="modal-kicker">RIFT LAUNCH PORTAL // DELVE PARAMETERS</span>
+          <h2 id="rift-title" class="modal-title">RIFT DEPLOYMENT</h2>
+        </div>
+        <div class="modal-header-right">
+          <button id="btn-close-rift" class="modal-close-btn" type="button" aria-label="Close Rift Deployment">[ESC] CANCEL</button>
+        </div>
+      </header>
+      <div class="modal-body rift-body">
+        <section class="rift-section">
+          <div class="rift-section-head">
+            <h3 class="section-heading">STARTING DEPTH</h3>
+            <span class="rift-unlock-note">DEEPEST REACHED: <strong id="rift-highest-depth">1</strong></span>
+          </div>
+          <div class="rift-depth-row">
+            <button id="btn-rift-depth-down" class="rift-step-btn" type="button" aria-label="Lower starting depth">−</button>
+            <div class="rift-depth-readout">
+              <span class="rift-depth-num" id="rift-depth-val">1</span>
+              <span class="rift-depth-biome" id="rift-depth-biome">DATA VAULT</span>
+            </div>
+            <button id="btn-rift-depth-up" class="rift-step-btn" type="button" aria-label="Raise starting depth">+</button>
+          </div>
+          <input id="rift-depth-slider" class="setting-slider rift-depth-slider" type="range" min="1" max="1" step="1" value="1" aria-label="Starting depth" />
+          <div id="rift-checkpoints" class="rift-checkpoints"></div>
+        </section>
+        <section class="rift-section">
+          <h3 class="section-heading">DIFFICULTY TIER</h3>
+          <div id="rift-tier-grid" class="rift-tier-grid" role="radiogroup" aria-label="Difficulty tier"></div>
+        </section>
+        <div class="rift-footer">
+          <span id="rift-squad-note" class="rift-squad-note"></span>
+          <button id="btn-rift-launch" class="menu-btn menu-btn-primary rift-launch-btn" type="button">LAUNCH DELVE</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- ARMORY & GEAR STASH MODAL -->
   <div id="armory-modal" class="cyber-modal hidden" role="dialog" aria-modal="true" aria-labelledby="armory-title">
     <div class="modal-window">
@@ -175,9 +216,6 @@
             <span class="currency-pill scrap-pill">SCRAP: <strong id="armory-scrap-val">0</strong></span>
             <span class="currency-pill core-pill">CORES: <strong id="armory-cores-val">0</strong></span>
           </div>
-          <button id="btn-test-loot" class="test-supply-btn" type="button">
-            +500 Scrap / +5 Cores / Roll Test Loot
-          </button>
           <button id="btn-close-armory" class="modal-close-btn" type="button" aria-label="Close Armory">
             [ESC] CLOSE
           </button>
@@ -186,7 +224,13 @@
 
       <div class="modal-body armory-grid">
         <section class="loadout-column">
-          <h3 class="section-heading">EQUIPPED LOADOUT</h3>
+          <div id="armory-lock-notice" class="armory-lock-notice hidden" role="status">
+            GEAR LOCKED DURING A DELVE // EXTRACT TO NEXUS STATION TO SWAP LOADOUT
+          </div>
+          <h3 class="section-heading">WEAPON LOADOUT (<span id="armory-loadout-count">0</span>/4) // KEYS 1–4</h3>
+          <div id="armory-loadout-slots" class="loadout-slots-list"></div>
+
+          <h3 class="section-heading">EQUIPPED MODULES</h3>
           <div id="armory-equipped-slots" class="equipped-slots-list"></div>
 
           <h3 class="section-heading">COMPUTED COMBAT TELEMETRY</h3>
@@ -202,6 +246,13 @@
               <button type="button" class="filter-tab" data-filter="ability">ABILITIES</button>
               <button type="button" class="filter-tab" data-filter="armor">ARMOR</button>
             </div>
+          </div>
+          <div class="bulk-sell-bar" id="armory-bulk-sell">
+            <span class="bulk-sell-label">BULK SELL</span>
+            <button type="button" class="cyber-action-btn salvage-btn bulk-sell-btn" data-rarity="COMMON">SELL ALL COMMON</button>
+            <button type="button" class="cyber-action-btn salvage-btn bulk-sell-btn" data-rarity="RARE">SELL ALL RARE</button>
+            <button type="button" class="cyber-action-btn salvage-btn bulk-sell-btn" data-rarity="EPIC">SELL ALL EPIC</button>
+            <span class="bulk-sell-hint">Skips equipped &amp; 🔒 locked items</span>
           </div>
           <div id="armory-stash-list" class="stash-cards-grid"></div>
         </section>
@@ -480,9 +531,9 @@
       <ul id="loot-card-affixes" class="gear-affix-list"></ul>
       <div id="loot-card-delta" class="loot-card-delta">+18 BASE DPS vs EQUIPPED</div>
       <div class="loot-card-prompts">
-        <span class="loot-prompt-pill equip-pill"><kbd>E</kbd> EQUIP NOW</span>
-        <span class="loot-prompt-pill stash-pill"><kbd>F</kbd> SEND TO HUB STASH</span>
+        <span class="loot-prompt-pill stash-pill"><kbd>E</kbd>/<kbd>F</kbd> COLLECT TO RUN STASH</span>
       </div>
+      <div class="loot-card-lock-note">EQUIP AT NEXUS STATION AFTER EXTRACTION</div>
     </div>
 
     <!-- Co-op Downed / 3.0s Revive Progress Banner -->
@@ -563,7 +614,7 @@
       <div class="weapon-panel">
         <div class="weapon-meta">
           <span id="hud-weapon-rarity" class="weapon-rarity">COMMON // LVL 1</span>
-          <span class="weapon-slots" id="hud-weapon-slots">1 · 2 · 3</span>
+          <span class="weapon-slots" id="hud-weapon-slots" aria-label="Weapon loadout slots"><b class="ws active">1</b><b class="ws">2</b><b class="ws">3</b><b class="ws empty">4</b></span>
         </div>
         <div id="hud-weapon-name" class="weapon-name">VX-9 Pulse Rifle</div>
         <div class="weapon-ammo-row">

@@ -399,6 +399,7 @@ export class VoxelWorld {
     this._cyberForgeController = null;
     this._exitPortalsController = [];
     this.hasOverclockPylon = false;
+    this.difficultyTier = 'STANDARD'; // Rift Launch tier for the current run (set by main.js, sent in getRoomDescriptor)
     this.isOverclockActive = false;
     this._overclockController = null;
     this.currentRoomTemplate = 'CENTRAL_CORE';
@@ -1490,6 +1491,7 @@ export class VoxelWorld {
       seed: seedVal,
       roomSeed: seedVal,
       hasOverclockPylon: Boolean(this.hasOverclockPylon),
+      difficulty: this.difficultyTier || 'STANDARD',
     };
   }
 
