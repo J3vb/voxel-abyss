@@ -22,8 +22,8 @@
    - Adding or removing a `THREE.Light` (or toggling its `visible`) changes the scene's light count, which makes Three.js recompile every lit shader on the next frame (~1s freeze). Only do this during room loads. To "spawn" a light mid-combat, pre-add it at `intensity = 0` and raise the intensity later.
    - `VoxelWorld.loadDungeonRoom()` pre-builds the room-clear Cyber-Forge + Exit/Extraction Portal rigs, signs and pool lights hidden (`_prepareRoomClearSet`), then runs `_prewarmRoom()` (`renderer.compile` against the composer's render target). `spawnRoomClearPortals(depth)` only adds colliders/interactables and reveals them with a short scale-up.
 5. **Sweet-Spot Lighting & HDR Bloom Calibration**
-   - `VoxelWorld` uses `ACESFilmicToneMapping` (`toneMappingExposure = 1.14`) and `UnrealBloomPass` calibrated to `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`.
-   - Architectural slate/charcoal surfaces keep `emissiveIntensity <= 1.05` (with `#000000` emissive base outside circuit veins) so only true neon conduits, visors, projectiles, portals, and Diablo loot beams (`emissiveIntensity >= 1.25–2.45`) bloom.
+   - `VoxelWorld` uses `ACESFilmicToneMapping` (`toneMappingExposure = 1.05`), `GTAOPass` (on `HIGH` quality, excluding transparent/Sprite/Points FX from its normal/depth G-buffer), `UnrealBloomPass` calibrated to `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`, `OutputPass`, and a final `ShaderPass` (`VignetteAberrationShader`).
+   - Architectural slate/charcoal surfaces keep `emissiveIntensity <= 1.05` (with `#000000` emissive base outside circuit veins) and matte `roughness ~0.9` against reflective `roughness ~0.3 / metalness ~0.85` metallic grates, railings, and trims so only true neon conduits, visors, projectiles, portals, and Diablo loot beams (`emissiveIntensity >= 1.25–2.45`) bloom.
 
 ---
 
@@ -44,7 +44,7 @@ voxel-abyss/
 └── src/
     ├── config.js                    # Core frozen constants: GAME_STATES, BIOMES, scaling, room templates, spawn tables & DEFAULT_SETTINGS
     ├── settings.js                  # Persistent player settings (sensitivity, FOV, volume, quality) in localStorage
-    ├── textures.js                  # Procedural HTML5 <canvas> pixel-art diffuse + emissive + bump CanvasTextures
+    ├── textures.js                  # Procedural HTML5 <canvas> 3-map PBR (map + bumpMap + roughnessMap) & emissiveMap CanvasTextures
     ├── audio.js                     # Zero-dependency Web Audio API procedural sound synthesizer
     ├── gear.js                      # Persistent PlayerProfile (localStorage), procedural gear & Cyber-Augments
     ├── blessings.js                 # In-run temporary Roguelite Cyber-Forge Blessings (12 stackable perks)
@@ -97,10 +97,12 @@ voxel-abyss/
     - `reset()`, `onChange(fn)` -> unsubscribe function
 
 #### `src/textures.js`
-- **Role**: Procedural pixel-art `<canvas>` texture generator returning `{ map, emissiveMap, bumpMap, roughnessMap }` sets (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse, linear grayscale on `bumpMap` & `roughnessMap` for matte-slate vs reflective-metal specular contrast).
+- **Role**: Procedural 3-map PBR pixel-art `<canvas>` texture generator returning `{ map, emissiveMap, bumpMap, roughnessMap }` sets (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse/emissive, linear grayscale on dedicated structural `bumpMap` & `roughnessMap` for matte-obsidian vs reflective-metal contrast).
 - **Imports**: `* as THREE from 'three'`
 - **Public Exports**:
   - `createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY = 1)`
+  - `createObsidianStoneTextures(wallHex = '#141a24', repeatX = 1, repeatY = 1)`
+  - `createBrushedAlloyTextures(metalHex = '#3e4c63', repeatX = 1, repeatY = 1)`
   - `createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repeatY = 1)`
   - `createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repeatX = 1, repeatY = 1)`
   - `createMoltenLavaTextures(repeatX = 4, repeatY = 1)`
@@ -177,16 +179,16 @@ voxel-abyss/
 - **Cross-Module Contract with `VoxelWorld`**: Uses `world.envGroup`, `world.colliders`, `world.targetMeshes`, `world.interactables`, `world._addBox(...)`, `world._trackMaterial(...)`, `world._trackRig(...)`, `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. **Do not rename or remove these `VoxelWorld` members** without updating `src/hub.js`.
 
 #### `src/world.js`
-- **Role**: Owns the `THREE.WebGLRenderer` (`ACESFilmicToneMapping`), `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `0.5x` half-res `GTAOPass` on `HIGH` quality + sweet-spot `UnrealBloomPass` + `VignetteAberrationShader` `ShaderPass` + `OutputPass`), texel-snapped player-following directional shadow rig, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes`, deterministic multi-room connected sector generator (`2–4` interconnected `~1.6x` expanded chambers linked by walkable cyber-corridors, elevation ramps, and open blast-door frames + optional side Shrine / Treasure Alcove), batched `THREE.InstancedMesh` universal & biome scenery + animated ceiling turbines/rings/crystals/beacons, deterministic **Destructible Hazard Canisters** (`PYRO` volatile barrels & `CRYO` coolant cells), tilted volumetric skylight shafts, pooled 260-particle GPU `THREE.Points` biome motes, Optional Overclock Pylon, Supply Cache Shrine, and Final-Chamber Cyber-Forge Anvil + Exit/Extraction Portals.
+- **Role**: Owns the `THREE.WebGLRenderer` (`ACESFilmicToneMapping`, `toneMappingExposure = 1.05`), `THREE.Scene`, `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `0.5x` half-res `GTAOPass` on `HIGH` quality + sweet-spot `UnrealBloomPass` + `OutputPass` + final `VignetteAberrationShader` `ShaderPass`), texel-snapped player-following directional shadow rig, biome-tinted `THREE.FogExp2` haze, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes`, deterministic multi-room connected sector generator (`2–4` interconnected `~1.6x` expanded chambers linked by walkable cyber-corridors, elevation ramps, and open blast-door frames + optional side Shrine / Treasure Alcove), batched `THREE.InstancedMesh` universal & biome scenery + animated ceiling turbines/rings/crystals/beacons, deterministic **Destructible Hazard Canisters** (`PYRO` volatile barrels & `CRYO` coolant cells), tilted volumetric skylight shafts, persistent pooled 250-particle GPU vertex-shader `THREE.Points` biome motes, Optional Overclock Pylon, Supply Cache Shrine, and Final-Chamber Cyber-Forge Anvil + Exit/Extraction Portals.
 - **Imports**: `three`, `three/addons/postprocessing/*`, `./config.js`, `./textures.js`, `./hub.js`, `./models.js`
 - **Public Exports**:
   - `createSeededRng(seedInt = 1337)` -> `() => number`
   - `getBiomeKeyForDepth(depth = 1)` -> `'DATA_VAULT' | 'ALIEN_SANCTUM' | 'SLAG_FOUNDRY' | 'REACTOR_CORE'`
   - `class VoxelWorld`
     - `onResize()`
-    - `triggerPostPulse({ aberration = 0.0058, vignette = 0.16 })` — triggers decaying radial chromatic aberration + edge vignette pulse
+    - `triggerPostPulse({ aberration = 0.0058, vignette = 0.16 })` / `triggerChromaticPulse(strength = 0.85)` — triggers decaying radial chromatic aberration + edge vignette pulse
     - `setGraphicsQuality(quality = 'HIGH')` — `'HIGH'`: `GTAOPass` enabled (on hardware GPUs), calibrated bloom, 2048 sun shadows, up to 2x pixel ratio. `'LOW'`: GTAO off, bloom off, `dirLight.castShadow = false`, 1x pixel ratio. Never adds/removes lights; re-runs `_prewarmRoom()`.
-    - `clearEnvironment()` — disposes all tracked room geometries, `InstancedMesh` materials, `Points` buffers, and `CanvasTexture`s (including `roughnessMap`)
+    - `clearEnvironment()` — disposes all tracked room geometries, `InstancedMesh` materials, and `CanvasTexture`s (including `roughnessMap`)
     - `isPointInsideSector(x, z, pad = 0)` -> `boolean`, `clampToSectorBounds(x, z, pad = 0.5)` -> `{ x, z }`
     - `loadHub(biomeOverrideKey = 'NEXUS_HUB')` -> `BiomeConfig`
     - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ seed?, roomSeed?, roomCount?, template?, hasOverclockPylon? }`)

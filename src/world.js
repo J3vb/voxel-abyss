@@ -27,6 +27,8 @@ import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { BIOMES, ROOM_TEMPLATES, ROOM_TEMPLATE_LABELS } from './config.js';
 import {
   createCyberWallTextures,
+  createObsidianStoneTextures,
+  createBrushedAlloyTextures,
   createFloorGrateTextures,
   createEmissiveTrimTextures,
   createMoltenLavaTextures,
@@ -45,7 +47,60 @@ import {
   buildHazardCanisterRig,
 } from './models.js';
 
-const SURFACE_BUMP_SCALE = 0.032;
+const SURFACE_BUMP_SCALE = 0.034;
+const STONE_BUMP_SCALE = 0.046;
+const POOLED_MOTE_COUNT = 250;
+
+const BIOME_FOG_PALETTE = Object.freeze({
+  NEXUS_HUB: { hex: '#060d14', density: 0.0122 },    // Very dark desaturated cyan
+  DATA_VAULT: { hex: '#050c16', density: 0.0138 },   // Very dark desaturated cyan-blue
+  ALIEN_SANCTUM: { hex: '#05110c', density: 0.0144 }, // Very dark desaturated emerald
+  SLAG_FOUNDRY: { hex: '#130905', density: 0.015 },  // Very dark desaturated amber
+  REACTOR_CORE: { hex: '#0d0615', density: 0.0142 }, // Very dark desaturated violet
+});
+
+const BIOME_MOTE_PROFILES = Object.freeze({
+  NEXUS_HUB: {
+    colorA: '#6ff7ff',
+    colorB: '#b8e8ff',
+    drift: [0.16, -0.28, 0.12],
+    swirl: 0.34,
+    jitter: 0.0,
+    size: 14.5,
+  },
+  DATA_VAULT: {
+    colorA: '#38b6ff',
+    colorB: '#9be8ff',
+    drift: [0.18, -0.36, 0.14],
+    swirl: 0.38,
+    jitter: 0.08,
+    size: 15.5,
+  },
+  ALIEN_SANCTUM: {
+    colorA: '#00ff88',
+    colorB: '#a8ff78',
+    drift: [0.22, 0.18, -0.18],
+    swirl: 0.92,
+    jitter: 0.0,
+    size: 17.5,
+  },
+  SLAG_FOUNDRY: {
+    colorA: '#ff7b00',
+    colorB: '#ffd05b',
+    drift: [0.34, 1.32, -0.24],
+    swirl: 0.64,
+    jitter: 0.14,
+    size: 16.5,
+  },
+  REACTOR_CORE: {
+    colorA: '#e100ff',
+    colorB: '#8c52ff',
+    drift: [-0.26, 0.46, 0.24],
+    swirl: 0.32,
+    jitter: 1.0,
+    size: 16.0,
+  },
+});
 
 const VignetteAberrationShader = {
   uniforms: {
@@ -152,16 +207,24 @@ function createPortalSignSprite(lines, borderColor = '#00f2ff') {
 function createVolumetricShaftAlphaTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 16;
-  canvas.height = 128;
+  canvas.height = 256;
   const ctx = canvas.getContext('2d');
-  const grad = ctx.createLinearGradient(0, 0, 0, 128);
-  grad.addColorStop(0.0, 'rgba(255,255,255,0.95)');
-  grad.addColorStop(0.45, 'rgba(255,255,255,0.45)');
-  grad.addColorStop(0.85, 'rgba(255,255,255,0.12)');
-  grad.addColorStop(1.0, 'rgba(255,255,255,0.0)');
+  // Soft top ceiling fade-in + long exponential floor fade-out so shafts never clip harshly
+  const grad = ctx.createLinearGradient(0, 0, 0, 256);
+  grad.addColorStop(0.0, 'rgba(0, 0, 0, 0.0)');
+  grad.addColorStop(0.07, 'rgba(225, 225, 225, 0.92)');
+  grad.addColorStop(0.24, 'rgba(255, 255, 255, 1.0)');
+  grad.addColorStop(0.58, 'rgba(130, 130, 130, 0.5)');
+  grad.addColorStop(0.86, 'rgba(32, 32, 32, 0.14)');
+  grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
   ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 16, 128);
+  ctx.fillRect(0, 0, 16, 256);
   const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.ClampToEdgeWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
 }
@@ -173,11 +236,15 @@ function createSoftMoteTexture() {
   const ctx = canvas.getContext('2d');
   const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
   g.addColorStop(0, 'rgba(255,255,255,1)');
-  g.addColorStop(0.35, 'rgba(255,255,255,0.8)');
+  g.addColorStop(0.32, 'rgba(255,255,255,0.82)');
+  g.addColorStop(0.65, 'rgba(255,255,255,0.24)');
   g.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = g;
   ctx.fillRect(0, 0, 32, 32);
   const tex = new THREE.CanvasTexture(canvas);
+  tex.minFilter = THREE.LinearFilter;
+  tex.magFilter = THREE.LinearFilter;
+  tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
 }
@@ -211,10 +278,10 @@ export class VoxelWorld {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.14;
+    this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    initRigEnvironment(this.renderer);
+    this._envTexture = initRigEnvironment(this.renderer);
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(
@@ -227,7 +294,7 @@ export class VoxelWorld {
     this.scene.add(this.camera);
 
     // Post-Processing Pipeline:
-    // RenderPass -> GTAOPass (HIGH quality) -> Sweet-Spot UnrealBloomPass -> Vignette/Aberration Pass -> OutputPass
+    // RenderPass -> GTAOPass (HIGH quality) -> Sweet-Spot UnrealBloomPass -> OutputPass -> Final Vignette/Aberration ShaderPass
     const rt = new THREE.WebGLRenderTarget(window.innerWidth, window.innerHeight, {
       type: THREE.HalfFloatType,
     });
@@ -251,17 +318,43 @@ export class VoxelWorld {
         );
       };
       gtao.output = GTAOPass.OUTPUT.Default;
-      gtao.blendIntensity = 0.54;
-      gtao.pdRings = 1;
-      gtao.pdSamples = 8;
+      gtao.blendIntensity = 0.68;
+      gtao.pdRings = 2;
+      gtao.pdSamples = 10;
       gtao.updateGtaoMaterial({
-        radius: 0.44,
+        radius: 0.45,
         distanceExponent: 1.4,
         thickness: 1.0,
         scale: 1.0,
-        samples: 8,
+        samples: 10,
         distanceFallOff: 1.0,
       });
+      // Exclude Points, Lines, Sprites, and transparent/no-depthWrite FX meshes (volumetric skylight
+      // cones, loot beams, portal horizons, 3D signboards, damage sprites) from GTAO's G-buffer
+      gtao._overrideVisibility = () => {
+        const cache = gtao._visibilityCache;
+        this.scene.traverse((object) => {
+          if (!object.visible) return;
+          if (
+            object.isPoints ||
+            object.isLine ||
+            object.isLine2 ||
+            object.isSprite ||
+            (object.userData && object.userData.noAO)
+          ) {
+            object.visible = false;
+            cache.push(object);
+            return;
+          }
+          if (object.isMesh && object.material) {
+            const mat = Array.isArray(object.material) ? object.material[0] : object.material;
+            if (mat && (mat.transparent || mat.depthWrite === false || mat.wireframe)) {
+              object.visible = false;
+              cache.push(object);
+            }
+          }
+        });
+      };
       gtao.enabled = !this._isSoftwareRenderer;
       this.gtaoPass = gtao;
       this.composer.addPass(this.gtaoPass);
@@ -277,13 +370,18 @@ export class VoxelWorld {
     );
     this.composer.addPass(this.bloomPass);
 
+    this.outputPass = new OutputPass();
+    this.composer.addPass(this.outputPass);
+
     this.vignettePass = new ShaderPass(VignetteAberrationShader);
+    this.screenPolishPass = this.vignettePass;
     this._aberrationPulse = 0;
     this._vignettePulse = 0;
     this.composer.addPass(this.vignettePass);
 
-    this.outputPass = new OutputPass();
-    this.composer.addPass(this.outputPass);
+    this._biomeMotesPoints = null;
+    this._biomeMotesMat = null;
+    this._initPooledBiomeMotes(dpr);
 
     // Persistent dynamic lights: strong sculptural 3D fill on dark slate voxel masonry
     this.ambientLight = new THREE.AmbientLight(0x2d394e, 1.6);
@@ -386,16 +484,154 @@ export class VoxelWorld {
   }
 
   /**
+   * Allocates a single persistent GPU-driven `THREE.Points` buffer of 250 drifting motes
+   * (data dust, emerald spores, rising embers, or violet static) wrapping smoothly around `uCamPos`
+   * across every multi-room chamber and corridor with zero CPU particle loops or mid-run allocations.
+   */
+  _initPooledBiomeMotes(dpr = 1) {
+    const count = POOLED_MOTE_COUNT;
+    const positions = new Float32Array(count * 3);
+    const seeds = new Float32Array(count * 3);
+    const rng = createSeededRng(0x51a7e5);
+
+    for (let i = 0; i < count; i++) {
+      positions[i * 3] = rng();
+      positions[i * 3 + 1] = rng();
+      positions[i * 3 + 2] = rng();
+
+      seeds[i * 3] = 0.65 + rng() * 0.85;       // size multiplier
+      seeds[i * 3 + 1] = rng() * Math.PI * 2.0; // phase offset
+      seeds[i * 3 + 2] = rng();                 // color mix & speed variance
+    }
+
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    geom.setAttribute('aSeed', new THREE.BufferAttribute(seeds, 3));
+
+    const spriteTex = createSoftMoteTexture();
+    const mat = new THREE.ShaderMaterial({
+      uniforms: {
+        uTime: { value: 0 },
+        uPixelRatio: { value: dpr },
+        uCamPos: { value: new THREE.Vector3() },
+        uBoxHalfXZ: { value: 22.0 },
+        uBoxHeight: { value: 10.5 },
+        uDriftVelocity: { value: new THREE.Vector3(0.16, -0.28, 0.12) },
+        uSwirlAmp: { value: 0.34 },
+        uStaticJitter: { value: 0.0 },
+        uBaseSize: { value: 14.5 },
+        uColorA: { value: new THREE.Color('#6ff7ff') },
+        uColorB: { value: new THREE.Color('#b8e8ff') },
+        uSprite: { value: spriteTex },
+      },
+      vertexShader: /* glsl */ `
+        attribute vec3 aSeed;
+        uniform float uTime;
+        uniform float uPixelRatio;
+        uniform vec3 uCamPos;
+        uniform float uBoxHalfXZ;
+        uniform float uBoxHeight;
+        uniform vec3 uDriftVelocity;
+        uniform float uSwirlAmp;
+        uniform float uStaticJitter;
+        uniform float uBaseSize;
+        varying float vAlpha;
+        varying float vColorMix;
+
+        void main() {
+          float phase = aSeed.y;
+          float speedVar = 0.72 + aSeed.z * 0.62;
+          float t = uTime * speedVar;
+
+          vec3 span = vec3(uBoxHalfXZ * 2.0, uBoxHeight, uBoxHalfXZ * 2.0);
+          vec3 seedWorld = (position - 0.5) * span + vec3(0.0, uBoxHeight * 0.5 - 1.2, 0.0);
+          vec3 rel = fract((seedWorld + uDriftVelocity * t - uCamPos) / span + 0.5) - 0.5;
+          vec3 worldPos = uCamPos + rel * span;
+
+          worldPos.x += sin(t * 1.15 + phase) * uSwirlAmp;
+          worldPos.z += cos(t * 0.95 + phase * 1.37) * uSwirlAmp;
+          worldPos.y += sin(t * 1.45 + phase * 0.73) * (uSwirlAmp * 0.35);
+
+          if (uStaticJitter > 0.01) {
+            float snap = floor(uTime * 14.0 + phase * 3.0);
+            worldPos.x += sin(snap * 12.9898) * 0.22 * uStaticJitter;
+            worldPos.z += cos(snap * 78.233) * 0.22 * uStaticJitter;
+          }
+
+          vec3 normBox = rel + 0.5;
+          float edgeY = smoothstep(0.0, 0.14, normBox.y) * smoothstep(1.0, 0.84, normBox.y);
+          float edgeXZ =
+            smoothstep(0.0, 0.09, normBox.x) * smoothstep(1.0, 0.91, normBox.x) *
+            smoothstep(0.0, 0.09, normBox.z) * smoothstep(1.0, 0.91, normBox.z);
+
+          vec4 mvPosition = modelViewMatrix * vec4(worldPos, 1.0);
+          float dist = max(0.5, -mvPosition.z);
+          float twinkle = 0.62 + 0.38 * sin(uTime * (2.4 + uStaticJitter * 7.5) + phase * 2.3);
+          float distFade = smoothstep(0.9, 2.8, dist) * smoothstep(54.0, 16.0, dist);
+
+          vAlpha = edgeY * edgeXZ * distFade * twinkle * 0.76;
+          vColorMix = aSeed.z;
+
+          gl_PointSize = clamp((uBaseSize * aSeed.x * uPixelRatio) / dist, 1.5, 22.0);
+          gl_Position = projectionMatrix * mvPosition;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColorA;
+        uniform vec3 uColorB;
+        uniform sampler2D uSprite;
+        varying float vAlpha;
+        varying float vColorMix;
+
+        void main() {
+          vec4 mask = texture2D(uSprite, gl_PointCoord);
+          float alpha = mask.a * vAlpha;
+          if (alpha < 0.01) discard;
+          vec3 col = mix(uColorA, uColorB, vColorMix);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.AdditiveBlending,
+    });
+
+    const points = new THREE.Points(geom, mat);
+    points.frustumCulled = false;
+    points.renderOrder = 3;
+    this.scene.add(points);
+
+    this._biomeMotesPoints = points;
+    this._biomeMotesMat = mat;
+  }
+
+  _configureBiomeMotes(biome, isDungeon = false) {
+    if (!this._biomeMotesMat) return;
+    const profile = BIOME_MOTE_PROFILES[biome.id] || BIOME_MOTE_PROFILES.DATA_VAULT;
+    const u = this._biomeMotesMat.uniforms;
+    u.uBoxHalfXZ.value = isDungeon ? 30.0 : 21.0;
+    u.uBoxHeight.value = isDungeon ? 13.5 : 9.8;
+    u.uDriftVelocity.value.set(profile.drift[0], profile.drift[1], profile.drift[2]);
+    u.uSwirlAmp.value = profile.swirl;
+    u.uStaticJitter.value = profile.jitter;
+    u.uBaseSize.value = profile.size;
+    u.uColorA.value.set(profile.colorA);
+    u.uColorB.value.set(profile.colorB);
+  }
+
+  /**
    * Triggers a brief radial chromatic aberration + edge vignette pulse (e.g., on Shift Dash,
    * heavy shield/hull damage, or hazard canister detonation).
    */
   triggerPostPulse({ aberration = 0.0058, vignette = 0.16 } = {}) {
-    if (this.graphicsQuality === 'LOW') {
-      this._vignettePulse = Math.max(this._vignettePulse, vignette * 0.65);
-      return;
-    }
-    this._aberrationPulse = Math.min(0.014, Math.max(this._aberrationPulse, aberration));
+    const abScale = this.graphicsQuality === 'LOW' ? 0.8 : 1.0;
+    this._aberrationPulse = Math.min(0.014, Math.max(this._aberrationPulse, aberration * abScale));
     this._vignettePulse = Math.min(0.42, Math.max(this._vignettePulse, vignette));
+  }
+
+  triggerChromaticPulse(strength = 0.85) {
+    const clamped = Math.max(0, Math.min(1.4, Number(strength) || 0));
+    this.triggerPostPulse({ aberration: clamped * 0.0085, vignette: clamped * 0.18 });
   }
 
   /**
@@ -440,6 +676,9 @@ export class VoxelWorld {
     this.composer.setPixelRatio(dpr);
     this.composer.setSize(w, h);
     this.bloomPass.resolution.set(w, h);
+    if (this._biomeMotesMat) {
+      this._biomeMotesMat.uniforms.uPixelRatio.value = dpr;
+    }
   }
 
   clearEnvironment() {
@@ -856,17 +1095,18 @@ export class VoxelWorld {
     ];
 
     const shaftLen = ceilingHeight - 0.5;
-    const shaftConeGeom = new THREE.CylinderGeometry(3.4, 7.6, shaftLen, 14, 1, true);
+    const shaftConeGeom = new THREE.CylinderGeometry(3.4, 7.6, shaftLen, 16, 1, true);
     this._disposableGeometries.add(shaftConeGeom);
     const shaftConeMat = this._trackMaterial(
       new THREE.MeshBasicMaterial({
         color: skylightColor,
         alphaMap: mats.shaftAlphaTex,
         transparent: true,
-        opacity: 0.036,
+        opacity: 0.038,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
+        fog: false,
       })
     );
 
@@ -885,6 +1125,8 @@ export class VoxelWorld {
       shaftMesh.rotation.z = -0.11;
       shaftMesh.rotation.x = 0.095;
       shaftMesh.frustumCulled = false;
+      shaftMesh.userData.noAO = true;
+      shaftMesh.renderOrder = 2;
       this.envGroup.add(shaftMesh);
     }
   }
@@ -1071,7 +1313,7 @@ export class VoxelWorld {
         w: cw,
         h: 0.36,
         d: cd,
-        material: mats.slateMat,
+        material: mats.platMat,
         collide: false,
         raycast: false,
       });
@@ -1088,7 +1330,7 @@ export class VoxelWorld {
         w: rw,
         h: 0.12,
         d: rd,
-        material: mats.slateMat,
+        material: mats.railingMat,
         collide: false,
         raycast: false,
       });
@@ -1330,7 +1572,9 @@ export class VoxelWorld {
 
   _createBiomeMaterials(biome) {
     const accentColor = new THREE.Color(biome.accentColor);
+    const envMap = this._envTexture || null;
 
+    // 1. Reflective metallic floor grates & catwalk grates (roughness ~0.3, metalness ~0.85)
     const floorTex = this._trackTexturePair(
       createFloorGrateTextures(biome.floorColor, biome.accentColor, 26, 26)
     );
@@ -1342,9 +1586,11 @@ export class VoxelWorld {
         bumpMap: floorTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: floorTex.roughnessMap,
-        roughness: 1.0,
+        roughness: 0.32,
         emissiveIntensity: 0.65,
-        metalness: 0.42,
+        metalness: 0.85,
+        envMap,
+        envMapIntensity: 1.08,
       })
     );
 
@@ -1359,12 +1605,15 @@ export class VoxelWorld {
         bumpMap: platTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: platTex.roughnessMap,
-        roughness: 0.96,
+        roughness: 0.29,
         emissiveIntensity: 0.72,
-        metalness: 0.44,
+        metalness: 0.86,
+        envMap,
+        envMapIntensity: 1.18,
       })
     );
 
+    // 2. Matte weathered dark charcoal/obsidian stone walls & pillars (roughness ~0.9, recessed mortar bevels)
     const perimeterWallTex = this._trackTexturePair(
       createCyberWallTextures(biome.wallColor, biome.accentColor, 14, 3)
     );
@@ -1374,11 +1623,13 @@ export class VoxelWorld {
         emissive: new THREE.Color(0xffffff),
         emissiveMap: perimeterWallTex.emissiveMap,
         bumpMap: perimeterWallTex.bumpMap,
-        bumpScale: SURFACE_BUMP_SCALE,
+        bumpScale: STONE_BUMP_SCALE,
         roughnessMap: perimeterWallTex.roughnessMap,
-        roughness: 1.0,
+        roughness: 0.91,
         emissiveIntensity: 1.05, // sweet-spot wall emissiveIntensity
-        metalness: 0.28,
+        metalness: 0.14,
+        envMap,
+        envMapIntensity: 0.28,
       })
     );
 
@@ -1391,19 +1642,45 @@ export class VoxelWorld {
         emissive: new THREE.Color(0xffffff),
         emissiveMap: pillarTex.emissiveMap,
         bumpMap: pillarTex.bumpMap,
-        bumpScale: SURFACE_BUMP_SCALE,
+        bumpScale: STONE_BUMP_SCALE,
         roughnessMap: pillarTex.roughnessMap,
-        roughness: 1.0,
+        roughness: 0.9,
         emissiveIntensity: 1.05, // sweet-spot pillar emissiveIntensity
-        metalness: 0.32,
+        metalness: 0.15,
+        envMap,
+        envMapIntensity: 0.3,
       })
     );
 
+    const obsidianTex = this._trackTexturePair(
+      createObsidianStoneTextures(biome.wallColor, 2, 2)
+    );
     const slateMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: new THREE.Color('#1f2636').lerp(new THREE.Color(biome.wallColor), 0.2),
-        roughness: 0.62,
-        metalness: 0.4,
+        map: obsidianTex.map,
+        bumpMap: obsidianTex.bumpMap,
+        bumpScale: STONE_BUMP_SCALE,
+        roughnessMap: obsidianTex.roughnessMap,
+        roughness: 0.9,
+        metalness: 0.15,
+        envMap,
+        envMapIntensity: 0.28,
+      })
+    );
+
+    // 3. Reflective metallic railings & floor/catwalk trims (roughness ~0.28, metalness ~0.85)
+    const railingHex = `#${new THREE.Color('#42526d').lerp(new THREE.Color(biome.wallColor), 0.14).getHexString()}`;
+    const railingTex = this._trackTexturePair(createBrushedAlloyTextures(railingHex, 1, 1));
+    const railingMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        map: railingTex.map,
+        bumpMap: railingTex.bumpMap,
+        bumpScale: 0.026,
+        roughnessMap: railingTex.roughnessMap,
+        roughness: 0.28,
+        metalness: 0.86,
+        envMap,
+        envMapIntensity: 1.22,
       })
     );
 
@@ -1418,9 +1695,11 @@ export class VoxelWorld {
         bumpMap: trimLongTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: trimLongTex.roughnessMap,
-        roughness: 0.85,
+        roughness: 0.28,
         emissiveIntensity: 1.15,
-        metalness: 0.36,
+        metalness: 0.85,
+        envMap,
+        envMapIntensity: 1.16,
       })
     );
 
@@ -1435,9 +1714,11 @@ export class VoxelWorld {
         bumpMap: trimShortTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: trimShortTex.roughnessMap,
-        roughness: 0.85,
+        roughness: 0.28,
         emissiveIntensity: 1.18,
-        metalness: 0.36,
+        metalness: 0.85,
+        envMap,
+        envMapIntensity: 1.16,
       })
     );
 
@@ -1469,9 +1750,12 @@ export class VoxelWorld {
         map: skylightTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: skylightTex.emissiveMap,
+        bumpMap: skylightTex.bumpMap,
+        bumpScale: 0.02,
+        roughnessMap: skylightTex.roughnessMap,
         emissiveIntensity: 0.9,
-        roughness: 0.24,
-        metalness: 0.1,
+        roughness: 0.3,
+        metalness: 0.5,
       })
     );
 
@@ -1485,6 +1769,8 @@ export class VoxelWorld {
       perimeterWallMat,
       pillarMat,
       slateMat,
+      railingMat,
+      alloyMat: railingMat,
       trimLongMat,
       trimShortMat,
       conduitMat,
@@ -1495,12 +1781,13 @@ export class VoxelWorld {
   }
 
   _applyBiomeAtmosphere(biome, isDungeon = false) {
-    const fogColor = new THREE.Color(biome.fogColor).lerp(new THREE.Color('#0f141e'), 0.38);
+    const fogPreset = BIOME_FOG_PALETTE[biome.id] || BIOME_FOG_PALETTE.DATA_VAULT;
+    const fogColor = new THREE.Color(fogPreset.hex);
     const lightColor = new THREE.Color(biome.lightColor);
 
     this.scene.background = fogColor;
-    // Calibrated fog density for larger multi-room sightlines while preserving atmospheric separation
-    this.scene.fog = new THREE.FogExp2(fogColor, biome.fogDensity * (isDungeon ? 0.54 : 0.62));
+    // Dark desaturated biome-tinted FogExp2 separating foreground enemies from distant multi-room walls
+    this.scene.fog = new THREE.FogExp2(fogColor, fogPreset.density);
 
     this.ambientLight.color.setHex(0x2f3c52).lerp(lightColor, 0.26);
     this.hemiLight.color.setHex(0x3a4c68).lerp(lightColor, 0.3);
@@ -1509,97 +1796,16 @@ export class VoxelWorld {
     this.fillDirLight.color.setHex(0x5a6e91).lerp(lightColor, 0.22);
     this.rimLight.color.setHex(0x8fc4ff).lerp(lightColor, 0.35);
     this.rimLight.intensity = isDungeon ? 1.05 : 0.8;
+
+    this._configureBiomeMotes(biome, isDungeon);
   }
 
   /**
-   * Pooled ~250-particle GPU `THREE.Points` atmospheric biome mote system:
-   * wraps smoothly inside a 56x15x56m volume around the player camera so every room and corridor
-   * has living floating motes (cyan data dust, emerald spores, rising embers, or violet static).
+   * Updates the persistent pooled 250-particle GPU `THREE.Points` biome mote system for `biome`
+   * (zero mid-run allocations or CPU particle loops).
    */
-  _buildBiomeMotesSystem(biome, count = 250) {
-    const geom = new THREE.BufferGeometry();
-    this._disposableGeometries.add(geom);
-
-    const positions = new Float32Array(count * 3);
-    const seeds = new Float32Array(count * 3);
-    const spanX = 56;
-    const spanY = 14.5;
-    const spanZ = 56;
-
-    for (let i = 0; i < count; i++) {
-      positions[i * 3] = (Math.random() - 0.5) * spanX;
-      positions[i * 3 + 1] = 0.3 + Math.random() * spanY;
-      positions[i * 3 + 2] = (Math.random() - 0.5) * spanZ;
-
-      seeds[i * 3] = (Math.random() - 0.5) * 0.8;
-      seeds[i * 3 + 1] = 0.35 + Math.random() * 0.95;
-      seeds[i * 3 + 2] = Math.random() * Math.PI * 2;
-    }
-
-    geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-
-    const moteTex = createSoftMoteTexture();
-    this._disposableTextures.add(moteTex);
-
-    const isEmber = biome.id === 'SLAG_FOUNDRY';
-    const isSpore = biome.id === 'ALIEN_SANCTUM';
-    const isStatic = biome.id === 'REACTOR_CORE';
-
-    const moteColor = new THREE.Color(biome.accentColor).lerp(
-      new THREE.Color(isEmber ? '#ffd54f' : '#ffffff'),
-      isEmber ? 0.35 : 0.25
-    );
-
-    const mat = this._trackMaterial(
-      new THREE.PointsMaterial({
-        color: moteColor,
-        map: moteTex,
-        size: isSpore ? 0.26 : isEmber ? 0.22 : 0.18,
-        transparent: true,
-        opacity: isEmber ? 0.78 : 0.58,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        sizeAttenuation: true,
-      })
-    );
-
-    const points = new THREE.Points(geom, mat);
-    points.frustumCulled = false;
-    this.envGroup.add(points);
-
-    const halfX = spanX * 0.5;
-    const halfZ = spanZ * 0.5;
-
-    this._animatedCallbacks.push((dt, elapsed) => {
-      const camPos = this.camera.position;
-      const arr = geom.attributes.position.array;
-      const vertSpeed = isEmber ? 1.75 : isSpore ? 0.32 : isStatic ? 0.65 : -0.24;
-
-      for (let i = 0; i < count; i++) {
-        const idx = i * 3;
-        const phase = seeds[idx + 2];
-        let px = arr[idx] + (seeds[idx] + Math.sin(elapsed * 1.1 + phase) * 0.28) * dt;
-        let py = arr[idx + 1] + vertSpeed * seeds[idx + 1] * dt;
-        let pz = arr[idx + 2] + Math.cos(elapsed * 0.9 + phase) * 0.26 * dt;
-
-        // Wrap particles smoothly around the active camera volume
-        if (px - camPos.x > halfX) px -= spanX;
-        else if (px - camPos.x < -halfX) px += spanX;
-
-        if (pz - camPos.z > halfZ) pz -= spanZ;
-        else if (pz - camPos.z < -halfZ) pz += spanZ;
-
-        const minY = camPos.y - 4.0;
-        const maxY = camPos.y + spanY - 4.0;
-        if (py > maxY) py = minY + ((py - maxY) % spanY);
-        else if (py < minY) py = maxY - ((minY - py) % spanY);
-
-        arr[idx] = px;
-        arr[idx + 1] = py;
-        arr[idx + 2] = pz;
-      }
-      geom.attributes.position.needsUpdate = true;
-    });
+  _buildBiomeMotesSystem(biome) {
+    this._configureBiomeMotes(biome, this.currentLayoutType === 'COMBAT');
   }
 
   /**
@@ -3856,8 +4062,8 @@ export class VoxelWorld {
         bumpMap: lavaTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: lavaTex.roughnessMap,
-        roughness: 1.0,
-        emissiveIntensity: 1.85,
+        roughness: 0.88,
+        emissiveIntensity: 1.65,
       })
     );
 
@@ -4239,6 +4445,22 @@ export class VoxelWorld {
     const prevTarget = this.renderer.getRenderTarget();
     this.renderer.setRenderTarget(this.composer.readBuffer);
     this.renderer.compile(this.scene, this.camera);
+
+    if (
+      this.gtaoPass &&
+      this.gtaoPass.enabled &&
+      this.gtaoPass.normalMaterial &&
+      this.gtaoPass.normalRenderTarget
+    ) {
+      const prevOverride = this.scene.overrideMaterial;
+      this.gtaoPass._overrideVisibility();
+      this.scene.overrideMaterial = this.gtaoPass.normalMaterial;
+      this.renderer.setRenderTarget(this.gtaoPass.normalRenderTarget);
+      this.renderer.compile(this.scene, this.camera);
+      this.scene.overrideMaterial = prevOverride;
+      this.gtaoPass._restoreVisibility();
+    }
+
     this.renderer.setRenderTarget(prevTarget);
   }
 
@@ -4420,6 +4642,11 @@ export class VoxelWorld {
 
   update(dt) {
     this.elapsed += dt;
+
+    if (this._biomeMotesMat) {
+      this._biomeMotesMat.uniforms.uTime.value = this.elapsed;
+      this._biomeMotesMat.uniforms.uCamPos.value.copy(this.camera.position);
+    }
 
     if (this.hubController) {
       this.hubController.update(dt, this.elapsed);
