@@ -1125,14 +1125,72 @@ class VoxelEnemy {
     };
   }
 
-  _isBlockedAt(nx, nz, extraMargin = 0.06, testY = this.position.y) {
+  /**
+   * Samples progressive walkable elevation from `this.position` to `(nx, nz)` across
+   * multi-step ramps, inter-chamber corridor ramps, and elevated catwalks so lookahead
+   * steering and wide-radius elites/bosses recognize stairways as open paths.
+   */
+  _sampleWalkableElevationAt(nx, nz) {
+    const colliders = this.world.colliders;
+    if (this.isFlying) {
+      let deckY = 0;
+      const r = this.radius;
+      const maxDeckY = this.position.y + 3.0;
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        if (c.max.y <= 0.01 || c.max.y > maxDeckY) continue;
+        if (nx + r > c.min.x && nx - r < c.max.x && nz + r > c.min.z && nz - r < c.max.z) {
+          if (c.max.y > deckY) deckY = c.max.y;
+        }
+      }
+      return Math.max(this.position.y, deckY);
+    }
+
+    let curY = this.position.y;
+    const dx = nx - this.position.x;
+    const dz = nz - this.position.z;
+    const dist = Math.hypot(dx, dz);
+    const totalSpan = dist + this.radius * 0.85;
+    const dirX = dist > 0.001 ? dx / dist : 0;
+    const dirZ = dist > 0.001 ? dz / dist : 0;
+    const steps = Math.max(2, Math.min(6, Math.ceil(totalSpan / 0.55)));
+    const footR = Math.max(0.28, this.radius * 0.55);
+
+    for (let s = 1; s <= steps; s++) {
+      const d = (s / steps) * totalSpan;
+      const sx = this.position.x + dirX * Math.min(dist, d);
+      const sz = this.position.z + dirZ * Math.min(dist, d);
+      const fx = this.position.x + dirX * d;
+      const fz = this.position.z + dirZ * d;
+      const maxClimb = curY + 0.45;
+      let stepSupportY = 0;
+
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        if (c.max.y <= 0.01 || c.max.y > maxClimb) continue;
+        const hitsCenter =
+          sx + footR > c.min.x && sx - footR < c.max.x && sz + footR > c.min.z && sz - footR < c.max.z;
+        const hitsLead =
+          fx + 0.24 > c.min.x && fx - 0.24 < c.max.x && fz + 0.24 > c.min.z && fz - 0.24 < c.max.z;
+        if ((hitsCenter || hitsLead) && c.max.y > stepSupportY) {
+          stepSupportY = c.max.y;
+        }
+      }
+      curY = stepSupportY;
+    }
+
+    return curY;
+  }
+
+  _isBlockedAt(nx, nz, extraMargin = 0.06, testY = undefined) {
     const r = this.radius + extraMargin;
     if (!this.world.isPointInsideSector(nx, nz, r)) {
       return true;
     }
 
-    const minY = this.isFlying ? testY + 1.32 : testY + 0.44;
-    const maxY = this.isFlying ? testY + 2.58 : testY + Math.max(0.95, this.height);
+    const resolvedY = testY !== undefined ? testY : this._sampleWalkableElevationAt(nx, nz);
+    const minY = this.isFlying ? resolvedY + 1.32 : resolvedY + 0.44;
+    const maxY = this.isFlying ? resolvedY + 2.58 : resolvedY + Math.max(0.95, this.height);
     const probe = new THREE.Box3(
       new THREE.Vector3(nx - r, minY, nz - r),
       new THREE.Vector3(nx + r, maxY, nz + r)
@@ -1149,13 +1207,39 @@ class VoxelEnemy {
   }
 
   _updateGroundElevation(dt) {
-    if (this.isFlying || this.type === ENEMY_TYPES.LASER_TURRET) return;
-
-    const footR = Math.max(0.28, this.radius * 0.62);
-    const maxClimbY = this.position.y + 0.44;
-    let supportY = 0;
+    if (this.type === ENEMY_TYPES.LASER_TURRET) return;
 
     const colliders = this.world.colliders;
+    if (this.isFlying) {
+      let deckY = 0;
+      const r = this.radius + 0.25;
+      const maxDeckY = this.position.y + 3.0;
+      for (let i = 0; i < colliders.length; i++) {
+        const c = colliders[i];
+        if (c.max.y <= 0.01 || c.max.y > maxDeckY) continue;
+        if (
+          this.position.x + r > c.min.x &&
+          this.position.x - r < c.max.x &&
+          this.position.z + r > c.min.z &&
+          this.position.z - r < c.max.z
+        ) {
+          if (c.max.y > deckY) deckY = c.max.y;
+        }
+      }
+      const targetHint = THREE.MathUtils.clamp(
+        this._targetAltitudeHint || 0,
+        deckY,
+        deckY + 3.9
+      );
+      const desiredY = Math.max(deckY, targetHint);
+      this.position.y = THREE.MathUtils.lerp(this.position.y, desiredY, Math.min(1, dt * 4.5));
+      return;
+    }
+
+    const footR = Math.max(0.28, this.radius * 0.62);
+    const maxClimbY = this.position.y + 0.45;
+    let supportY = 0;
+
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i];
       if (c.max.y <= 0.01 || c.max.y > maxClimbY) continue;
@@ -1461,6 +1545,7 @@ class VoxelEnemy {
 
     const targetActor = this.manager._selectNearestTargetPlayer(this.position, combat);
     const activeTargetPos = targetActor ? targetActor.position : playerPos;
+    this._targetAltitudeHint = activeTargetPos ? activeTargetPos.y : 0;
     const activeTargetVel =
       targetActor && targetActor.velocity
         ? targetActor.velocity
@@ -1537,6 +1622,7 @@ class VoxelEnemy {
       }
 
       if (nearestAlly) {
+        this._targetAltitudeHint = nearestAlly.position.y;
         this._activeTetherAllyId = nearestAlly.netId;
         nearestAlly.aegisProtectedTimer = 0.25;
         const orbCenter = this.getCenterWorldPos();

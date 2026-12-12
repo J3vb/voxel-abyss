@@ -342,7 +342,9 @@ export class VoxelWorld {
     this.hubController = null;
     this._roomExitSpawned = false;
 
-    // Multi-Room Connected Sector state
+    // Multi-Room Connected Sector state & dynamic chamber extents
+    this.arenaSize = 46;
+    this.arenaHalfSize = 23;
     this.rooms = [];
     this.corridors = [];
     this.alcoveRoom = null;
@@ -1615,6 +1617,8 @@ export class VoxelWorld {
 
     const arenaSize = 46;
     const wallHeight = 10.6;
+    this.arenaSize = arenaSize;
+    this.arenaHalfSize = arenaSize * 0.5;
     this.sectorBounds.set(
       new THREE.Vector3(-23, -2, -23),
       new THREE.Vector3(23, wallHeight + 2, 23)
@@ -1751,10 +1755,14 @@ export class VoxelWorld {
     this.currentLayoutType = 'COMBAT';
     this.currentDepth = cleanDepth;
 
-    const resolvedSeed =
+    const rawOptSeed =
       roomOptions && Number.isFinite(roomOptions.seed)
-        ? roomOptions.seed >>> 0
-        : ((Math.random() * 0x7fffffff) | 1) >>> 0;
+        ? roomOptions.seed
+        : roomOptions && Number.isFinite(roomOptions.roomSeed)
+          ? roomOptions.roomSeed
+          : null;
+    const resolvedSeed =
+      rawOptSeed !== null ? rawOptSeed >>> 0 : ((Math.random() * 0x7fffffff) | 1) >>> 0;
     this.currentRoomSeed = resolvedSeed;
     const rng = createSeededRng(resolvedSeed);
 
@@ -1779,6 +1787,8 @@ export class VoxelWorld {
     this._lastRoomTemplate = chosenTemplate;
 
     this.clearEnvironment();
+    this.arenaSize = 68;
+    this.arenaHalfSize = 34;
     this._applyBiomeAtmosphere(biome, true);
     const mats = this._createBiomeMaterials(biome);
     this._activeMats = mats;
@@ -2186,12 +2196,14 @@ export class VoxelWorld {
    * can broadcast `LAUNCH_RUN` and all peers generate identical rooms, corridors, props & canisters.
    */
   getRoomDescriptor() {
+    const resolvedSeed = this.currentRoomSeed || 1337;
     return {
       depth: this.currentDepth,
       biomeKey: this.currentBiomeKey,
       template: this.currentRoomTemplate,
       roomCount: this.rooms.length || 1,
-      seed: this.currentRoomSeed || 1337,
+      seed: resolvedSeed,
+      roomSeed: resolvedSeed,
       hasOverclockPylon: Boolean(this.hasOverclockPylon),
     };
   }

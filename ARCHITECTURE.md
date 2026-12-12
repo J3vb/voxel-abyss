@@ -177,8 +177,8 @@ voxel-abyss/
     - `clearEnvironment()` — disposes all tracked room geometries, `InstancedMesh` materials, `Points` buffers, and `CanvasTexture`s (including `roughnessMap`)
     - `isPointInsideSector(x, z, pad = 0)` -> `boolean`, `clampToSectorBounds(x, z, pad = 0.5)` -> `{ x, z }`
     - `loadHub(biomeOverrideKey = 'NEXUS_HUB')` -> `BiomeConfig`
-    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ seed?, roomCount?, template?, hasOverclockPylon? }`)
-    - `getRoomDescriptor()` -> `{ depth, biomeKey, template, roomCount, seed, hasOverclockPylon }`
+    - `loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null)` -> `BiomeConfig` (`roomOptions`: `{ seed?, roomSeed?, roomCount?, template?, hasOverclockPylon? }`)
+    - `getRoomDescriptor()` -> `{ depth, biomeKey, template, roomCount, seed, roomSeed, hasOverclockPylon }`
     - `damageHazardCanister(canisterOrId, amount, isRemote = false)`, `detonateHazardCanister(canisterId, isRemote = false)`
     - `claimSupplyCacheShrine()` -> `THREE.Vector3 | null`
     - `loadEnvironment(biomeKey = 'NEXUS_HUB', layoutType = 'HUB')` -> `BiomeConfig`
@@ -187,7 +187,7 @@ voxel-abyss/
     - `claimLocalCyberForge(readyCount = 1, totalCount = 1)`, `updateCyberForgeSquadWait(readyCount = 1, totalCount = 1)`, `activateExitPortalsOnly()`
     - `getNearestInteractable(position)` -> `Interactable | null`
     - `update(dt)`, `render()`
-    - Multi-room state fields: `world.rooms`, `world.corridors`, `world.alcoveRoom`, `world.finalRoom`, `world.walkableZones`, `world.sectorBounds`, `world.entrySpawnPos`, `world.bossArenaCenter`, `world.hazardCanisters`, `world.onHazardCanisterDetonated`
+    - Multi-room & arena state fields: `world.arenaSize`, `world.arenaHalfSize`, `world.rooms`, `world.corridors`, `world.alcoveRoom`, `world.finalRoom`, `world.walkableZones`, `world.sectorBounds`, `world.entrySpawnPos`, `world.bossArenaCenter`, `world.hazardCanisters`, `world.onHazardCanisterDetonated`
 
 #### `src/combat.js`
 - **Role**: First-person kinematic controller (WASD, Sprint, Jump, Directional Dash with i-frames & post-processing chromatic pulse, sliding AABB collision with `0.42m` step-up), first-person 3D voxel weapon rigs (`src/models.js`) driven by damped Hooke's-law spring physics (recoil kickback/pitch/roll springs, mouse rotational sway spring, strafing bank, and landing suspension dip), hitscan raycasting against enemies, dummies & Destructible Hazard Canisters (`mesh.userData.hazardCanister`), dynamic reticle hit-marker states (`HIT`, `CRIT`, `KILL`), all 12 Blessing combat hooks, `Q` Tactical Abilities (`SHOCK_GRENADE`, `PHASE_NOVA`, `AUTO_TURRET`), environmental lava hazard damage, 4s out-of-combat shield regen, 3D floating damage/status sprites, Co-op `DOWNED` crawl + `3.0m` 3D revive ring, and remote peer shot FX / hit claim hooks.
