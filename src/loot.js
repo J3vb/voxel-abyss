@@ -424,9 +424,13 @@ export class LootManager {
       // Ballistic pop-out physics with obstacle bounce & walkable deck landing
       if (!d.grounded) {
         d.vel.y -= 18.0 * dt;
-        const halfArena = 20.2;
-        const nextX = THREE.MathUtils.clamp(d.root.position.x + d.vel.x * dt, -halfArena, halfArena);
-        const nextZ = THREE.MathUtils.clamp(d.root.position.z + d.vel.z * dt, -halfArena, halfArena);
+        const clampedDrop = this.world.clampToSectorBounds(
+          d.root.position.x + d.vel.x * dt,
+          d.root.position.z + d.vel.z * dt,
+          0.55
+        );
+        const nextX = clampedDrop.x;
+        const nextZ = clampedDrop.z;
         const nextY = d.root.position.y + d.vel.y * dt;
 
         const floorOffset = d.type === 'GEAR' ? 0.44 : 0.34;

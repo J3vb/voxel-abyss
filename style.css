@@ -795,6 +795,74 @@ kbd {
   transform: translateY(-50%);
 }
 
+/* Dynamic Reticle Hit-Marker (White = Hit, Gold = Crit, Crimson = Kill) */
+.hm-tick {
+  position: absolute;
+  width: 8px;
+  height: 2px;
+  background: #f4f9ff;
+  border-radius: 1px;
+  opacity: 0;
+  pointer-events: none;
+  box-shadow: 0 0 6px rgba(0, 242, 255, 0.75);
+  transition: opacity 0.05s ease, transform 0.07s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+
+.hm-tl {
+  top: 3px;
+  left: 2px;
+  transform: rotate(45deg) scale(0.65);
+}
+
+.hm-tr {
+  top: 3px;
+  right: 2px;
+  transform: rotate(-45deg) scale(0.65);
+}
+
+.hm-bl {
+  bottom: 3px;
+  left: 2px;
+  transform: rotate(-45deg) scale(0.65);
+}
+
+.hm-br {
+  bottom: 3px;
+  right: 2px;
+  transform: rotate(45deg) scale(0.65);
+}
+
+.crosshair.hit-active .hm-tick {
+  opacity: 0.95;
+}
+
+.crosshair.hit-active .hm-tl {
+  transform: translate(-3px, -3px) rotate(45deg) scale(1);
+}
+.crosshair.hit-active .hm-tr {
+  transform: translate(3px, -3px) rotate(-45deg) scale(1);
+}
+.crosshair.hit-active .hm-bl {
+  transform: translate(-3px, 3px) rotate(-45deg) scale(1);
+}
+.crosshair.hit-active .hm-br {
+  transform: translate(3px, 3px) rotate(45deg) scale(1);
+}
+
+.crosshair.hit-crit .hm-tick {
+  background: #ffd54f;
+  height: 2.5px;
+  width: 10px;
+  box-shadow: 0 0 10px rgba(255, 200, 0, 0.95);
+}
+
+.crosshair.hit-kill .hm-tick {
+  background: #ff3d57;
+  height: 2.5px;
+  width: 11px;
+  box-shadow: 0 0 12px rgba(255, 61, 87, 0.98);
+}
+
 /* [E] Interact Prompt */
 .interact-prompt {
   position: absolute;

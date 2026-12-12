@@ -1086,6 +1086,22 @@ export class NetworkManager {
       return;
     }
 
+    if (msg.type === 'CANISTER_DETONATE' && msg.canisterId) {
+      if (this.onRemoteCanisterDetonate) {
+        this.onRemoteCanisterDetonate(msg.canisterId);
+      }
+      this._broadcastToClients({ type: 'CANISTER_DETONATE', canisterId: msg.canisterId }, peerId);
+      return;
+    }
+
+    if (msg.type === 'SUPPLY_CACHE_CLAIM') {
+      if (this.onRemoteSupplyCache) {
+        this.onRemoteSupplyCache(member.name);
+      }
+      this._broadcastToClients({ type: 'SUPPLY_CACHE_CLAIM', byName: member.name }, peerId);
+      return;
+    }
+
     if (msg.type === 'DRAFT_READY') {
       member.draftReady = true;
       this._recomputeAndBroadcastForgeSync();
@@ -1183,6 +1199,16 @@ export class NetworkManager {
       case 'OVERCLOCK_ACTIVATE':
         if (this.onRemoteOverclock) {
           this.onRemoteOverclock(msg.byName || 'SQUADMATE');
+        }
+        break;
+      case 'CANISTER_DETONATE':
+        if (msg.canisterId && this.onRemoteCanisterDetonate) {
+          this.onRemoteCanisterDetonate(msg.canisterId);
+        }
+        break;
+      case 'SUPPLY_CACHE_CLAIM':
+        if (this.onRemoteSupplyCache) {
+          this.onRemoteSupplyCache(msg.byName || 'SQUADMATE');
         }
         break;
       case 'ROOM_CLEAR':
@@ -1418,6 +1444,30 @@ export class NetworkManager {
       });
     } else if (this.isClient()) {
       this._sendToHost({ type: 'OVERCLOCK_ACTIVATE' });
+    }
+  }
+
+  notifyCanisterDetonated(canisterId) {
+    if (!this.isActiveSession() || !canisterId) return;
+    if (this.isHost()) {
+      this._broadcastToClients({
+        type: 'CANISTER_DETONATE',
+        canisterId,
+      });
+    } else if (this.isClient()) {
+      this._sendToHost({ type: 'CANISTER_DETONATE', canisterId });
+    }
+  }
+
+  notifySupplyCacheClaimed() {
+    if (!this.isActiveSession()) return;
+    if (this.isHost()) {
+      this._broadcastToClients({
+        type: 'SUPPLY_CACHE_CLAIM',
+        byName: this.localName,
+      });
+    } else if (this.isClient()) {
+      this._sendToHost({ type: 'SUPPLY_CACHE_CLAIM' });
     }
   }
 

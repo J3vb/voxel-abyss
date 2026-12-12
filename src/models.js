@@ -2510,3 +2510,420 @@ export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE
   };
 }
 
+// ---------------------------------------------------------------------------
+// InstancedMesh Environmental Scenery Geometry Library & Hazard Canister Rigs
+// ---------------------------------------------------------------------------
+
+function makeBoxPart(w, h, d, x = 0, y = 0, z = 0, rx = 0, ry = 0, rz = 0) {
+  const g = new THREE.BoxGeometry(w, h, d);
+  if (rx || ry || rz) {
+    const m = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(rx, ry, rz));
+    g.applyMatrix4(m);
+  }
+  if (x || y || z) {
+    g.translate(x, y, z);
+  }
+  return g;
+}
+
+function mergePartList(parts) {
+  if (!parts || parts.length === 0) return null;
+  const merged = mergeGeometries(parts, false);
+  for (const p of parts) p.dispose();
+  merged.computeBoundingSphere();
+  return merged;
+}
+
+/**
+ * Returns cached `{ body, glow }` merged BufferGeometries for `THREE.InstancedMesh`
+ * architectural and biome-storytelling props. Geometries are marked `userData.shared = true`
+ * and cached once for the lifetime of the app so room transitions allocate zero prop geometry.
+ */
+export function getSceneryBatchGeometries() {
+  return {
+    // 1. Overhead Cable Tray (3.8m span ladder rack + dual conduit pipes + neon trace)
+    cableTray: {
+      body: cachedGeom('SCEN_CABLE_BODY', () =>
+        mergePartList([
+          makeBoxPart(3.8, 0.1, 0.12, 0, 0, -0.44),
+          makeBoxPart(3.8, 0.1, 0.12, 0, 0, 0.44),
+          makeBoxPart(0.12, 0.08, 0.96, -1.5, -0.02, 0),
+          makeBoxPart(0.12, 0.08, 0.96, -0.5, -0.02, 0),
+          makeBoxPart(0.12, 0.08, 0.96, 0.5, -0.02, 0),
+          makeBoxPart(0.12, 0.08, 0.96, 1.5, -0.02, 0),
+          makeBoxPart(0.1, 0.55, 0.1, -1.5, 0.28, -0.42),
+          makeBoxPart(0.1, 0.55, 0.1, 1.5, 0.28, -0.42),
+          makeBoxPart(0.1, 0.55, 0.1, -1.5, 0.28, 0.42),
+          makeBoxPart(0.1, 0.55, 0.1, 1.5, 0.28, 0.42),
+          makeBoxPart(3.76, 0.14, 0.16, 0, 0.08, -0.18),
+          makeBoxPart(3.76, 0.12, 0.14, 0, 0.07, 0.16),
+        ])
+      ),
+      glow: cachedGeom('SCEN_CABLE_GLOW', () =>
+        mergePartList([
+          makeBoxPart(3.72, 0.05, 0.06, 0, -0.04, 0),
+          makeBoxPart(0.18, 0.07, 0.22, -1.0, 0.09, -0.18),
+          makeBoxPart(0.18, 0.07, 0.22, 1.0, 0.09, -0.18),
+        ])
+      ),
+    },
+
+    // 2. Floor Grating Trim (3.2m ribbed deck plate + corner status pips)
+    floorGratingTrim: {
+      body: cachedGeom('SCEN_GRATE_BODY', () =>
+        mergePartList([
+          makeBoxPart(3.2, 0.05, 0.14, 0, 0.025, -0.48),
+          makeBoxPart(3.2, 0.05, 0.14, 0, 0.025, 0.48),
+          makeBoxPart(0.14, 0.05, 0.84, -1.53, 0.025, 0),
+          makeBoxPart(0.14, 0.05, 0.84, 1.53, 0.025, 0),
+          makeBoxPart(0.1, 0.04, 0.84, -0.9, 0.02, 0),
+          makeBoxPart(0.1, 0.04, 0.84, -0.3, 0.02, 0),
+          makeBoxPart(0.1, 0.04, 0.84, 0.3, 0.02, 0),
+          makeBoxPart(0.1, 0.04, 0.84, 0.9, 0.02, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_GRATE_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.24, 0.04, 0.06, -1.25, 0.04, -0.48),
+          makeBoxPart(0.24, 0.04, 0.06, 1.25, 0.04, -0.48),
+          makeBoxPart(0.24, 0.04, 0.06, -1.25, 0.04, 0.48),
+          makeBoxPart(0.24, 0.04, 0.06, 1.25, 0.04, 0.48),
+        ])
+      ),
+    },
+
+    // 3. Angled Wall Buttress (sloped heavy structural rib + glowing spine, local +Z faces into room)
+    wallButtress: {
+      body: cachedGeom('SCEN_BUTTRESS_BODY', () =>
+        mergePartList([
+          makeBoxPart(0.92, 0.65, 1.35, 0, 0.325, 0.58),
+          makeBoxPart(0.74, 4.6, 0.68, 0, 2.3, 0.28),
+          makeBoxPart(0.58, 2.8, 0.46, 0, 1.75, 0.72, -0.32, 0, 0),
+          makeBoxPart(0.86, 0.38, 0.88, 0, 4.55, 0.36),
+        ])
+      ),
+      glow: cachedGeom('SCEN_BUTTRESS_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.1, 2.55, 0.08, 0, 1.82, 0.96, -0.32, 0, 0),
+          makeBoxPart(0.46, 0.09, 0.1, 0, 4.55, 0.82),
+        ])
+      ),
+    },
+
+    // 4. Ventilation Duct (chunky wall/ceiling HVAC duct + louvered vents)
+    ventDuct: {
+      body: cachedGeom('SCEN_DUCT_BODY', () =>
+        mergePartList([
+          makeBoxPart(3.5, 0.74, 0.78, 0, 0, 0),
+          makeBoxPart(0.16, 0.88, 0.92, -1.55, 0, 0),
+          makeBoxPart(0.16, 0.88, 0.92, 0, 0, 0),
+          makeBoxPart(0.16, 0.88, 0.92, 1.55, 0, 0),
+          makeBoxPart(0.95, 0.1, 0.08, -0.78, 0.16, 0.41),
+          makeBoxPart(0.95, 0.1, 0.08, -0.78, 0.0, 0.41),
+          makeBoxPart(0.95, 0.1, 0.08, -0.78, -0.16, 0.41),
+          makeBoxPart(0.95, 0.1, 0.08, 0.78, 0.16, 0.41),
+          makeBoxPart(0.95, 0.1, 0.08, 0.78, 0.0, 0.41),
+          makeBoxPart(0.95, 0.1, 0.08, 0.78, -0.16, 0.41),
+        ])
+      ),
+      glow: cachedGeom('SCEN_DUCT_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.1, 0.24, 0.06, 0, 0, 0.45),
+          makeBoxPart(0.55, 0.05, 0.05, -0.78, -0.3, 0.4),
+          makeBoxPart(0.55, 0.05, 0.05, 0.78, -0.3, 0.4),
+        ])
+      ),
+    },
+
+    // 5. Supply Crate Cluster (armored cargo crate + side lockbox, ~1.5x1.1x1.2m)
+    supplyCrate: {
+      body: cachedGeom('SCEN_CRATE_BODY', () =>
+        mergePartList([
+          makeBoxPart(1.15, 0.92, 1.05, -0.2, 0.46, 0),
+          makeBoxPart(1.23, 0.12, 1.13, -0.2, 0.1, 0),
+          makeBoxPart(1.23, 0.12, 1.13, -0.2, 0.86, 0),
+          makeBoxPart(0.68, 0.58, 0.72, 0.62, 0.29, 0.12, 0, 0.18, 0),
+          makeBoxPart(0.54, 0.36, 0.52, -0.22, 1.1, -0.06, 0, -0.12, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_CRATE_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.32, 0.08, 0.06, -0.2, 0.54, 0.54),
+          makeBoxPart(0.32, 0.08, 0.06, -0.2, 0.54, -0.54),
+          makeBoxPart(0.18, 0.06, 0.06, 0.62, 0.38, 0.49, 0, 0.18, 0),
+        ])
+      ),
+    },
+
+    // 6. Slow-Rotating Ceiling Turbine (6-vane exhaust rotor, radius ~2.1m)
+    ceilingTurbine: {
+      body: cachedGeom('SCEN_TURBINE_BODY', () => {
+        const parts = [makeBoxPart(0.76, 0.42, 0.76, 0, 0, 0)];
+        for (let i = 0; i < 6; i++) {
+          const ang = (i / 6) * Math.PI * 2;
+          const cx = Math.cos(ang) * 1.18;
+          const cz = Math.sin(ang) * 1.18;
+          parts.push(makeBoxPart(1.75, 0.09, 0.38, cx, 0, cz, 0.24, -ang, 0));
+        }
+        return mergePartList(parts);
+      }),
+      glow: cachedGeom('SCEN_TURBINE_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.42, 0.12, 0.42, 0, -0.22, 0),
+        ])
+      ),
+    },
+
+    // 7. Flickering Status Beacon (armored bracket + glowing warning prism)
+    statusBeacon: {
+      body: cachedGeom('SCEN_BEACON_BODY', () =>
+        mergePartList([
+          makeBoxPart(0.34, 0.42, 0.24, 0, 0, 0),
+          makeBoxPart(0.4, 0.08, 0.3, 0, 0.18, 0.02),
+          makeBoxPart(0.4, 0.08, 0.3, 0, -0.18, 0.02),
+        ])
+      ),
+      glow: cachedGeom('SCEN_BEACON_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.22, 0.24, 0.2, 0, 0, 0.1),
+        ])
+      ),
+    },
+
+    // 8. DATA_VAULT — Server Monolith (3.5m tall mainframe rack + multi-row data LEDs)
+    serverMonolith: {
+      body: cachedGeom('SCEN_SERVER_BODY', () =>
+        mergePartList([
+          makeBoxPart(1.36, 0.24, 0.96, 0, 0.12, 0),
+          makeBoxPart(1.18, 3.25, 0.82, 0, 1.84, 0),
+          makeBoxPart(0.12, 3.1, 0.9, -0.58, 1.8, 0),
+          makeBoxPart(0.12, 3.1, 0.9, 0.58, 1.8, 0),
+          makeBoxPart(1.28, 0.2, 0.9, 0, 3.52, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_SERVER_GLOW', () => {
+        const leds = [];
+        for (let r = 0; r < 6; r++) {
+          const y = 0.65 + r * 0.46;
+          leds.push(makeBoxPart(0.78, 0.07, 0.06, 0, y, 0.42));
+          leds.push(makeBoxPart(0.78, 0.07, 0.06, 0, y, -0.42));
+        }
+        leds.push(makeBoxPart(0.06, 2.7, 0.08, -0.62, 1.85, 0.36));
+        leds.push(makeBoxPart(0.06, 2.7, 0.08, 0.62, 1.85, 0.36));
+        return mergePartList(leds);
+      }),
+    },
+
+    // 9. DATA_VAULT — Data Terminal Lectern
+    dataTerminal: {
+      body: cachedGeom('SCEN_TERM_BODY', () =>
+        mergePartList([
+          makeBoxPart(0.95, 0.18, 0.76, 0, 0.09, 0),
+          makeBoxPart(0.62, 0.96, 0.52, 0, 0.64, -0.05),
+          makeBoxPart(0.92, 0.14, 0.64, 0, 1.15, 0.04, 0.38, 0, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_TERM_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.76, 0.05, 0.44, 0, 1.21, 0.05, 0.38, 0, 0),
+          makeBoxPart(0.72, 0.42, 0.04, 0, 1.56, -0.14, 0.15, 0, 0),
+        ])
+      ),
+    },
+
+    // 10. ALIEN_SANCTUM — Floating Crystal Formation (carved plinth + angled crystal shards)
+    crystalCluster: {
+      body: cachedGeom('SCEN_CRYSTAL_BODY', () =>
+        mergePartList([
+          makeBoxPart(1.38, 0.26, 1.38, 0, 0.13, 0),
+          makeBoxPart(0.98, 0.24, 0.98, 0, 0.36, 0, 0, 0.4, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_CRYSTAL_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.32, 1.75, 0.32, 0, 1.45, 0, 0.06, 0.35, -0.04),
+          makeBoxPart(0.24, 1.25, 0.24, -0.34, 1.18, 0.18, 0.18, 0.2, 0.26),
+          makeBoxPart(0.24, 1.18, 0.24, 0.36, 1.12, -0.16, -0.2, 0.5, -0.24),
+          makeBoxPart(0.18, 0.88, 0.18, 0.14, 0.98, 0.34, 0.28, 0.1, -0.14),
+          makeBoxPart(0.18, 0.84, 0.18, -0.22, 0.96, -0.32, -0.26, 0.4, 0.18),
+        ])
+      ),
+    },
+
+    // 11. ALIEN_SANCTUM — Ancient Carved Pylon
+    ancientPylon: {
+      body: cachedGeom('SCEN_PYLON_BODY', () =>
+        mergePartList([
+          makeBoxPart(1.34, 0.38, 1.34, 0, 0.19, 0),
+          makeBoxPart(0.96, 3.3, 0.96, 0, 2.0, 0),
+          makeBoxPart(1.16, 0.32, 1.16, 0, 3.74, 0),
+          makeBoxPart(0.66, 0.58, 0.66, 0, 4.18, 0, 0, 0.78, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_PYLON_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.12, 2.6, 1.0, 0, 2.05, 0),
+          makeBoxPart(1.0, 2.6, 0.12, 0, 2.05, 0),
+          makeBoxPart(0.36, 0.36, 0.36, 0, 4.58, 0, 0.4, 0.5, 0.4),
+        ])
+      ),
+    },
+
+    // 12. SLAG_FOUNDRY — Heavy Industrial Pipe Manifold
+    industrialPipe: {
+      body: cachedGeom('SCEN_PIPE_BODY', () =>
+        mergePartList([
+          makeBoxPart(0.46, 4.2, 0.46, -0.36, 2.1, 0),
+          makeBoxPart(0.36, 4.2, 0.36, 0.36, 2.1, 0),
+          makeBoxPart(1.26, 0.22, 0.64, 0, 0.9, 0),
+          makeBoxPart(1.26, 0.22, 0.64, 0, 2.4, 0),
+          makeBoxPart(1.26, 0.22, 0.64, 0, 3.7, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_PIPE_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.5, 0.18, 0.5, -0.36, 1.65, 0),
+          makeBoxPart(0.5, 0.18, 0.5, -0.36, 3.05, 0),
+          makeBoxPart(0.4, 0.14, 0.4, 0.36, 1.65, 0),
+        ])
+      ),
+    },
+
+    // 13. SLAG_FOUNDRY — Chevron Hazard Barrier
+    hazardBarrier: {
+      body: cachedGeom('SCEN_BARRIER_BODY', () =>
+        mergePartList([
+          makeBoxPart(2.2, 0.24, 0.72, 0, 0.12, 0),
+          makeBoxPart(2.05, 0.78, 0.48, 0, 0.62, 0),
+          makeBoxPart(0.24, 1.08, 0.58, -0.92, 0.54, 0),
+          makeBoxPart(0.24, 1.08, 0.58, 0.92, 0.54, 0),
+        ])
+      ),
+      glow: cachedGeom('SCEN_BARRIER_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.16, 0.52, 0.52, -0.46, 0.64, 0, 0, 0, 0.45),
+          makeBoxPart(0.16, 0.52, 0.52, 0.0, 0.64, 0, 0, 0, 0.45),
+          makeBoxPart(0.16, 0.52, 0.52, 0.46, 0.64, 0, 0, 0, 0.45),
+        ])
+      ),
+    },
+
+    // 14. REACTOR_CORE — Vertical Plasma Conduit
+    plasmaConduit: {
+      body: cachedGeom('SCEN_CONDUIT_BODY', () =>
+        mergePartList([
+          makeBoxPart(1.16, 0.34, 1.16, 0, 0.17, 0),
+          makeBoxPart(1.02, 0.24, 1.02, 0, 1.75, 0),
+          makeBoxPart(1.02, 0.24, 1.02, 0, 3.35, 0),
+          makeBoxPart(1.16, 0.34, 1.16, 0, 4.95, 0),
+          makeBoxPart(0.14, 4.8, 0.14, -0.44, 2.55, -0.44),
+          makeBoxPart(0.14, 4.8, 0.14, 0.44, 2.55, -0.44),
+          makeBoxPart(0.14, 4.8, 0.14, -0.44, 2.55, 0.44),
+          makeBoxPart(0.14, 4.8, 0.14, 0.44, 2.55, 0.44),
+        ])
+      ),
+      glow: cachedGeom('SCEN_CONDUIT_GLOW', () =>
+        mergePartList([
+          makeBoxPart(0.42, 4.65, 0.42, 0, 2.55, 0),
+        ])
+      ),
+    },
+
+    // 15. REACTOR_CORE / Animated — Pulsing Energy Containment Ring (octagonal)
+    turbineRing: {
+      body: cachedGeom('SCEN_RING_BODY', () => {
+        const parts = [];
+        for (let i = 0; i < 8; i++) {
+          const ang = (i / 8) * Math.PI * 2;
+          parts.push(
+            makeBoxPart(0.42, 0.24, 0.34, Math.cos(ang) * 1.42, 0, Math.sin(ang) * 1.42, 0, -ang, 0)
+          );
+        }
+        return mergePartList(parts);
+      }),
+      glow: cachedGeom('SCEN_RING_GLOW', () => {
+        const parts = [];
+        for (let i = 0; i < 8; i++) {
+          const ang = ((i + 0.5) / 8) * Math.PI * 2;
+          parts.push(
+            makeBoxPart(0.76, 0.12, 0.18, Math.cos(ang) * 1.38, 0, Math.sin(ang) * 1.38, 0, -ang, 0)
+          );
+        }
+        return mergePartList(parts);
+      }),
+    },
+  };
+}
+
+/**
+ * Builds a procedural 3D Destructible Hazard Canister (`'PYRO'` Volatile Barrel or `'CRYO'` Coolant Cell).
+ * Includes an invisible raycast hitbox mesh (`hitMesh`) sized for crisp FPS gunplay.
+ */
+export function buildHazardCanisterRig(kind = 'PYRO') {
+  const isCryo = kind === 'CRYO';
+  const primaryHex = isCryo ? '#00e5ff' : '#ff5722';
+  const shellHex = isCryo ? 0x223349 : 0x3b1e1c;
+  const trimHex = isCryo ? 0x7093b5 : 0x8c5a3c;
+
+  const root = new THREE.Group();
+  const bodyMat = createCarbonMaterial(shellHex);
+  const metalMat = createGunmetalMaterial(trimHex);
+  const coreMat = createCoreMaterial(primaryHex, 2.05);
+  const hitMat = new THREE.MeshBasicMaterial({
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+
+  const ownedMaterials = [bodyMat, metalMat, coreMat, hitMat];
+  const ownedGeometries = [];
+
+  const addPart = (w, h, d, x, y, z, mat) => {
+    const mesh = new THREE.Mesh(boxGeom(w, h, d), mat);
+    mesh.position.set(x, y, z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    root.add(mesh);
+    return mesh;
+  };
+
+  // Base & top armored end-caps
+  addPart(0.76, 0.16, 0.76, 0, 0.08, 0, metalMat);
+  addPart(0.76, 0.16, 0.76, 0, 1.34, 0, metalMat);
+  addPart(0.64, 0.28, 0.64, 0, 0.28, 0, bodyMat);
+  addPart(0.64, 0.28, 0.64, 0, 1.12, 0, bodyMat);
+
+  // Mid waist band + 4 protective vertical cage ribs
+  addPart(0.72, 0.14, 0.72, 0, 0.71, 0, metalMat);
+  for (const [rx, rz] of [
+    [-0.31, -0.31],
+    [0.31, -0.31],
+    [-0.31, 0.31],
+    [0.31, 0.31],
+  ]) {
+    addPart(0.11, 1.14, 0.11, rx, 0.71, rz, metalMat);
+  }
+
+  // Exposed glowing elemental pressure core & top valve beacon
+  const coreLower = addPart(0.52, 0.32, 0.52, 0, 0.5, 0, coreMat);
+  const coreUpper = addPart(0.52, 0.32, 0.52, 0, 0.92, 0, coreMat);
+  addPart(0.28, 0.14, 0.28, 0, 1.48, 0, metalMat);
+  const beaconMesh = addPart(0.16, 0.14, 0.16, 0, 1.59, 0, coreMat);
+
+  // Generous invisible hitbox so fast FPS flick-shots connect cleanly
+  const hitMesh = new THREE.Mesh(boxGeom(0.98, 1.66, 0.98), hitMat);
+  hitMesh.position.set(0, 0.83, 0);
+  root.add(hitMesh);
+
+  return {
+    root,
+    hitMesh,
+    coreMat,
+    coreMeshes: [coreLower, coreUpper, beaconMesh],
+    primaryHex,
+    ownedGeometries,
+    ownedMaterials,
+  };
+}
+
+
