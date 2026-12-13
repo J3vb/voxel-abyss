@@ -1328,6 +1328,15 @@ export class CombatController {
   }
 
   _moveAndSlide(dt) {
+    const horizDist = Math.hypot(this.velocity.x * dt, this.velocity.z * dt);
+    const subSteps = Math.max(1, Math.min(5, Math.ceil(horizDist / 0.34)));
+    const subDt = dt / subSteps;
+    for (let s = 0; s < subSteps; s++) {
+      this._moveAndSlideStep(subDt);
+    }
+  }
+
+  _moveAndSlideStep(dt) {
     const colliders = this.world.colliders;
     const epsilon = 0.0005;
 
@@ -1460,8 +1469,14 @@ export class CombatController {
       }
     }
 
-    if (this.position.y < -15) {
-      this.resetSpawn();
+    if (this.position.y < -18) {
+      const entry = this.world && this.world.entrySpawnPos;
+      this.resetSpawn(
+        entry ? entry.x : 0,
+        entry ? entry.y : 0.05,
+        entry ? entry.z : 13.5,
+        this.yaw
+      );
     }
   }
 
@@ -2209,7 +2224,7 @@ export class CombatController {
       p.mesh.rotation.x += dt * 9;
       p.mesh.rotation.y += dt * 12;
 
-      let hitSomething = nextPos.y <= 0.14 || p.life <= 0;
+      let hitSomething = nextPos.y <= -8.0 || p.life <= 0;
       if (!hitSomething) {
         for (const c of this.world.colliders) {
           if (c.containsPoint(nextPos)) {

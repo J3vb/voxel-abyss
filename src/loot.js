@@ -434,11 +434,11 @@ export class LootManager {
         const nextY = d.root.position.y + d.vel.y * dt;
 
         const floorOffset = d.type === 'GEAR' ? 0.44 : 0.34;
-        let supportSurfaceY = 0;
+        let supportSurfaceY = -12.0;
         let blockedHorizontal = false;
 
         for (const c of this.world.colliders) {
-          if (c.max.y <= 0.05) continue;
+          if (c.max.y < -11.5) continue;
           const insideXZ =
             nextX + 0.25 > c.min.x &&
             nextX - 0.25 < c.max.x &&
@@ -446,17 +446,16 @@ export class LootManager {
             nextZ - 0.25 < c.max.z;
           if (!insideXZ) continue;
 
-          // Only treat low steps (<= 0.85m) or wide walkable decks/ramps (min span >= 1.4m) as landing surfaces
-          // so Gear Cores bounce off narrow waist-high cover barricades onto the walkable floor!
           const minSpan = Math.min(c.max.x - c.min.x, c.max.z - c.min.z);
-          const isWalkableDeck = c.max.y <= 0.85 || minSpan >= 1.4;
+          const isWalkableDeck = minSpan >= 1.35 || c.max.y <= 0.6;
 
-          if (c.max.y <= 2.65 && isWalkableDeck && d.root.position.y >= c.max.y - 0.15) {
+          if (isWalkableDeck && d.root.position.y >= c.max.y - 0.2) {
             supportSurfaceY = Math.max(supportSurfaceY, c.max.y);
-          } else if (nextY < c.max.y + floorOffset) {
+          } else if (nextY < c.max.y + floorOffset && nextY + 0.35 > c.min.y) {
             blockedHorizontal = true;
           }
         }
+        if (supportSurfaceY < -11.0) supportSurfaceY = 0;
 
         if (blockedHorizontal) {
           d.vel.x *= -0.5;

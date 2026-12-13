@@ -1133,12 +1133,12 @@ class VoxelEnemy {
   _sampleWalkableElevationAt(nx, nz) {
     const colliders = this.world.colliders;
     if (this.isFlying) {
-      let deckY = 0;
+      let deckY = -3.5;
       const r = this.radius;
-      const maxDeckY = this.position.y + 3.0;
+      const maxDeckY = Math.max(this.position.y + 3.6, (this._targetAltitudeHint || 0) + 1.5);
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
-        if (c.max.y <= 0.01 || c.max.y > maxDeckY) continue;
+        if (c.max.y < -10.0 || c.max.y > maxDeckY) continue;
         if (nx + r > c.min.x && nx - r < c.max.x && nz + r > c.min.z && nz - r < c.max.z) {
           if (c.max.y > deckY) deckY = c.max.y;
         }
@@ -1162,12 +1162,12 @@ class VoxelEnemy {
       const sz = this.position.z + dirZ * Math.min(dist, d);
       const fx = this.position.x + dirX * d;
       const fz = this.position.z + dirZ * d;
-      const maxClimb = curY + 0.45;
-      let stepSupportY = 0;
+      const maxClimb = curY + 0.46;
+      let stepSupportY = -12.0;
 
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
-        if (c.max.y <= 0.01 || c.max.y > maxClimb) continue;
+        if (c.max.y < -10.0 || c.max.y > maxClimb) continue;
         const hitsCenter =
           sx + footR > c.min.x && sx - footR < c.max.x && sz + footR > c.min.z && sz - footR < c.max.z;
         const hitsLead =
@@ -1176,7 +1176,9 @@ class VoxelEnemy {
           stepSupportY = c.max.y;
         }
       }
-      curY = stepSupportY;
+      if (stepSupportY > -11.0) {
+        curY = stepSupportY;
+      }
     }
 
     return curY;
@@ -1211,12 +1213,12 @@ class VoxelEnemy {
 
     const colliders = this.world.colliders;
     if (this.isFlying) {
-      let deckY = 0;
+      let deckY = -3.5;
       const r = this.radius + 0.25;
-      const maxDeckY = this.position.y + 3.0;
+      const maxDeckY = Math.max(this.position.y + 3.6, (this._targetAltitudeHint || 0) + 1.5);
       for (let i = 0; i < colliders.length; i++) {
         const c = colliders[i];
-        if (c.max.y <= 0.01 || c.max.y > maxDeckY) continue;
+        if (c.max.y < -10.0 || c.max.y > maxDeckY) continue;
         if (
           this.position.x + r > c.min.x &&
           this.position.x - r < c.max.x &&
@@ -1228,8 +1230,8 @@ class VoxelEnemy {
       }
       const targetHint = THREE.MathUtils.clamp(
         this._targetAltitudeHint || 0,
-        deckY,
-        deckY + 3.9
+        Math.max(0, deckY),
+        Math.max(deckY + 3.9, (this._targetAltitudeHint || 0) + 0.6)
       );
       const desiredY = Math.max(deckY, targetHint);
       this.position.y = THREE.MathUtils.lerp(this.position.y, desiredY, Math.min(1, dt * 4.5));
@@ -1237,12 +1239,12 @@ class VoxelEnemy {
     }
 
     const footR = Math.max(0.28, this.radius * 0.62);
-    const maxClimbY = this.position.y + 0.45;
-    let supportY = 0;
+    const maxClimbY = this.position.y + 0.46;
+    let supportY = -12.0;
 
     for (let i = 0; i < colliders.length; i++) {
       const c = colliders[i];
-      if (c.max.y <= 0.01 || c.max.y > maxClimbY) continue;
+      if (c.max.y < -10.0 || c.max.y > maxClimbY) continue;
       if (
         this.position.x + footR > c.min.x &&
         this.position.x - footR < c.max.x &&
@@ -1253,6 +1255,9 @@ class VoxelEnemy {
           supportY = c.max.y;
         }
       }
+    }
+    if (supportY < -11.0) {
+      supportY = -3.5;
     }
 
     if (supportY >= this.position.y - 0.06) {
@@ -1273,6 +1278,58 @@ class VoxelEnemy {
         this.verticalVel = 0;
       }
     }
+  }
+
+  /**
+   * Routes ground enemies up/down the 30-degree staircases and sunken-trench stairs
+   * (`world.stairLinks`) whenever their target player is on a different vertical story.
+   */
+  _resolveVerticalStairDir(activeTargetPos, fallbackDir) {
+    if (this.isFlying || this.isBoss || !activeTargetPos) return fallbackDir;
+    const dy = activeTargetPos.y - this.position.y;
+    if (Math.abs(dy) < 1.65) return fallbackDir;
+
+    const links = this.world.stairLinks;
+    if (!Array.isArray(links) || links.length === 0) return fallbackDir;
+
+    const climbing = dy > 0;
+    let bestWaypoint = null;
+    let bestScore = Infinity;
+
+    for (let i = 0; i < links.length; i++) {
+      const lk = links[i];
+      if (climbing) {
+        if (lk.minY > this.position.y + 0.95 || lk.maxY <= this.position.y + 0.65) continue;
+        const dBot = Math.hypot(lk.bottomPos.x - this.position.x, lk.bottomPos.z - this.position.z);
+        const onStair = this.position.y > lk.minY + 0.35 && dBot < 12.0;
+        const wp = onStair || dBot < 1.85 ? lk.topPos : lk.bottomPos;
+        const score =
+          dBot +
+          Math.hypot(lk.topPos.x - activeTargetPos.x, lk.topPos.z - activeTargetPos.z) * 0.35;
+        if (score < bestScore) {
+          bestScore = score;
+          bestWaypoint = wp;
+        }
+      } else {
+        if (lk.maxY < this.position.y - 1.1 || lk.minY >= this.position.y - 0.65) continue;
+        const dTop = Math.hypot(lk.topPos.x - this.position.x, lk.topPos.z - this.position.z);
+        const onStair = this.position.y < lk.maxY - 0.35 && dTop < 12.0;
+        const wp = onStair || dTop < 1.85 ? lk.bottomPos : lk.topPos;
+        const score =
+          dTop +
+          Math.hypot(lk.bottomPos.x - activeTargetPos.x, lk.bottomPos.z - activeTargetPos.z) * 0.35;
+        if (score < bestScore) {
+          bestScore = score;
+          bestWaypoint = wp;
+        }
+      }
+    }
+
+    if (!bestWaypoint) return fallbackDir;
+    const vx = bestWaypoint.x - this.position.x;
+    const vz = bestWaypoint.z - this.position.z;
+    const vLen = Math.hypot(vx, vz);
+    return vLen > 0.05 ? new THREE.Vector3(vx / vLen, 0, vz / vLen) : fallbackDir;
   }
 
   _resolveDepenetration() {
@@ -1427,11 +1484,12 @@ class VoxelEnemy {
       const tx = this.position.x + vec.x * blinkDist;
       const tz = this.position.z + vec.z * blinkDist;
 
-      let targetFloorY = 0;
+      let targetFloorY = -12.0;
+      const maxBlinkY = this.position.y + 6.2;
       for (const c of this.world.colliders) {
         if (
-          c.max.y > 0.05 &&
-          c.max.y <= 2.55 &&
+          c.max.y >= -4.0 &&
+          c.max.y <= maxBlinkY &&
           tx >= c.min.x + 0.45 &&
           tx <= c.max.x - 0.45 &&
           tz >= c.min.z + 0.45 &&
@@ -1440,6 +1498,7 @@ class VoxelEnemy {
           if (c.max.y > targetFloorY) targetFloorY = c.max.y;
         }
       }
+      if (targetFloorY < -10.0) continue;
 
       if (!this._isBlockedAt(tx, tz, 0.14, targetFloorY)) {
         const oldCenter = this.getCenterWorldPos();
@@ -1557,6 +1616,10 @@ class VoxelEnemy {
     const flatToPlayer = new THREE.Vector3(toPlayer.x, 0, toPlayer.z);
     const dist = Math.max(0.001, flatToPlayer.length());
     const dirToPlayer = flatToPlayer.clone().divideScalar(dist);
+    const diffStory = !this.isFlying && Math.abs(activeTargetPos.y - this.position.y) > 1.65;
+    const navDir = diffStory
+      ? this._resolveVerticalStairDir(activeTargetPos, dirToPlayer)
+      : dirToPlayer;
 
     const targetYaw = Math.atan2(dirToPlayer.x, dirToPlayer.z);
     this.root.rotation.y = targetYaw;
@@ -1684,7 +1747,7 @@ class VoxelEnemy {
       anim.blink = this.blinkAnimTimer / 0.22;
 
       this.blinkCooldown -= dt * rateMult;
-      if (this.blinkCooldown <= 0 && dist > 3.5) {
+      if (this.blinkCooldown <= 0 && (dist > 3.5 || diffStory)) {
         this.blinkCooldown = 3.1 + Math.random() * 1.1;
         if (this._tryPhaseBlink(dirToPlayer)) {
           this.burstShotsRemaining = 3;
@@ -1692,13 +1755,13 @@ class VoxelEnemy {
         }
       }
 
-      if (dist > 6.0) {
+      if (dist > 6.0 || diffStory) {
         anim.moveSpeed = 1;
-        const flankSlide = new THREE.Vector3(-dirToPlayer.z, 0, dirToPlayer.x).multiplyScalar(
-          this.strafeSign * 0.45
+        const flankSlide = new THREE.Vector3(-navDir.z, 0, navDir.x).multiplyScalar(
+          diffStory ? 0 : this.strafeSign * 0.45
         );
         this._steerAndMove(
-          dirToPlayer.clone().add(flankSlide).normalize(),
+          navDir.clone().add(flankSlide).normalize(),
           this.speed * slowMult,
           dt
         );
@@ -1735,8 +1798,8 @@ class VoxelEnemy {
         }
       }
     } else if (this.type === ENEMY_TYPES.SLAG_BOMBARDIER) {
-      if (dist > 13.5) {
-        this._steerAndMove(dirToPlayer, this.speed * slowMult, dt);
+      if (dist > 13.5 || diffStory) {
+        this._steerAndMove(navDir, this.speed * slowMult, dt);
         anim.moveSpeed = 1;
       } else if (dist < 6.8) {
         this._steerAndMove(dirToPlayer.clone().negate(), this.speed * 0.75 * slowMult, dt);
@@ -1756,12 +1819,17 @@ class VoxelEnemy {
         const muzzleWorld = this.muzzleOffset.clone().applyMatrix4(this.root.matrixWorld);
 
         const pVel = activeTargetVel;
-        const predX = THREE.MathUtils.clamp(activeTargetPos.x + pVel.x * 0.62, -18.5, 18.5);
-        const predZ = THREE.MathUtils.clamp(activeTargetPos.z + pVel.z * 0.62, -18.5, 18.5);
-        let impactY = 0;
+        const clampedPred = this.world.clampToSectorBounds(
+          activeTargetPos.x + pVel.x * 0.62,
+          activeTargetPos.z + pVel.z * 0.62,
+          1.1
+        );
+        const predX = clampedPred.x;
+        const predZ = clampedPred.z;
+        let impactY = -3.5;
         for (const c of this.world.colliders) {
           if (
-            c.max.y > 0.05 &&
+            c.max.y >= -4.0 &&
             c.max.y <= activeTargetPos.y + 1.4 &&
             predX >= c.min.x &&
             predX <= c.max.x &&
@@ -1785,7 +1853,7 @@ class VoxelEnemy {
 
       if (this.spiderPulseTimer > 0) {
         this.spiderPulseTimer -= dt * rateMult;
-        this._steerAndMove(dirToPlayer, this.speed * 0.45 * slowMult, dt);
+        this._steerAndMove(navDir, this.speed * 0.45 * slowMult, dt);
 
         const chargePct = 1 - Math.max(0, this.spiderPulseTimer / 0.48);
         anim.moveSpeed = 0.45;
@@ -1824,12 +1892,12 @@ class VoxelEnemy {
       } else {
         this.spiderPulseMesh.visible = false;
         anim.telegraph = 0;
-        if (dist > 1.7) {
+        if (dist > 1.7 || diffStory) {
           anim.moveSpeed = 1.25;
-          const zig = Math.sin(elapsed * 5.2 + this.phase) * 0.28;
-          const side = new THREE.Vector3(-dirToPlayer.z, 0, dirToPlayer.x);
+          const zig = diffStory ? 0 : Math.sin(elapsed * 5.2 + this.phase) * 0.28;
+          const side = new THREE.Vector3(-navDir.z, 0, navDir.x);
           this._steerAndMove(
-            dirToPlayer.clone().addScaledVector(side, zig).normalize(),
+            navDir.clone().addScaledVector(side, zig).normalize(),
             this.speed * slowMult,
             dt
           );
@@ -1845,17 +1913,19 @@ class VoxelEnemy {
         }
       }
     } else if (this.type === ENEMY_TYPES.STALKER_HOUND) {
-      anim.moveSpeed = this.lungeTimer > 0 ? 1.6 : dist > 1.85 ? 1 : 0;
+      anim.moveSpeed = this.lungeTimer > 0 ? 1.6 : dist > 1.85 || diffStory ? 1 : 0;
       anim.telegraph =
-        dist < 4.6 ? THREE.MathUtils.clamp((0.6 - this.attackCooldown) / 0.6, 0, 1) : 0;
+        !diffStory && dist < 4.6
+          ? THREE.MathUtils.clamp((0.6 - this.attackCooldown) / 0.6, 0, 1)
+          : 0;
 
       if (this.lungeTimer > 0) {
         this.lungeTimer -= dt;
-        this._steerAndMove(dirToPlayer, this.speed * 1.95 * slowMult, dt);
-      } else if (dist > 1.85) {
-        const zig = Math.sin(elapsed * 3.5 + this.phase) * 0.24;
-        const side = new THREE.Vector3(-dirToPlayer.z, 0, dirToPlayer.x);
-        const moveDir = dirToPlayer.clone().addScaledVector(side, zig).normalize();
+        this._steerAndMove(navDir, this.speed * 1.95 * slowMult, dt);
+      } else if (dist > 1.85 || diffStory) {
+        const zig = diffStory ? 0 : Math.sin(elapsed * 3.5 + this.phase) * 0.24;
+        const side = new THREE.Vector3(-navDir.z, 0, navDir.x);
+        const moveDir = navDir.clone().addScaledVector(side, zig).normalize();
         this._steerAndMove(moveDir, this.speed * slowMult, dt);
       } else {
         this._updateGroundElevation(dt);
@@ -1863,7 +1933,7 @@ class VoxelEnemy {
       }
 
       this.attackCooldown -= dt * rateMult;
-      if (dist < 4.6 && dist > 2.0 && this.attackCooldown <= 0.35 && this.lungeTimer <= 0) {
+      if (!diffStory && dist < 4.6 && dist > 2.0 && this.attackCooldown <= 0.35 && this.lungeTimer <= 0) {
         this.lungeTimer = 0.22;
       }
 
@@ -1925,8 +1995,8 @@ class VoxelEnemy {
         }
       }
     } else if (this.type === ENEMY_TYPES.HEAVY_GOLEM) {
-      if (dist > 5.5) {
-        this._steerAndMove(dirToPlayer, this.speed * slowMult, dt);
+      if (dist > 5.5 || diffStory) {
+        this._steerAndMove(navDir, this.speed * slowMult, dt);
         anim.moveSpeed = 1;
       } else {
         this._updateGroundElevation(dt);
@@ -2435,12 +2505,12 @@ export class EnemyManager {
       }
     }
 
-    if (!isFlying && pos.y > 0.1) {
+    if (!isFlying) {
       let hasSupport = false;
       const footCheck = Math.min(0.55, base.radius * 0.65);
       for (const col of this.world.colliders) {
         if (
-          Math.abs(col.max.y - pos.y) <= 0.09 &&
+          Math.abs(col.max.y - pos.y) <= 0.11 &&
           pos.x - footCheck >= col.min.x &&
           pos.x + footCheck <= col.max.x &&
           pos.z - footCheck >= col.min.z &&
@@ -2579,25 +2649,57 @@ export class EnemyManager {
     this.enemyGroup.add(group);
 
     const col = new THREE.Color(colorHex);
-    const cylGeom = new THREE.CylinderGeometry(0.18, 0.72, height, 10, 1, true);
-    const cylMat = new THREE.MeshBasicMaterial({
-      color: col,
+    const cylGeom = new THREE.CylinderGeometry(0.22, 0.78, height, 24, 1, true);
+    const cylMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uColor: { value: col },
+        uOpacity: { value: 0.48 },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vUv = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          vWorldPos = wp.xyz;
+          vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying vec2 vUv;
+        varying vec3 vWorldPos;
+        varying vec3 vWorldNormal;
+        void main() {
+          vec3 N = normalize(vWorldNormal);
+          vec3 V = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(clamp(abs(dot(N, V)), 0.0, 1.0), 2.2);
+          float vFade = smoothstep(1.0, 0.12, vUv.y) * smoothstep(0.0, 0.08, vUv.y);
+          float a = uOpacity * fresnel * vFade;
+          if (a < 0.002) discard;
+          gl_FragColor = vec4(uColor * a, a);
+        }
+      `,
       transparent: true,
-      opacity: 0.45,
       side: THREE.DoubleSide,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
     const cyl = new THREE.Mesh(cylGeom, cylMat);
     cyl.position.y = height * 0.5;
     group.add(cyl);
 
-    const ringGeom = new THREE.RingGeometry(0.45, 0.95, 20);
+    const ringGeom = new THREE.RingGeometry(0.45, 0.92, 24);
     const ringMat = new THREE.MeshBasicMaterial({
       color: col,
       transparent: true,
-      opacity: 0.85,
+      opacity: 0.72,
       side: THREE.DoubleSide,
       depthWrite: false,
+      blending: THREE.AdditiveBlending,
     });
     const ring = new THREE.Mesh(ringGeom, ringMat);
     ring.rotation.x = Math.PI * 0.5;
@@ -3686,6 +3788,9 @@ export class EnemyManager {
       } else {
         const ratio = wb.life / wb.maxLife;
         wb.mats[0].opacity = ratio * 0.48;
+        if (wb.mats[0].uniforms && wb.mats[0].uniforms.uOpacity) {
+          wb.mats[0].uniforms.uOpacity.value = ratio * 0.48;
+        }
         wb.mats[1].opacity = ratio * 0.88;
         wb.cyl.scale.set(ratio, 1, ratio);
         wb.ring.scale.setScalar(0.7 + (1 - ratio) * 0.85);
