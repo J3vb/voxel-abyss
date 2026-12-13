@@ -104,38 +104,66 @@ export class CombatController {
     this.reloadTimer = 0;
     this.isReloading = false;
 
-    // Viewmodel damped spring physics & reticle hit-marker state
+    // Viewmodel 6-DOF damped spring physics & reticle hit-marker state
     this.recoilOffsetZ = 0;
+    this._recoilOffsetY = 0;
     this.recoilPitch = 0;
+    this._recoilYaw = 0;
     this._recoilRoll = 0;
     this._recoilVelZ = 0;
+    this._recoilVelY = 0;
     this._recoilPitchVel = 0;
+    this._recoilYawVel = 0;
     this._recoilRollVel = 0;
+
     this.swayX = 0;
     this.swayY = 0;
     this._swayTargetX = 0;
     this._swayTargetY = 0;
     this._swayVelX = 0;
     this._swayVelY = 0;
+    this._swayRotX = 0;
+    this._swayRotY = 0;
+    this._swayRoll = 0;
+    this._swayRotTargetX = 0;
+    this._swayRotTargetY = 0;
+    this._swayRollTarget = 0;
+    this._swayRotVelX = 0;
+    this._swayRotVelY = 0;
+    this._swayRollVel = 0;
+
     this._strafeRoll = 0;
+    this._strafeRollVel = 0;
+    this._strafeOffsetX = 0;
+    this._dashVmZ = 0;
+    this._dashVmVelZ = 0;
+    this._dashVmPitch = 0;
+    this._dashVmPitchVel = 0;
+    this._airLagY = 0;
     this._landDipY = 0;
     this._landDipVelY = 0;
     this._wasGrounded = true;
+    this._fireFovKick = 0;
+
     this.muzzleFlashTimer = 0;
+    this.muzzleFlashMaxTimer = 0.065;
+    this._muzzlePeakIntensity = 6.5;
 
     this.hitMarkerTimer = 0;
     this.hitMarkerMaxTimer = 0.14;
     this.hitMarkerType = 'HIT'; // 'HIT' | 'CRIT' | 'KILL'
     this.onCanisterDetonatedLocal = null;
 
-    // Visual FX containers (tracers, lightning arcs, sparks, floating 3D damage numbers, ability FX)
+    // Visual FX containers (tracers, muzzle rings, lightning arcs, sparks, floating 3D damage numbers, ability FX)
     this.fxGroup = new THREE.Group();
     this.scene.add(this.fxGroup);
     this.activeTracers = [];
+    this.activeMuzzleRings = [];
     this.activeLightningArcs = [];
     this.activeSparks = [];
     this.floatingNumbers = [];
     this._sparkGeometry = new THREE.BoxGeometry(0.075, 0.075, 0.075);
+    this._muzzleRingGeom = new THREE.RingGeometry(0.066, 0.104, 24);
 
     this.raycaster = new THREE.Raycaster();
     this._playerBox = new THREE.Box3();
@@ -195,8 +223,8 @@ export class CombatController {
 
   /**
    * Builds the three detailed first-person weapon rigs from `src/models.js` (Pulse Rifle, Arc Scattergun,
-   * Rail Revolver: layered shrouds, cooling fins, holographic sight frame, glowing element-tinted core
-   * chambers and a blocky gloved hand/forearm). Only the equipped archetype's rig is visible.
+   * Rail Revolver: chamfered shrouds, recessed cooling coils, holographic sight & reticle, and dark armored
+   * exo-gauntlet hand/forearm). Only the equipped archetype's rig is visible.
    */
   _buildChunkyVoxelViewmodel() {
     this.weaponAnchor = new THREE.Group();
@@ -229,9 +257,9 @@ export class CombatController {
     this.activeWeaponRig = null;
     this._vmFireImpulse = 0;
 
-    // Muzzle tip & chunky voxel star muzzle flash (repositioned per archetype)
+    // Muzzle tip & multi-layered star + shock-ring muzzle flash (repositioned per archetype)
     this.muzzleTip = new THREE.Object3D();
-    this.muzzleTip.position.set(0, 0.022, -0.6);
+    this.muzzleTip.position.set(0, 0.022, -0.63);
     this.weaponModelGroup.add(this.muzzleTip);
 
     this.muzzleFlashGroup = new THREE.Group();
@@ -239,21 +267,56 @@ export class CombatController {
     this.muzzleFlashGroup.visible = false;
     this.weaponModelGroup.add(this.muzzleFlashGroup);
 
+    this.muzzleFlashStar = new THREE.Group();
+    this.muzzleFlashGroup.add(this.muzzleFlashStar);
+
     this.muzzleFlashMat = new THREE.MeshBasicMaterial({
       color: 0x00f2ff,
       transparent: true,
       opacity: 0.95,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
     });
-    const addFlash = (w, h, d, z) => {
-      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), this.muzzleFlashMat);
-      mesh.position.set(0, 0, z);
-      this.muzzleFlashGroup.add(mesh);
-    };
-    addFlash(0.2, 0.042, 0.042, -0.02);
-    addFlash(0.042, 0.2, 0.042, -0.02);
-    addFlash(0.085, 0.085, 0.16, -0.06);
+    this.muzzleCoreMat = new THREE.MeshBasicMaterial({
+      color: 0xffffff,
+      transparent: true,
+      opacity: 0.98,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    });
+    this.muzzleRingMat = new THREE.MeshBasicMaterial({
+      color: 0x00f2ff,
+      transparent: true,
+      opacity: 0.9,
+      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+    });
 
-    this.muzzleLight = new THREE.PointLight(0x00f2ff, 0, 7.0, 2.0);
+    const addFlash = (w, h, d, z, mat = this.muzzleFlashMat, rz = 0) => {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+      mesh.position.set(0, 0, z);
+      mesh.rotation.z = rz;
+      mesh.frustumCulled = false;
+      this.muzzleFlashStar.add(mesh);
+    };
+    addFlash(0.22, 0.036, 0.036, -0.02);
+    addFlash(0.036, 0.22, 0.036, -0.02);
+    addFlash(0.15, 0.026, 0.028, -0.028, this.muzzleFlashMat, Math.PI * 0.25);
+    addFlash(0.15, 0.026, 0.028, -0.028, this.muzzleFlashMat, -Math.PI * 0.25);
+    addFlash(0.072, 0.072, 0.16, -0.065, this.muzzleFlashMat);
+    addFlash(0.044, 0.044, 0.11, -0.045, this.muzzleCoreMat);
+
+    this.muzzleLocalRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.036, 0.064, 24),
+      this.muzzleRingMat
+    );
+    this.muzzleLocalRing.position.set(0, 0, -0.03);
+    this.muzzleLocalRing.frustumCulled = false;
+    this.muzzleFlashGroup.add(this.muzzleLocalRing);
+
+    // Pre-attached muzzle light (intensity = 0 when idle so scene light count never mutates mid-combat)
+    this.muzzleLight = new THREE.PointLight(0x00f2ff, 0, 7.8, 2.0);
     this.muzzleLight.position.copy(this.muzzleTip.position);
     this.weaponModelGroup.add(this.muzzleLight);
 
@@ -316,6 +379,9 @@ export class CombatController {
     this.matElementVent.color.copy(col);
     this.matElementVent.emissive.copy(col);
     this.muzzleFlashMat.color.copy(col);
+    if (this.muzzleRingMat) {
+      this.muzzleRingMat.color.copy(col).lerp(new THREE.Color(0xffffff), 0.25);
+    }
     this.muzzleLight.color.copy(col);
     if (this.viewmodelMats && this.viewmodelMats.holo) {
       this.viewmodelMats.holo.color.copy(col).lerp(new THREE.Color(0xffffff), 0.45);
@@ -339,8 +405,10 @@ export class CombatController {
     if (playEquipKick) {
       this.isReloading = false;
       this.reloadTimer = 0;
-      this.recoilOffsetZ = 0.075;
-      this.recoilPitch = -0.13;
+      this.recoilOffsetZ = 0.08;
+      this._recoilOffsetY = -0.028;
+      this.recoilPitch = -0.14;
+      this._recoilRollVel = 0.55;
     }
   }
 
@@ -410,16 +478,14 @@ export class CombatController {
     const maxPitch = Math.PI * 0.485;
     this.pitch = Math.max(-maxPitch, Math.min(maxPitch, this.pitch));
 
-    this._swayTargetX = THREE.MathUtils.clamp(
-      this._swayTargetX - movementX * 0.00048,
-      -0.045,
-      0.045
-    );
-    this._swayTargetY = THREE.MathUtils.clamp(
-      this._swayTargetY + movementY * 0.00046,
-      -0.042,
-      0.042
-    );
+    // Soft-saturated translational & rotational mouse-look sway targets
+    const dx = Math.tanh(movementX * 0.022);
+    const dy = Math.tanh(movementY * 0.022);
+    this._swayTargetX = THREE.MathUtils.clamp(this._swayTargetX - dx * 0.019, -0.05, 0.05);
+    this._swayTargetY = THREE.MathUtils.clamp(this._swayTargetY + dy * 0.018, -0.046, 0.046);
+    this._swayRotTargetY = THREE.MathUtils.clamp(this._swayRotTargetY - dx * 0.048, -0.115, 0.115);
+    this._swayRotTargetX = THREE.MathUtils.clamp(this._swayRotTargetX - dy * 0.04, -0.095, 0.095);
+    this._swayRollTarget = THREE.MathUtils.clamp(this._swayRollTarget - dx * 0.036, -0.088, 0.088);
   }
 
   setKey(code, isDown) {
@@ -512,13 +578,16 @@ export class CombatController {
 
     if (Math.abs(moveX) > 0.01 || Math.abs(moveZ) > 0.01) {
       dir.addScaledVector(forwardVec, moveZ).addScaledVector(rightVec, moveX).normalize();
-      this.dashTiltTarget = -moveX * 0.11;
+      this.dashTiltTarget = -moveX * 0.115;
     } else {
       dir.copy(forwardVec);
-      this.dashTiltTarget = 0.036;
+      this.dashTiltTarget = 0.04;
     }
 
-    this._dashTiltVel += this.dashTiltTarget * 9.5;
+    this._dashTiltVel += this.dashTiltTarget * 10.5;
+    this._dashVmVelZ += 0.58;
+    this._dashVmPitchVel -= 0.72;
+    this._strafeRollVel -= moveX * 0.95;
     this.dashDirection.copy(dir);
     this.dashActiveTimer = DASH_DURATION;
     this.dashCooldownTimer = this.stats.dashCooldown;
@@ -676,6 +745,7 @@ export class CombatController {
   clearActiveEffects() {
     this.damageFlashTimer = 0;
     this.muzzleFlashTimer = 0;
+    this._fireFovKick = 0;
     this.siphonBuffTimer = 0;
     this.siphonRestoreCooldown = 0;
     this.solarBuffTimer = 0;
@@ -688,6 +758,12 @@ export class CombatController {
       t.mat.dispose();
     }
     this.activeTracers.length = 0;
+
+    for (const ring of this.activeMuzzleRings) {
+      this.fxGroup.remove(ring.mesh);
+      ring.mat.dispose();
+    }
+    this.activeMuzzleRings.length = 0;
 
     for (const arc of this.activeLightningArcs) {
       this.fxGroup.remove(arc.group);
@@ -1525,16 +1601,11 @@ export class CombatController {
     this.shotCounter += 1;
     const isOverloadedShot = staticStacks > 0 && this.shotCounter % 4 === 0;
 
-    // Audio & muzzle flash
+    // Audio, multi-vane muzzle flash & dynamic light/ring burst
     this.audio.playShoot(this.weapon.soundType || this.weapon.archetypeId);
     if (isOverloadedShot) {
       this.audio.playLightning();
     }
-    this.muzzleFlashTimer = 0.05;
-    this._vmFireImpulse = 1;
-    this.muzzleFlashGroup.visible = true;
-    this.muzzleFlashGroup.rotation.z = Math.random() * Math.PI;
-    this.muzzleLight.intensity = 5.5;
 
     const dominantSchool = b ? b.getDominantSchool() : null;
     const activeShotColor = isOverloadedShot
@@ -1543,18 +1614,49 @@ export class CombatController {
       ? dominantSchool.color
       : this.weapon.color;
 
-    // Punchy spring-driven recoil kickback impulse
-    const kickScale =
-      this.weapon.archetypeId === 'ARC_SCATTERGUN'
-        ? 1.55
-        : this.weapon.archetypeId === 'RAIL_REVOLVER'
-        ? 1.4
-        : 1.0;
-    this.recoilOffsetZ = Math.min(0.145, this.recoilOffsetZ + 0.036 * kickScale);
-    this._recoilVelZ = Math.min(1.65, this._recoilVelZ + 0.72 * kickScale);
-    this.recoilPitch = Math.min(0.26, this.recoilPitch + 0.038 * kickScale);
-    this._recoilPitchVel = Math.min(2.1, this._recoilPitchVel + 0.85 * kickScale);
-    this._recoilRollVel += (Math.random() - 0.5) * 0.95 * kickScale;
+    const arch = this.weapon.archetypeId;
+    const isScatter = arch === 'ARC_SCATTERGUN';
+    const isRail = arch === 'RAIL_REVOLVER';
+    const flashDur = isScatter ? 0.082 : isRail ? 0.076 : 0.058;
+    const peakLight = (isScatter ? 8.2 : isRail ? 7.6 : 6.4) * (isOverloadedShot ? 1.18 : 1.0);
+
+    this.muzzleFlashMaxTimer = flashDur;
+    this.muzzleFlashTimer = flashDur;
+    this._muzzlePeakIntensity = peakLight;
+    this._vmFireImpulse = 1;
+
+    const shotCol = new THREE.Color(activeShotColor);
+    this.muzzleFlashMat.color.copy(shotCol);
+    this.muzzleFlashMat.opacity = 0.96;
+    if (this.muzzleCoreMat) this.muzzleCoreMat.opacity = 1.0;
+    if (this.muzzleRingMat) {
+      this.muzzleRingMat.color.copy(shotCol).lerp(new THREE.Color(0xffffff), 0.28);
+      this.muzzleRingMat.opacity = 0.92;
+    }
+    if (this.muzzleLocalRing) {
+      this.muzzleLocalRing.scale.setScalar(0.46);
+    }
+    this.muzzleLight.color.copy(shotCol);
+    this.muzzleLight.intensity = peakLight;
+
+    this.muzzleFlashGroup.visible = true;
+    if (this.muzzleFlashStar) {
+      this.muzzleFlashStar.rotation.z = Math.random() * Math.PI;
+      const starScale = isScatter ? 1.32 : isRail ? 1.18 : 0.96 + Math.random() * 0.14;
+      this.muzzleFlashStar.scale.setScalar(starScale);
+    }
+
+    // Snappy 6-DOF spring-damped recoil kickback & subtle FOV punch
+    const kickScale = isScatter ? 1.62 : isRail ? 1.46 : 1.0;
+    this.recoilOffsetZ = Math.min(0.155, this.recoilOffsetZ + 0.038 * kickScale);
+    this._recoilVelZ = Math.min(1.85, this._recoilVelZ + 0.82 * kickScale);
+    this._recoilOffsetY = Math.min(0.036, this._recoilOffsetY + 0.0065 * kickScale);
+    this._recoilVelY = Math.min(0.55, this._recoilVelY + 0.22 * kickScale);
+    this.recoilPitch = Math.min(0.28, this.recoilPitch + 0.041 * kickScale);
+    this._recoilPitchVel = Math.min(2.35, this._recoilPitchVel + 0.96 * kickScale);
+    this._recoilYawVel += (Math.random() - 0.5) * 0.52 * kickScale;
+    this._recoilRollVel += (Math.random() - 0.5) * 1.12 * kickScale;
+    this._fireFovKick = Math.min(2.4, this._fireFovKick + (isScatter ? 1.45 : isRail ? 1.15 : 0.52));
 
     this.camera.updateMatrixWorld(true);
     const muzzleWorldPos = new THREE.Vector3();
@@ -1564,6 +1666,13 @@ export class CombatController {
     const camForward = new THREE.Vector3();
     this.camera.getWorldPosition(camOrigin);
     this.camera.getWorldDirection(camForward);
+
+    // Crisp world-space expanding muzzle shockwave ring burst (zero dynamic lights)
+    this._spawnMuzzleRingBurst(muzzleWorldPos, camForward, activeShotColor, {
+      doubleRing: isScatter || isRail || isOverloadedShot,
+      maxScale: isScatter ? 3.35 : isRail ? 2.75 : 1.95,
+      duration: isScatter ? 0.125 : isRail ? 0.115 : 0.09,
+    });
 
     const camRight = new THREE.Vector3()
       .crossVectors(camForward, new THREE.Vector3(0, 1, 0))
@@ -1864,7 +1973,7 @@ export class CombatController {
   }
 
   /**
-   * Renders tracer beams and impact sparks for a remote co-op teammate's gunfire.
+   * Renders tracer beams, muzzle ring bursts, and impact sparks for a remote co-op teammate's gunfire.
    */
   spawnRemotePeerShotFx(shot, avatarMuzzlePos = null) {
     if (!shot || !Array.isArray(shot.ends)) return;
@@ -1875,12 +1984,74 @@ export class CombatController {
     if (this.audio) {
       this.audio.playShoot(shot.sound || 'pulse');
     }
+    if (shot.ends.length > 0) {
+      const firstEnd = new THREE.Vector3(
+        shot.ends[0].x || 0,
+        shot.ends[0].y || 0,
+        shot.ends[0].z || 0
+      );
+      const shotDir = firstEnd.sub(start);
+      if (shotDir.lengthSq() > 0.001) {
+        shotDir.normalize();
+        this._spawnMuzzleRingBurst(start, shotDir, color, {
+          doubleRing: String(shot.sound || '').includes('scatter') || String(shot.sound || '').includes('rail'),
+          maxScale: 2.2,
+          duration: 0.1,
+        });
+      }
+    }
     for (const pt of shot.ends) {
       const end = new THREE.Vector3(pt.x || 0, pt.y || 0, pt.z || 0);
       this._spawnTracer(start, end, color);
       if (start.distanceTo(end) < 82) {
         this._spawnImpactSparks(end, new THREE.Vector3(0, 1, 0), color, false);
       }
+    }
+  }
+
+  /**
+   * Spawns 1–2 crisp additive shockwave rings perpendicular to the barrel axis at the muzzle
+   * using shared `_muzzleRingGeom` (zero per-shot geometry allocations and zero dynamic lights).
+   */
+  _spawnMuzzleRingBurst(origin, forwardDir, colorHex, opts = {}) {
+    if (!this._muzzleRingGeom || !origin || !forwardDir) return;
+    const baseCol = new THREE.Color(colorHex || '#00f2ff');
+    const maxScale = opts.maxScale ?? 2.0;
+    const dur = opts.duration ?? 0.095;
+    const layers = opts.doubleRing
+      ? [
+          { offset: 0.015, startScale: 0.55, endScale: maxScale, life: dur, op: 0.88, whiteMix: 0.22 },
+          { offset: 0.085, startScale: 0.35, endScale: maxScale * 0.66, life: dur * 0.82, op: 0.95, whiteMix: 0.58 },
+        ]
+      : [{ offset: 0.02, startScale: 0.5, endScale: maxScale, life: dur, op: 0.86, whiteMix: 0.28 }];
+
+    for (const layer of layers) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: baseCol.clone().lerp(new THREE.Color(0xffffff), layer.whiteMix),
+        transparent: true,
+        opacity: layer.op,
+        blending: THREE.AdditiveBlending,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this._muzzleRingGeom, mat);
+      mesh.position.copy(origin).addScaledVector(forwardDir, layer.offset);
+      mesh.lookAt(
+        mesh.position.x + forwardDir.x,
+        mesh.position.y + forwardDir.y,
+        mesh.position.z + forwardDir.z
+      );
+      mesh.scale.setScalar(layer.startScale);
+      this.fxGroup.add(mesh);
+      this.activeMuzzleRings.push({
+        mesh,
+        mat,
+        life: layer.life,
+        maxLife: layer.life,
+        startScale: layer.startScale,
+        endScale: layer.endScale,
+        baseOpacity: layer.op,
+      });
     }
   }
 
@@ -1957,6 +2128,23 @@ export class CombatController {
         t.mat.opacity = ratio * 0.92;
         t.mesh.scale.x = ratio;
         t.mesh.scale.y = ratio;
+      }
+    }
+
+    // 1a. World-space Expanding Muzzle Shockwave Rings
+    for (let i = this.activeMuzzleRings.length - 1; i >= 0; i--) {
+      const r = this.activeMuzzleRings[i];
+      r.life -= dt;
+      if (r.life <= 0) {
+        this.fxGroup.remove(r.mesh);
+        r.mat.dispose();
+        this.activeMuzzleRings.splice(i, 1);
+      } else {
+        const progress = 1 - r.life / r.maxLife;
+        const eased = 1 - (1 - progress) * (1 - progress);
+        const sc = THREE.MathUtils.lerp(r.startScale, r.endScale, eased);
+        r.mesh.scale.setScalar(sc);
+        r.mat.opacity = r.baseOpacity * (1 - progress) * (1 - progress * 0.35);
       }
     }
 
@@ -2158,15 +2346,19 @@ export class CombatController {
     );
     this.camera.rotation.set(this.pitch, this.yaw, this.dashTiltCurrent + downedTilt, 'YXZ');
 
+    this._fireFovKick *= Math.exp(-24 * dt);
+    if (this._fireFovKick < 0.01) this._fireFovKick = 0;
+
     const baseFov = this.baseFov || 76;
-    const targetFov =
+    const moveFov =
       this.dashActiveTimer > 0
         ? baseFov + 8
         : this.keys.sprint && horizontalSpeed > 1 && !this.isDowned
         ? baseFov + 3
         : baseFov;
-    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 14));
+    const targetFov = moveFov + this._fireFovKick;
+    if (Math.abs(this.camera.fov - targetFov) > 0.04) {
+      this.camera.fov = THREE.MathUtils.lerp(this.camera.fov, targetFov, Math.min(1, dt * 16));
       this.camera.updateProjectionMatrix();
     }
   }
@@ -2176,48 +2368,120 @@ export class CombatController {
       this.weaponAnchor.visible = !this.isDowned;
     }
 
-    // 1. Damped Hooke's-law spring physics for weapon recoil kickback, pitch, and roll
-    const recDamp = Math.exp(-23 * dt);
-    this._recoilVelZ = (this._recoilVelZ - this.recoilOffsetZ * 295 * dt) * recDamp;
-    this.recoilOffsetZ = THREE.MathUtils.clamp(this.recoilOffsetZ + this._recoilVelZ * dt, -0.025, 0.17);
+    // 1. Snappy 6-DOF Hooke's-law recoil springs (Z kickback, Y muzzle hop, pitch climb, yaw & roll torque)
+    const recDamp = Math.exp(-24 * dt);
+    this._recoilVelZ = (this._recoilVelZ - this.recoilOffsetZ * 320 * dt) * recDamp;
+    this.recoilOffsetZ = THREE.MathUtils.clamp(this.recoilOffsetZ + this._recoilVelZ * dt, -0.024, 0.175);
 
-    this._recoilPitchVel = (this._recoilPitchVel - this.recoilPitch * 275 * dt) * recDamp;
-    this.recoilPitch = THREE.MathUtils.clamp(this.recoilPitch + this._recoilPitchVel * dt, -0.18, 0.32);
+    this._recoilVelY = (this._recoilVelY - this._recoilOffsetY * 310 * dt) * recDamp;
+    this._recoilOffsetY = THREE.MathUtils.clamp(this._recoilOffsetY + this._recoilVelY * dt, -0.035, 0.045);
 
-    this._recoilRollVel = (this._recoilRollVel - this._recoilRoll * 260 * dt) * recDamp;
-    this._recoilRoll = THREE.MathUtils.clamp(this._recoilRoll + this._recoilRollVel * dt, -0.18, 0.18);
+    this._recoilPitchVel = (this._recoilPitchVel - this.recoilPitch * 295 * dt) * recDamp;
+    this.recoilPitch = THREE.MathUtils.clamp(this.recoilPitch + this._recoilPitchVel * dt, -0.18, 0.34);
 
-    // 2. Rotational mouse sway inertia spring + strafe bank + landing suspension dip
-    this._swayTargetX = THREE.MathUtils.lerp(this._swayTargetX, 0, Math.min(1, dt * 14));
-    this._swayTargetY = THREE.MathUtils.lerp(this._swayTargetY, 0, Math.min(1, dt * 14));
-    const swayDamp = Math.exp(-20 * dt);
-    this._swayVelX = (this._swayVelX + (this._swayTargetX - this.swayX) * 215 * dt) * swayDamp;
-    this._swayVelY = (this._swayVelY + (this._swayTargetY - this.swayY) * 215 * dt) * swayDamp;
-    this.swayX = THREE.MathUtils.clamp(this.swayX + this._swayVelX * dt, -0.052, 0.052);
+    this._recoilYawVel = (this._recoilYawVel - this._recoilYaw * 270 * dt) * recDamp;
+    this._recoilYaw = THREE.MathUtils.clamp(this._recoilYaw + this._recoilYawVel * dt, -0.12, 0.12);
+
+    this._recoilRollVel = (this._recoilRollVel - this._recoilRoll * 265 * dt) * recDamp;
+    this._recoilRoll = THREE.MathUtils.clamp(this._recoilRoll + this._recoilRollVel * dt, -0.2, 0.2);
+
+    // 2. Smooth procedural mouse-look sway (translational lag + rotational wrist follow/roll)
+    const targetDecay = Math.exp(-15 * dt);
+    this._swayTargetX *= targetDecay;
+    this._swayTargetY *= targetDecay;
+    this._swayRotTargetX *= targetDecay;
+    this._swayRotTargetY *= targetDecay;
+    this._swayRollTarget *= targetDecay;
+
+    const swayDamp = Math.exp(-19 * dt);
+    this._swayVelX = (this._swayVelX + (this._swayTargetX - this.swayX) * 235 * dt) * swayDamp;
+    this._swayVelY = (this._swayVelY + (this._swayTargetY - this.swayY) * 235 * dt) * swayDamp;
+    this.swayX = THREE.MathUtils.clamp(this.swayX + this._swayVelX * dt, -0.056, 0.056);
     this.swayY = THREE.MathUtils.clamp(this.swayY + this._swayVelY * dt, -0.052, 0.052);
 
-    const landDamp = Math.exp(-18 * dt);
-    this._landDipVelY = (this._landDipVelY - this._landDipY * 210 * dt) * landDamp;
-    this._landDipY = THREE.MathUtils.clamp(this._landDipY + this._landDipVelY * dt, -0.075, 0.035);
+    this._swayRotVelX = (this._swayRotVelX + (this._swayRotTargetX - this._swayRotX) * 245 * dt) * swayDamp;
+    this._swayRotVelY = (this._swayRotVelY + (this._swayRotTargetY - this._swayRotY) * 245 * dt) * swayDamp;
+    this._swayRollVel = (this._swayRollVel + (this._swayRollTarget - this._swayRoll) * 225 * dt) * swayDamp;
+    this._swayRotX = THREE.MathUtils.clamp(this._swayRotX + this._swayRotVelX * dt, -0.12, 0.12);
+    this._swayRotY = THREE.MathUtils.clamp(this._swayRotY + this._swayRotVelY * dt, -0.14, 0.14);
+    this._swayRoll = THREE.MathUtils.clamp(this._swayRoll + this._swayRollVel * dt, -0.11, 0.11);
 
+    // 3. Landing suspension dip, airborne vertical velocity lag & dash tuck/cant springs
+    const landDamp = Math.exp(-18 * dt);
+    this._landDipVelY = (this._landDipVelY - this._landDipY * 215 * dt) * landDamp;
+    this._landDipY = THREE.MathUtils.clamp(this._landDipY + this._landDipVelY * dt, -0.078, 0.038);
+
+    const targetAirLag = this.isGrounded
+      ? 0
+      : THREE.MathUtils.clamp(-this.velocity.y * 0.0022, -0.022, 0.022);
+    this._airLagY = THREE.MathUtils.lerp(this._airLagY, targetAirLag, Math.min(1, dt * 11));
+
+    const dashTargetZ = this.dashActiveTimer > 0 ? 0.052 : 0;
+    const dashTargetPitch = this.dashActiveTimer > 0 ? -0.065 : 0;
+    const dashDamp = Math.exp(-20 * dt);
+    this._dashVmVelZ = (this._dashVmVelZ + (dashTargetZ - this._dashVmZ) * 260 * dt) * dashDamp;
+    this._dashVmZ = THREE.MathUtils.clamp(this._dashVmZ + this._dashVmVelZ * dt, -0.03, 0.09);
+    this._dashVmPitchVel =
+      (this._dashVmPitchVel + (dashTargetPitch - this._dashVmPitch) * 250 * dt) * dashDamp;
+    this._dashVmPitch = THREE.MathUtils.clamp(
+      this._dashVmPitch + this._dashVmPitchVel * dt,
+      -0.14,
+      0.08
+    );
+
+    // 4. Velocity-aware strafe tilt & subtle lateral shift
     const strafeInput = (this.keys.right ? 1 : 0) - (this.keys.left ? 1 : 0);
-    this._strafeRoll = THREE.MathUtils.lerp(
-      this._strafeRoll,
-      -strafeInput * 0.032,
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+    const lateralVelNorm = THREE.MathUtils.clamp(
+      (this.velocity.x * rightX + this.velocity.z * rightZ) / Math.max(1, this.stats.moveSpeed),
+      -1.35,
+      1.35
+    );
+    const strafeBlend = strafeInput * 0.45 + lateralVelNorm * 0.55;
+    const targetStrafeRoll = -strafeBlend * 0.044;
+    this._strafeRollVel =
+      (this._strafeRollVel + (targetStrafeRoll - this._strafeRoll) * 210 * dt) * Math.exp(-18 * dt);
+    this._strafeRoll = THREE.MathUtils.clamp(
+      this._strafeRoll + this._strafeRollVel * dt,
+      -0.11,
+      0.11
+    );
+    this._strafeOffsetX = THREE.MathUtils.lerp(
+      this._strafeOffsetX,
+      -strafeBlend * 0.012,
       Math.min(1, dt * 12)
     );
 
+    // 5. Smooth quadratic muzzle light decay & local viewmodel shock-ring expansion
     if (this.muzzleFlashTimer > 0) {
       this.muzzleFlashTimer -= dt;
       if (this.muzzleFlashTimer <= 0) {
+        this.muzzleFlashTimer = 0;
         this.muzzleFlashGroup.visible = false;
         this.muzzleLight.intensity = 0;
+      } else {
+        const ratio = Math.max(0, this.muzzleFlashTimer / Math.max(0.01, this.muzzleFlashMaxTimer));
+        const progress = 1 - ratio;
+        this.muzzleLight.intensity = this._muzzlePeakIntensity * ratio * ratio;
+        this.muzzleFlashMat.opacity = 0.96 * ratio;
+        if (this.muzzleCoreMat) this.muzzleCoreMat.opacity = Math.min(1, ratio * 1.25);
+        if (this.muzzleLocalRing && this.muzzleRingMat) {
+          this.muzzleLocalRing.scale.setScalar(0.46 + progress * 1.32);
+          this.muzzleRingMat.opacity = 0.92 * ratio * ratio;
+        }
       }
     }
 
-    const vmBobX = Math.cos(this.bobPhase * 0.5) * 0.015 * this.bobAmount;
-    const vmBobY = Math.abs(Math.sin(this.bobPhase)) * -0.017 * this.bobAmount;
-    const idleBreath = Math.sin(performance.now() * 0.0024) * 0.003;
+    // 6. Lissajous stride bob & dual-harmonic figure-8 idle breathing
+    const nowSec = performance.now() * 0.001;
+    const vmBobX = Math.cos(this.bobPhase * 0.5) * 0.0155 * this.bobAmount;
+    const vmBobY = Math.abs(Math.sin(this.bobPhase)) * -0.0175 * this.bobAmount;
+    const vmBobRoll = Math.cos(this.bobPhase * 0.5) * 0.012 * this.bobAmount;
+    const idleScale = 1 - this.bobAmount * 0.7;
+    const idleX = Math.cos(nowSec * 1.25) * 0.0018 * idleScale;
+    const idleY = Math.sin(nowSec * 2.5) * 0.0028 * idleScale;
+    const idleRoll = Math.sin(nowSec * 1.25) * 0.004 * idleScale;
 
     let reloadDipY = 0;
     let reloadRoll = 0;
@@ -2229,7 +2493,7 @@ export class CombatController {
       reloadRoll = arc * 0.42;
     }
 
-    // Rig-level motion: slide/shroud kickback, mag drop, pump, revolver cylinder, core heat glow
+    // Rig-level motion: shroud/bolt kickback, mag drop, pump, revolver cylinder, core heat glow
     animateRig(
       this.activeWeaponRig,
       { fireImpulse: this._vmFireImpulse, reload: reloadProgress },
@@ -2237,12 +2501,10 @@ export class CombatController {
     );
     this._vmFireImpulse = 0;
 
-    const dashOffsetZ = this.dashActiveTimer > 0 ? 0.048 : 0;
-
     this.weaponModelGroup.position.set(
-      this.swayX + vmBobX,
-      this.swayY + vmBobY + idleBreath + reloadDipY + this._landDipY,
-      this.recoilOffsetZ + dashOffsetZ
+      this.swayX + this._strafeOffsetX + vmBobX + idleX,
+      this.swayY + this._recoilOffsetY + vmBobY + idleY + reloadDipY + this._landDipY + this._airLagY,
+      this.recoilOffsetZ + this._dashVmZ
     );
 
     const speedRatio = Math.min(
@@ -2250,9 +2512,21 @@ export class CombatController {
       horizontalSpeed / (this.stats.moveSpeed * this.stats.sprintMultiplier)
     );
     this.weaponModelGroup.rotation.set(
-      this.recoilPitch - speedRatio * 0.032 + this.swayY * 0.75 + this._landDipY * 0.6,
-      this.swayX * 1.15,
-      -this.dashTiltCurrent * 1.55 + this._strafeRoll + this._recoilRoll - reloadRoll
+      this.recoilPitch +
+        this._swayRotX +
+        this.swayY * 0.45 +
+        this._dashVmPitch -
+        speedRatio * 0.03 +
+        this._landDipY * 0.6 +
+        this._airLagY * 0.85,
+      this._swayRotY + this.swayX * 0.65 + this._recoilYaw,
+      -this.dashTiltCurrent * 1.55 +
+        this._strafeRoll +
+        this._swayRoll +
+        this._recoilRoll +
+        vmBobRoll +
+        idleRoll -
+        reloadRoll
     );
   }
 
