@@ -1,19 +1,25 @@
 /**
  * src/world.js
- * Three.js WebGLRenderer + HDR EffectComposer + GTAOPass (HIGH quality) +
- * Sweet-Spot UnrealBloomPass (threshold = 0.92, strength = 0.36, radius = 0.38) +
- * Vignette & Dynamic Chromatic Aberration ShaderPass + ACESFilmicToneMapping.
+ * Monumental Vertical Atrium Architecture, Dark Stone/Gunmetal PBR Massing,
+ * RoomEnvironment PMREM IBL (scene.environmentIntensity = 0.45), Soft Fresnel
+ * Volumetric God-Ray ShaderMaterial, and Pre-Warmed Frozen-Light Dungeon Sectors.
  *
- * Procedural Multi-Room Connected Dungeon Sectors:
- *   - 2 to 4 distinct ~1.6x expanded chambers linked by walkable cyber-corridors,
- *     elevation ramps, and open blast-door arch frames (+ optional side Shrine / Treasure Alcove).
- *   - High-density `THREE.InstancedMesh` universal & biome-specific scenery + animated ceiling
- *     turbines, pulsing energy rings, floating crystal shards, and flickering status beacons.
- *   - Deterministic Destructible Hazard Canisters (Volatile PYRO Barrels & Sub-Zero CRYO Cells).
- *   - Paired `roughnessMap` materials, tilted translucent volumetric skylight shafts, and a
- *     pooled 250-particle GPU `THREE.Points` biome mote system.
- *   - Frozen mid-combat light pool: all lights are pre-allocated during `loadDungeonRoom()`
- *     and pre-compiled in `_prewarmRoom()` so zero lights are added or removed mid-combat.
+ * Architectural Enforcements:
+ *   - Tighter monumental chamber courtyards (38m x 38m standard, 42m x 42m Boss Citadel)
+ *     soaring to 24m–26m vaulted skylight ceilings (never flat low-ceiling warehouses).
+ *   - Multi-Story 3D Walkable Geometry in Every Major Chamber:
+ *       1) Sunken Floor Pits / Channels (Y = -3.5 to 0.0) with biome-specific magma,
+ *          plasma, data, or crystal conduits, bridged by thick Y = 0 gunmetal walkways
+ *          and walkable stepped trench escape stairs.
+ *       2) Second-Story Walkable Perimeter Catwalks & Central Bridge (Y = +5.5, 4.5m wide),
+ *          supported by thick 1.2m under-trusses, batched InstancedMesh 3D safety railings,
+ *          and wide walkable 30-degree staircases (16 steps, 9.6m run) from Y = 0 to Y = +5.5.
+ *       3) Upper Decorative Gallery Level (Y = +12.0), thick stepped Gothic/industrial arch
+ *          ribs curving inward from Y = +13.5 to Y = +25.2, and a recessed skylight oculus
+ *          at Y = +26.0 pouring Fresnel-faded volumetric light shafts into the atrium.
+ *   - 3D Recessed Wall Bays (2.5m deep alcoves framed by thick 3D buttress piers) with 95%
+ *     non-emissive dark weathered charcoal stone & brushed gunmetal, and 10% intentional
+ *     physical 3D recessed veins and alcove shrines.
  */
 
 import * as THREE from 'three';
@@ -23,6 +29,8 @@ import { GTAOPass } from 'three/addons/postprocessing/GTAOPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 
 import { BIOMES, ROOM_TEMPLATES, ROOM_TEMPLATE_LABELS } from './config.js';
 import {
@@ -47,65 +55,96 @@ import {
   buildHazardCanisterRig,
 } from './models.js';
 
-const SURFACE_BUMP_SCALE = 0.034;
-const STONE_BUMP_SCALE = 0.046;
+const SURFACE_BUMP_SCALE = 0.032;
+const STONE_BUMP_SCALE = 0.048;
 const POOLED_MOTE_COUNT = 250;
 
-const BIOME_FOG_PALETTE = Object.freeze({
-  NEXUS_HUB: { hex: '#060d14', density: 0.0122 },    // Very dark desaturated cyan
-  DATA_VAULT: { hex: '#050c16', density: 0.0138 },   // Very dark desaturated cyan-blue
-  ALIEN_SANCTUM: { hex: '#05110c', density: 0.0144 }, // Very dark desaturated emerald
-  SLAG_FOUNDRY: { hex: '#130905', density: 0.015 },  // Very dark desaturated amber
-  REACTOR_CORE: { hex: '#0d0615', density: 0.0142 }, // Very dark desaturated violet
+// Biome-matched FogExp2 atmospheric haze & HemisphereLight sky/ground bounce palette
+const BIOME_ATMOS_PALETTE = Object.freeze({
+  NEXUS_HUB: Object.freeze({
+    fogHex: '#08131f',
+    fogDensity: 0.0148,
+    hemiSky: '#3f678a',
+    hemiGround: '#0f1722',
+    beamHex: '#8fd4ff',
+  }),
+  DATA_VAULT: Object.freeze({
+    fogHex: '#071320',
+    fogDensity: 0.0162, // cyan-slate haze
+    hemiSky: '#3b668e',
+    hemiGround: '#0d1724',
+    beamHex: '#7cc4ff',
+  }),
+  ALIEN_SANCTUM: Object.freeze({
+    fogHex: '#061711',
+    fogDensity: 0.0168, // deep emerald haze
+    hemiSky: '#2d7057',
+    hemiGround: '#0b1b15',
+    beamHex: '#6effbe',
+  }),
+  SLAG_FOUNDRY: Object.freeze({
+    fogHex: '#1a0e08',
+    fogDensity: 0.0172, // warm smoky amber haze
+    hemiSky: '#825133',
+    hemiGround: '#211109',
+    beamHex: '#ffb978',
+  }),
+  REACTOR_CORE: Object.freeze({
+    fogHex: '#12081e',
+    fogDensity: 0.0166, // deep violet haze
+    hemiSky: '#613e91',
+    hemiGround: '#160c24',
+    beamHex: '#d39bff',
+  }),
 });
 
 const BIOME_MOTE_PROFILES = Object.freeze({
   NEXUS_HUB: {
     colorA: '#6ff7ff',
     colorB: '#b8e8ff',
-    drift: [0.16, -0.28, 0.12],
+    drift: [0.16, -0.26, 0.12],
     swirl: 0.34,
     jitter: 0.0,
-    size: 14.5,
+    size: 14.0,
   },
   DATA_VAULT: {
-    colorA: '#38b6ff',
-    colorB: '#9be8ff',
-    drift: [0.18, -0.36, 0.14],
+    colorA: '#46b8ff',
+    colorB: '#9be2ff',
+    drift: [0.18, -0.34, 0.14],
     swirl: 0.38,
-    jitter: 0.08,
-    size: 15.5,
+    jitter: 0.06,
+    size: 14.5,
   },
   ALIEN_SANCTUM: {
-    colorA: '#00ff88',
-    colorB: '#a8ff78',
-    drift: [0.22, 0.18, -0.18],
-    swirl: 0.92,
+    colorA: '#19f592',
+    colorB: '#a8ff8a',
+    drift: [0.2, 0.18, -0.18],
+    swirl: 0.88,
     jitter: 0.0,
-    size: 17.5,
+    size: 16.0,
   },
   SLAG_FOUNDRY: {
-    colorA: '#ff7b00',
-    colorB: '#ffd05b',
-    drift: [0.34, 1.32, -0.24],
-    swirl: 0.64,
-    jitter: 0.14,
-    size: 16.5,
+    colorA: '#ff7b1c',
+    colorB: '#ffd06b',
+    drift: [0.3, 1.24, -0.22],
+    swirl: 0.62,
+    jitter: 0.12,
+    size: 15.5,
   },
   REACTOR_CORE: {
-    colorA: '#e100ff',
-    colorB: '#8c52ff',
-    drift: [-0.26, 0.46, 0.24],
+    colorA: '#d94bff',
+    colorB: '#8e5bff',
+    drift: [-0.24, 0.42, 0.22],
     swirl: 0.32,
-    jitter: 1.0,
-    size: 16.0,
+    jitter: 0.85,
+    size: 15.0,
   },
 });
 
 const VignetteAberrationShader = {
   uniforms: {
     tDiffuse: { value: null },
-    uVignetteBase: { value: 0.24 },
+    uVignetteBase: { value: 0.25 },
     uVignetteBoost: { value: 0.0 },
     uAberration: { value: 0.0 },
   },
@@ -144,6 +183,46 @@ const VignetteAberrationShader = {
     }
   `,
 };
+
+// Cached shared geometries for batched InstancedMesh 3D safety railings & 1.2m under-truss web struts
+let _sharedArchBatchGeoms = null;
+
+function getSharedArchBatchGeometries() {
+  if (_sharedArchBatchGeoms) return _sharedArchBatchGeoms;
+
+  const pushPart = (arr, w, h, d, x, y, z, rz = 0) => {
+    const g = new THREE.BoxGeometry(w, h, d);
+    if (rz !== 0) g.rotateZ(rz);
+    g.translate(x, y, z);
+    arr.push(g);
+  };
+
+  // 1. Unit 2.0m 3D Safety Railing Segment (stanchion posts, chamfered top handrail, knee rail, toe kickplate)
+  const railParts = [];
+  pushPart(railParts, 0.11, 0.96, 0.11, -0.92, 0.48, 0);
+  pushPart(railParts, 0.11, 0.96, 0.11, 0.92, 0.48, 0);
+  pushPart(railParts, 0.07, 0.9, 0.07, 0.0, 0.45, 0);
+  pushPart(railParts, 2.02, 0.09, 0.13, 0.0, 0.94, 0); // top handrail
+  pushPart(railParts, 2.0, 0.06, 0.08, 0.0, 0.54, 0);  // mid knee rail
+  pushPart(railParts, 2.0, 0.14, 0.09, 0.0, 0.08, 0);  // bottom toe kickplate
+  const railingSegGeom = mergeGeometries(railParts, false);
+  for (const p of railParts) p.dispose();
+  railingSegGeom.userData.shared = true;
+
+  // 2. Unit 3.2m x 1.2m Under-Truss Web Bay (vertical stanchions + diagonal Warren truss braces)
+  const trussParts = [];
+  pushPart(trussParts, 0.22, 1.16, 0.24, -1.5, 0, 0);
+  pushPart(trussParts, 0.22, 1.16, 0.24, 0.0, 0, 0);
+  pushPart(trussParts, 0.22, 1.16, 0.24, 1.5, 0, 0);
+  pushPart(trussParts, 1.72, 0.14, 0.18, -0.75, 0, 0, 0.62);
+  pushPart(trussParts, 1.72, 0.14, 0.18, 0.75, 0, 0, -0.62);
+  const trussBayGeom = mergeGeometries(trussParts, false);
+  for (const p of trussParts) p.dispose();
+  trussBayGeom.userData.shared = true;
+
+  _sharedArchBatchGeoms = { railingSegGeom, trussBayGeom };
+  return _sharedArchBatchGeoms;
+}
 
 export function createSeededRng(seedInt = 1337) {
   let a = (Number(seedInt) >>> 0) || 1;
@@ -204,31 +283,6 @@ function createPortalSignSprite(lines, borderColor = '#00f2ff') {
   return { sprite, tex, mat, updateLines: draw };
 }
 
-function createVolumetricShaftAlphaTexture() {
-  const canvas = document.createElement('canvas');
-  canvas.width = 16;
-  canvas.height = 256;
-  const ctx = canvas.getContext('2d');
-  // Soft top ceiling fade-in + long exponential floor fade-out so shafts never clip harshly
-  const grad = ctx.createLinearGradient(0, 0, 0, 256);
-  grad.addColorStop(0.0, 'rgba(0, 0, 0, 0.0)');
-  grad.addColorStop(0.07, 'rgba(225, 225, 225, 0.92)');
-  grad.addColorStop(0.24, 'rgba(255, 255, 255, 1.0)');
-  grad.addColorStop(0.58, 'rgba(130, 130, 130, 0.5)');
-  grad.addColorStop(0.86, 'rgba(32, 32, 32, 0.14)');
-  grad.addColorStop(1.0, 'rgba(0, 0, 0, 0.0)');
-  ctx.fillStyle = grad;
-  ctx.fillRect(0, 0, 16, 256);
-  const tex = new THREE.CanvasTexture(canvas);
-  tex.wrapS = THREE.ClampToEdgeWrapping;
-  tex.wrapT = THREE.ClampToEdgeWrapping;
-  tex.minFilter = THREE.LinearFilter;
-  tex.magFilter = THREE.LinearFilter;
-  tex.generateMipmaps = false;
-  tex.needsUpdate = true;
-  return tex;
-}
-
 function createSoftMoteTexture() {
   const canvas = document.createElement('canvas');
   canvas.width = 32;
@@ -247,6 +301,75 @@ function createSoftMoteTexture() {
   tex.generateMipmaps = false;
   tex.needsUpdate = true;
   return tex;
+}
+
+/**
+ * Custom THREE.ShaderMaterial volumetric skylight / god-ray beam:
+ * Multiplies vertical smoothstep fade (top -> bottom) with Fresnel view-angle edge fade
+ * (`pow(abs(dot(normal, viewDir)), 2.5)`), soft radial falloff, and camera near-plane safety
+ * so light shafts have zero visible hard triangle edges and blend like dusty sunbeams.
+ */
+function createVolumetricGodRayMaterial(beamColor, opacity = 0.16) {
+  return new THREE.ShaderMaterial({
+    uniforms: {
+      uColor: { value: beamColor.clone() },
+      uOpacity: { value: opacity },
+      uTime: { value: 0.0 },
+    },
+    vertexShader: /* glsl */ `
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      void main() {
+        vUv = uv;
+        vec4 worldPosition = modelMatrix * vec4(position, 1.0);
+        vWorldPos = worldPosition.xyz;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * viewMatrix * worldPosition;
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform float uOpacity;
+      uniform float uTime;
+      varying vec2 vUv;
+      varying vec3 vWorldPos;
+      varying vec3 vWorldNormal;
+
+      void main() {
+        vec3 N = normalize(vWorldNormal);
+        vec3 V = normalize(cameraPosition - vWorldPos);
+
+        // Fresnel view-angle edge fade (pow(abs(dot(normal, viewDir)), 2.5)) + soft radial core
+        float ndotv = clamp(abs(dot(N, V)), 0.0, 1.0);
+        float fresnel = pow(ndotv, 2.5);
+        float radialCore = 0.68 + 0.32 * smoothstep(0.35, 0.98, ndotv);
+
+        // Vertical smoothstep fade: soft entry below skylight oculus -> dusty lower-atrium dissolve
+        float topFade = smoothstep(1.0, 0.82, vUv.y);
+        float bottomFade = smoothstep(0.0, 0.28, vUv.y);
+        float heightFalloff = mix(0.22, 1.0, pow(clamp(vUv.y, 0.0, 1.0), 0.65));
+        float verticalFade = topFade * bottomFade * heightFalloff;
+
+        // Smooth camera proximity fade so walking directly through a beam never pops
+        float camDist = length(cameraPosition - vWorldPos);
+        float camFade = smoothstep(0.9, 4.2, camDist);
+
+        // Subtle atmospheric dust modulation
+        float dust = 0.92 + 0.08 * sin(vUv.y * 9.0 - uTime * 0.38 + (vWorldPos.x + vWorldPos.z) * 0.22);
+
+        float alpha = uOpacity * verticalFade * fresnel * radialCore * camFade * dust;
+        if (alpha < 0.0005) discard;
+
+        gl_FragColor = vec4(uColor * alpha, alpha);
+      }
+    `,
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+  });
 }
 
 export class VoxelWorld {
@@ -281,14 +404,20 @@ export class VoxelWorld {
     this.renderer.toneMappingExposure = 1.05;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this._envTexture = initRigEnvironment(this.renderer);
+
+    // Initialize shared rig environment + dark-tinted RoomEnvironment PMREM for scene.environment
+    initRigEnvironment(this.renderer);
 
     this.scene = new THREE.Scene();
+    this._envTexture = this._buildDarkRoomEnvironment();
+    this.scene.environment = this._envTexture;
+    this.scene.environmentIntensity = 0.45;
+
     this.camera = new THREE.PerspectiveCamera(
       76,
       window.innerWidth / window.innerHeight,
       0.08,
-      340
+      360
     );
     this.camera.rotation.order = 'YXZ';
     this.scene.add(this.camera);
@@ -318,19 +447,17 @@ export class VoxelWorld {
         );
       };
       gtao.output = GTAOPass.OUTPUT.Default;
-      gtao.blendIntensity = 0.68;
+      gtao.blendIntensity = 0.72;
       gtao.pdRings = 2;
       gtao.pdSamples = 10;
       gtao.updateGtaoMaterial({
-        radius: 0.45,
+        radius: 0.52,
         distanceExponent: 1.4,
         thickness: 1.0,
         scale: 1.0,
         samples: 10,
         distanceFallOff: 1.0,
       });
-      // Exclude Points, Lines, Sprites, and transparent/no-depthWrite FX meshes (volumetric skylight
-      // cones, loot beams, portal horizons, 3D signboards, damage sprites) from GTAO's G-buffer
       gtao._overrideVisibility = () => {
         const cache = gtao._visibilityCache;
         this.scene.traverse((object) => {
@@ -362,6 +489,7 @@ export class VoxelWorld {
       this.gtaoPass = null;
     }
 
+    // Rule-mandated HDR bloom sweet spot
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
       0.36, // sweet-spot strength
@@ -383,36 +511,36 @@ export class VoxelWorld {
     this._biomeMotesMat = null;
     this._initPooledBiomeMotes(dpr);
 
-    // Persistent dynamic lights: strong sculptural 3D fill on dark slate voxel masonry
-    this.ambientLight = new THREE.AmbientLight(0x2d394e, 1.6);
-    this.hemiLight = new THREE.HemisphereLight(0x32415a, 0x0e121a, 2.15);
-    this._sunOffset = new THREE.Vector3(16, 36, 18);
-    this.dirLight = new THREE.DirectionalLight(0xe0ecff, 2.65);
+    // Persistent dynamic lights calibrated for tall dark-stone vertical atriums without floor or viewmodel glare
+    this.ambientLight = new THREE.AmbientLight(0x283446, 1.18);
+    this.hemiLight = new THREE.HemisphereLight(0x46749e, 0x121d2c, 1.85);
+    this._sunOffset = new THREE.Vector3(10, 44, 12);
+    this.dirLight = new THREE.DirectionalLight(0xd4e4fa, 1.48);
     this.dirLight.position.copy(this._sunOffset);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(2048, 2048);
     this.dirLight.shadow.camera.near = 1;
-    this.dirLight.shadow.camera.far = 135;
-    const d = 48;
+    this.dirLight.shadow.camera.far = 165;
+    const d = 46;
     this.dirLight.shadow.camera.left = -d;
     this.dirLight.shadow.camera.right = d;
     this.dirLight.shadow.camera.top = d;
     this.dirLight.shadow.camera.bottom = -d;
     this.dirLight.shadow.bias = -0.0005;
-    this.dirLight.shadow.normalBias = 0.024;
+    this.dirLight.shadow.normalBias = 0.026;
     this.dirLight.shadow.radius = 3.0;
 
-    this.fillDirLight = new THREE.DirectionalLight(0x6e85ad, 1.05);
-    this.fillDirLight.position.set(-18, 20, -14);
+    this.fillDirLight = new THREE.DirectionalLight(0x5d759c, 0.76);
+    this.fillDirLight.position.set(-16, 24, -14);
     this.scene.add(this.fillDirLight);
 
-    // Cool low rim light from the far (north) end so dark enemy silhouettes get a bright edge
-    this.rimLight = new THREE.DirectionalLight(0x8fc4ff, 0.95);
-    this.rimLight.position.set(-6, 9, -30);
+    this.rimLight = new THREE.DirectionalLight(0x7fb4f0, 0.78);
+    this.rimLight.position.set(-6, 11, -30);
     this.scene.add(this.rimLight);
 
-    this.viewmodelLight = new THREE.PointLight(0xd8e6ff, 1.35, 3.6, 1.4);
-    this.viewmodelLight.position.set(0.32, 0.3, 0.18);
+    // Short-cutoff viewmodel key light (distance 1.05m < 1.62m eye height so it NEVER hits floors or cover blocks!)
+    this.viewmodelLight = new THREE.PointLight(0xd4e2fa, 0.32, 1.05, 2.0);
+    this.viewmodelLight.position.set(0.26, -0.14, -0.36);
     this.camera.add(this.viewmodelLight);
 
     this.scene.add(this.ambientLight);
@@ -427,9 +555,13 @@ export class VoxelWorld {
     this.colliders = []; // Array<THREE.Box3>
     this.hazardZones = []; // Array<{ box: THREE.Box3, dps: number, element: string }>
     this.raycastMeshes = []; // Array<THREE.Mesh>
-    this.targetMeshes = []; // Array<THREE.Mesh> (Target Dummies + Dungeon Enemies + Hazard Canisters)
+    this.targetMeshes = []; // Array<THREE.Mesh>
     this.interactables = []; // Array<{ id, label, position, radius }>
-    this.spawnNodes = []; // Array<{ pos: THREE.Vector3, zone: 'GROUND'|'LEDGE'|'FLANK', side: 'LEFT'|'RIGHT'|'CENTER', roomIndex?: number }>
+    this.spawnNodes = []; // Array<{ pos: THREE.Vector3, zone, side, roomIndex? }>
+    this.stairLinks = []; // Array<{ roomIndex, bottomPos: THREE.Vector3, topPos: THREE.Vector3, minY, maxY, width }>
+    this._railingBatchList = [];
+    this._trussBatchList = [];
+
     this._disposableGeometries = new Set();
     this._disposableMaterials = new Set();
     this._disposableTextures = new Set();
@@ -440,28 +572,28 @@ export class VoxelWorld {
     this.hubController = null;
     this._roomExitSpawned = false;
 
-    // Multi-Room Connected Sector state & dynamic chamber extents
-    this.arenaSize = 46;
-    this.arenaHalfSize = 23;
+    // Multi-Room Connected Sector state & chamber extents
+    this.arenaSize = 38;
+    this.arenaHalfSize = 19;
     this.rooms = [];
     this.corridors = [];
     this.alcoveRoom = null;
     this.walkableZones = [];
     this.sectorBounds = new THREE.Box3(
-      new THREE.Vector3(-23, -2, -23),
-      new THREE.Vector3(23, 14, 23)
+      new THREE.Vector3(-23, -5, -23),
+      new THREE.Vector3(23, 28, 23)
     );
-    this.entrySpawnPos = new THREE.Vector3(0, 0.05, 15.5);
+    this.entrySpawnPos = new THREE.Vector3(0, 0.05, 13.5);
     this.bossArenaCenter = new THREE.Vector3(0, 0, 0);
     this.finalRoom = null;
 
     // Destructible Hazard Canisters & Supply Cache Shrine hooks
     this.hazardCanisters = new Map();
-    this.onHazardCanisterDetonated = null; // (info) => void
+    this.onHazardCanisterDetonated = null;
     this.isSupplyCacheClaimed = false;
     this._supplyCacheController = null;
 
-    // Phase 4 / 4.5: Cyber-Forge Pedestal, Overclock Pylon & Procedural Room Template state
+    // Cyber-Forge Pedestal, Overclock Pylon & Procedural Room Template state
     this.isCyberForgeActive = false;
     this.isCyberForgeClaimed = false;
     this.areExitPortalsActive = false;
@@ -484,10 +616,50 @@ export class VoxelWorld {
   }
 
   /**
-   * Allocates a single persistent GPU-driven `THREE.Points` buffer of 250 drifting motes
-   * (data dust, emerald spores, rising embers, or violet static) wrapping smoothly around `uCamPos`
-   * across every multi-room chamber and corridor with zero CPU particle loops or mid-run allocations.
+   * Generates a dark-tinted RoomEnvironment via THREE.PMREMGenerator for `scene.environment`
+   * (`scene.environmentIntensity = 0.45`) so dark metallic gun barrels, 3D railings, and
+   * 1.2m catwalk under-trusses catch soft sculptural 3D edge highlights everywhere.
    */
+  _buildDarkRoomEnvironment() {
+    const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    pmremGenerator.compileEquirectangularShader();
+
+    const roomEnv = new RoomEnvironment();
+    let panelIdx = 0;
+    const panelTints = [0x88b4e6, 0x5c82b0, 0x4b749e, 0x708fb5, 0x486e8f, 0x9bc2eb];
+
+    roomEnv.traverse((obj) => {
+      if (obj.isLight) {
+        obj.color.setHex(0xb8d4f5);
+        obj.intensity = 340;
+      } else if (obj.isInstancedMesh && obj.material) {
+        obj.material.color.setHex(0x212b3b);
+        obj.material.roughness = 0.72;
+        obj.material.metalness = 0.25;
+      } else if (obj.isMesh && obj.material) {
+        if (obj.material.side === THREE.BackSide) {
+          obj.material.color.setHex(0x141b26);
+          obj.material.roughness = 0.88;
+        } else if (obj.material.emissive) {
+          const tint = panelTints[panelIdx % panelTints.length];
+          panelIdx += 1;
+          obj.material.color.setHex(tint);
+          obj.material.emissive.setHex(tint);
+          if (typeof obj.material.emissiveIntensity === 'number') {
+            obj.material.emissiveIntensity = Math.min(obj.material.emissiveIntensity, 2.2);
+          }
+        }
+      }
+    });
+
+    const envRT = pmremGenerator.fromScene(roomEnv, 0.04);
+    if (typeof roomEnv.dispose === 'function') {
+      roomEnv.dispose();
+    }
+    pmremGenerator.dispose();
+    return envRT.texture;
+  }
+
   _initPooledBiomeMotes(dpr = 1) {
     const count = POOLED_MOTE_COUNT;
     const positions = new Float32Array(count * 3);
@@ -499,9 +671,9 @@ export class VoxelWorld {
       positions[i * 3 + 1] = rng();
       positions[i * 3 + 2] = rng();
 
-      seeds[i * 3] = 0.65 + rng() * 0.85;       // size multiplier
-      seeds[i * 3 + 1] = rng() * Math.PI * 2.0; // phase offset
-      seeds[i * 3 + 2] = rng();                 // color mix & speed variance
+      seeds[i * 3] = 0.65 + rng() * 0.85;
+      seeds[i * 3 + 1] = rng() * Math.PI * 2.0;
+      seeds[i * 3 + 2] = rng();
     }
 
     const geom = new THREE.BufferGeometry();
@@ -514,8 +686,8 @@ export class VoxelWorld {
         uTime: { value: 0 },
         uPixelRatio: { value: dpr },
         uCamPos: { value: new THREE.Vector3() },
-        uBoxHalfXZ: { value: 22.0 },
-        uBoxHeight: { value: 10.5 },
+        uBoxHalfXZ: { value: 20.0 },
+        uBoxHeight: { value: 22.0 },
         uDriftVelocity: { value: new THREE.Vector3(0.16, -0.28, 0.12) },
         uSwirlAmp: { value: 0.34 },
         uStaticJitter: { value: 0.0 },
@@ -544,7 +716,7 @@ export class VoxelWorld {
           float t = uTime * speedVar;
 
           vec3 span = vec3(uBoxHalfXZ * 2.0, uBoxHeight, uBoxHalfXZ * 2.0);
-          vec3 seedWorld = (position - 0.5) * span + vec3(0.0, uBoxHeight * 0.5 - 1.2, 0.0);
+          vec3 seedWorld = (position - 0.5) * span + vec3(0.0, uBoxHeight * 0.5 - 2.0, 0.0);
           vec3 rel = fract((seedWorld + uDriftVelocity * t - uCamPos) / span + 0.5) - 0.5;
           vec3 worldPos = uCamPos + rel * span;
 
@@ -567,12 +739,12 @@ export class VoxelWorld {
           vec4 mvPosition = modelViewMatrix * vec4(worldPos, 1.0);
           float dist = max(0.5, -mvPosition.z);
           float twinkle = 0.62 + 0.38 * sin(uTime * (2.4 + uStaticJitter * 7.5) + phase * 2.3);
-          float distFade = smoothstep(0.9, 2.8, dist) * smoothstep(54.0, 16.0, dist);
+          float distFade = smoothstep(0.9, 2.8, dist) * smoothstep(52.0, 15.0, dist);
 
-          vAlpha = edgeY * edgeXZ * distFade * twinkle * 0.76;
+          vAlpha = edgeY * edgeXZ * distFade * twinkle * 0.72;
           vColorMix = aSeed.z;
 
-          gl_PointSize = clamp((uBaseSize * aSeed.x * uPixelRatio) / dist, 1.5, 22.0);
+          gl_PointSize = clamp((uBaseSize * aSeed.x * uPixelRatio) / dist, 1.5, 20.0);
           gl_Position = projectionMatrix * mvPosition;
         }
       `,
@@ -609,8 +781,8 @@ export class VoxelWorld {
     if (!this._biomeMotesMat) return;
     const profile = BIOME_MOTE_PROFILES[biome.id] || BIOME_MOTE_PROFILES.DATA_VAULT;
     const u = this._biomeMotesMat.uniforms;
-    u.uBoxHalfXZ.value = isDungeon ? 30.0 : 21.0;
-    u.uBoxHeight.value = isDungeon ? 13.5 : 9.8;
+    u.uBoxHalfXZ.value = isDungeon ? 21.0 : 22.0;
+    u.uBoxHeight.value = 22.0;
     u.uDriftVelocity.value.set(profile.drift[0], profile.drift[1], profile.drift[2]);
     u.uSwirlAmp.value = profile.swirl;
     u.uStaticJitter.value = profile.jitter;
@@ -619,10 +791,6 @@ export class VoxelWorld {
     u.uColorB.value.set(profile.colorB);
   }
 
-  /**
-   * Triggers a brief radial chromatic aberration + edge vignette pulse (e.g., on Shift Dash,
-   * heavy shield/hull damage, or hazard canister detonation).
-   */
   triggerPostPulse({ aberration = 0.0058, vignette = 0.16 } = {}) {
     const abScale = this.graphicsQuality === 'LOW' ? 0.8 : 1.0;
     this._aberrationPulse = Math.min(0.014, Math.max(this._aberrationPulse, aberration * abScale));
@@ -634,11 +802,6 @@ export class VoxelWorld {
     this.triggerPostPulse({ aberration: clamped * 0.0085, vignette: clamped * 0.18 });
   }
 
-  /**
-   * 'HIGH': GTAO ambient occlusion (on hardware GPUs), calibrated bloom, 2048 sun shadows, up to 2x pixel ratio.
-   * 'LOW': GTAO off, bloom off, sun shadows off, 1x pixel ratio (for weak GPUs / iframes).
-   * Light count never changes.
-   */
   setGraphicsQuality(quality = 'HIGH') {
     const q = quality === 'LOW' ? 'LOW' : 'HIGH';
     const changed = q !== this.graphicsQuality;
@@ -703,6 +866,9 @@ export class VoxelWorld {
     this.targetMeshes.length = 0;
     this.interactables.length = 0;
     this.spawnNodes.length = 0;
+    this.stairLinks.length = 0;
+    this._railingBatchList.length = 0;
+    this._trussBatchList.length = 0;
     this._animatedCallbacks.length = 0;
     this._pointLights.length = 0;
     this.rooms = [];
@@ -749,10 +915,6 @@ export class VoxelWorld {
     return mat;
   }
 
-  /**
-   * Checks whether `(x, z)` lies within any walkable room, corridor, or alcove interior
-   * (with inward margin `pad`), used by multi-room enemy AI and loot drop physics.
-   */
   isPointInsideSector(x, z, pad = 0) {
     if (!this.walkableZones || this.walkableZones.length === 0) {
       const b = this.sectorBounds;
@@ -772,10 +934,6 @@ export class VoxelWorld {
     return false;
   }
 
-  /**
-   * Clamps `(x, z)` into the nearest walkable room/corridor zone so entities or loot drops
-   * can never escape the multi-room sector footprint.
-   */
   clampToSectorBounds(x, z, pad = 0.5) {
     if (this.isPointInsideSector(x, z, pad)) {
       return { x, z };
@@ -847,6 +1005,159 @@ export class VoxelWorld {
     return mesh;
   }
 
+  /**
+   * Queues a 3D safety railing span along axis 'X' or 'Z' (broken into ~2m InstancedMesh bays)
+   * with optional vaultable low AABB collider (`0.94m` high so Spacebar jump cleanly vaults over).
+   */
+  _queueRailingSpan({
+    axis = 'X',
+    start,
+    end,
+    fixed,
+    y,
+    collide = true,
+    gaps = [],
+  }) {
+    const minC = Math.min(start, end);
+    const maxC = Math.max(start, end);
+    if (maxC - minC < 0.75) return;
+
+    // Split span around any open threshold gaps (stair landings, bridge junctions, drop notches)
+    let intervals = [[minC, maxC]];
+    for (const [gMin, gMax] of gaps) {
+      const next = [];
+      for (const [a, b] of intervals) {
+        if (gMax <= a || gMin >= b) {
+          next.push([a, b]);
+        } else {
+          if (gMin - a >= 0.75) next.push([a, gMin]);
+          if (b - gMax >= 0.75) next.push([gMax, b]);
+        }
+      }
+      intervals = next;
+    }
+
+    const dummy = new THREE.Object3D();
+    for (const [a, b] of intervals) {
+      const len = b - a;
+      const segCount = Math.max(1, Math.round(len / 2.0));
+      const segLen = len / segCount;
+      const scaleAlong = segLen / 2.0;
+
+      for (let i = 0; i < segCount; i++) {
+        const mid = a + segLen * (i + 0.5);
+        if (axis === 'X') {
+          dummy.position.set(mid, y, fixed);
+          dummy.rotation.set(0, 0, 0);
+          dummy.scale.set(scaleAlong, 1, 1);
+        } else {
+          dummy.position.set(fixed, y, mid);
+          dummy.rotation.set(0, Math.PI * 0.5, 0);
+          dummy.scale.set(scaleAlong, 1, 1);
+        }
+        dummy.updateMatrix();
+        this._railingBatchList.push(dummy.matrix.clone());
+      }
+
+      if (collide) {
+        const mid = (a + b) * 0.5;
+        const box =
+          axis === 'X'
+            ? new THREE.Box3(
+                new THREE.Vector3(mid - len * 0.5, y, fixed - 0.1),
+                new THREE.Vector3(mid + len * 0.5, y + 0.94, fixed + 0.1)
+              )
+            : new THREE.Box3(
+                new THREE.Vector3(fixed - 0.1, y, mid - len * 0.5),
+                new THREE.Vector3(fixed + 0.1, y + 0.94, mid + len * 0.5)
+              );
+        this.colliders.push(box);
+      }
+    }
+  }
+
+  /**
+   * Builds a thick 1.2m deep industrial under-truss girder assembly beneath elevated catwalks/bridges
+   * (non-colliding below deck slab so tall 3.1m Heavy Golems pass freely underneath at Y = 0).
+   */
+  _buildUnderTrussSpan({ axis = 'X', start, end, fixed, topY, mats }) {
+    const minC = Math.min(start, end);
+    const maxC = Math.max(start, end);
+    const len = maxC - minC;
+    if (len < 1.6) return;
+    const mid = (minC + maxC) * 0.5;
+
+    // Lower structural steel chord at topY - 1.12 (total truss depth = 1.22m)
+    this._addBox({
+      x: axis === 'X' ? mid : fixed,
+      y: topY - 1.12,
+      z: axis === 'X' ? fixed : mid,
+      w: axis === 'X' ? len : 0.28,
+      h: 0.2,
+      d: axis === 'X' ? 0.28 : len,
+      material: mats.alloyMat,
+      collide: false,
+      raycast: true,
+      castShadow: false,
+    });
+
+    // Queue batched diagonal/vertical Warren truss web bays
+    const dummy = new THREE.Object3D();
+    const bayCount = Math.max(1, Math.round(len / 3.2));
+    const bayLen = len / bayCount;
+    const scaleAlong = bayLen / 3.2;
+
+    for (let i = 0; i < bayCount; i++) {
+      const bMid = minC + bayLen * (i + 0.5);
+      if (axis === 'X') {
+        dummy.position.set(bMid, topY - 0.62, fixed);
+        dummy.rotation.set(0, 0, 0);
+        dummy.scale.set(scaleAlong, 0.88, 1);
+      } else {
+        dummy.position.set(fixed, topY - 0.62, bMid);
+        dummy.rotation.set(0, Math.PI * 0.5, 0);
+        dummy.scale.set(scaleAlong, 0.88, 1);
+      }
+      dummy.updateMatrix();
+      this._trussBatchList.push(dummy.matrix.clone());
+    }
+  }
+
+  _flushArchitecturalInstancedBatches(mats) {
+    const shared = getSharedArchBatchGeometries();
+
+    if (this._railingBatchList.length > 0) {
+      const n = this._railingBatchList.length;
+      const instRail = new THREE.InstancedMesh(shared.railingSegGeom, mats.railingMat, n);
+      instRail.castShadow = true;
+      instRail.receiveShadow = true;
+      for (let i = 0; i < n; i++) {
+        instRail.setMatrixAt(i, this._railingBatchList[i]);
+      }
+      instRail.instanceMatrix.needsUpdate = true;
+      instRail.computeBoundingSphere();
+      this.envGroup.add(instRail);
+    }
+
+    if (this._trussBatchList.length > 0) {
+      const n = this._trussBatchList.length;
+      const instTruss = new THREE.InstancedMesh(shared.trussBayGeom, mats.alloyMat, n);
+      instTruss.castShadow = false;
+      instTruss.receiveShadow = true;
+      for (let i = 0; i < n; i++) {
+        instTruss.setMatrixAt(i, this._trussBatchList[i]);
+      }
+      instTruss.instanceMatrix.needsUpdate = true;
+      instTruss.computeBoundingSphere();
+      this.envGroup.add(instTruss);
+    }
+  }
+
+  /**
+   * Builds a walkable voxel staircase / ramp. Supports open-underneath stringer stairs
+   * (`openUnder = true`, overlap-sealed 0.56m risers with diagonal gunmetal stringers)
+   * as well as solid plinth stairs, and optionally registers a navigation link in `this.stairLinks`.
+   */
   _buildVoxelRamp({
     startX,
     startZ,
@@ -858,20 +1169,26 @@ export class VoxelWorld {
     height,
     steps,
     stepMaterial,
-    trimMaterial,
+    trimMaterial = null,
+    openUnder = false,
+    stringerMaterial = null,
+    roomIndex = -1,
+    registerLink = false,
   }) {
     const stepLen = length / steps;
     const stepHeight = height / steps;
 
     for (let i = 0; i < steps; i++) {
       const topY = baseY + stepHeight * (i + 1);
-      const slabH = Math.max(0.4, topY - Math.min(0, baseY));
+      const slabH = openUnder
+        ? Math.min(Math.max(0.56, stepHeight * 1.75), topY - baseY)
+        : Math.max(0.4, topY - baseY);
       const centerY = topY - slabH * 0.5;
       const dist = stepLen * (i + 0.5);
       const cx = startX + dirX * dist;
       const cz = startZ + dirZ * dist;
-      const w = dirX !== 0 ? stepLen : width;
-      const d = dirZ !== 0 ? stepLen : width;
+      const w = dirX !== 0 ? stepLen + 0.03 : width;
+      const d = dirZ !== 0 ? stepLen + 0.03 : width;
 
       this._addBox({
         x: cx,
@@ -883,18 +1200,19 @@ export class VoxelWorld {
         material: stepMaterial,
       });
 
-      if (i % 2 === 1 || i === steps - 1) {
+      // Subtle brushed-gunmetal step nosing strip (only occasional trim if provided)
+      if (trimMaterial && i === steps - 1) {
         const edgeThickness = 0.08;
-        const ew = dirX !== 0 ? edgeThickness : width + 0.04;
-        const ed = dirZ !== 0 ? edgeThickness : width + 0.04;
+        const ew = dirX !== 0 ? edgeThickness : width - 0.1;
+        const ed = dirZ !== 0 ? edgeThickness : width - 0.1;
         const ex = cx - dirX * (stepLen * 0.5 - edgeThickness * 0.4);
         const ez = cz - dirZ * (stepLen * 0.5 - edgeThickness * 0.4);
         this._addBox({
           x: ex,
-          y: topY - 0.06,
+          y: topY - 0.05,
           z: ez,
           w: ew,
-          h: 0.1,
+          h: 0.08,
           d: ed,
           material: trimMaterial,
           collide: false,
@@ -904,254 +1222,557 @@ export class VoxelWorld {
         });
       }
     }
+
+    // Diagonal structural gunmetal side stringer beams & mid-span support stanchions on open 30° stairs
+    if (openUnder && stringerMaterial) {
+      const diagLen = Math.hypot(length, height);
+      const pitchAngle = Math.atan2(height, length);
+      const midX = startX + dirX * (length * 0.5);
+      const midZ = startZ + dirZ * (length * 0.5);
+      const midY = baseY + height * 0.5 - 0.36;
+
+      for (const side of [-1, 1]) {
+        const geom = new THREE.BoxGeometry(
+          dirX !== 0 ? diagLen : 0.24,
+          0.34,
+          dirZ !== 0 ? diagLen : 0.24
+        );
+        this._disposableGeometries.add(geom);
+        const beam = new THREE.Mesh(geom, stringerMaterial);
+        beam.position.set(
+          midX + (dirZ !== 0 ? side * (width * 0.5 + 0.1) : 0),
+          midY,
+          midZ + (dirX !== 0 ? side * (width * 0.5 + 0.1) : 0)
+        );
+        if (dirZ !== 0) {
+          beam.rotation.x = dirZ < 0 ? pitchAngle : -pitchAngle;
+        } else if (dirX !== 0) {
+          beam.rotation.z = dirX > 0 ? pitchAngle : -pitchAngle;
+        }
+        beam.castShadow = true;
+        beam.receiveShadow = true;
+        this.envGroup.add(beam);
+      }
+
+      // Mid-span under-stair support pier
+      const colH = Math.max(0.8, height * 0.52 - 0.35);
+      this._addBox({
+        x: midX,
+        y: baseY + colH * 0.5,
+        z: midZ,
+        w: dirZ !== 0 ? width - 0.4 : 0.45,
+        h: colH,
+        d: dirX !== 0 ? width - 0.4 : 0.45,
+        material: stringerMaterial,
+        collide: false,
+        raycast: true,
+      });
+    }
+
+    if (registerLink) {
+      this.stairLinks.push({
+        roomIndex,
+        bottomPos: new THREE.Vector3(
+          startX - dirX * 0.75,
+          baseY,
+          startZ - dirZ * 0.75
+        ),
+        topPos: new THREE.Vector3(
+          startX + dirX * (length + 0.85),
+          baseY + height,
+          startZ + dirZ * (length + 0.85)
+        ),
+        minY: baseY,
+        maxY: baseY + height,
+        width,
+      });
+    }
   }
 
-  _buildSteppedPillar(px, pz, totalHeight, mats, baseY = 0) {
-    this._addBox({ x: px, y: baseY + 0.22, z: pz, w: 3.2, h: 0.44, d: 3.2, material: mats.slateMat });
-    this._addBox({ x: px, y: baseY + 0.62, z: pz, w: 2.65, h: 0.36, d: 2.65, material: mats.platMat });
+  /**
+   * Monumental 24m+ tall dark obsidian & gunmetal structural pillar with deep chiseled
+   * vertical grooves and a single narrow recessed physical energy vein (90% dark mass).
+   */
+  _buildSteppedPillar(px, pz, totalHeight, mats, baseY = 0, { hasRecessedVein = true } = {}) {
+    // Heavy stepped obsidian plinth
+    this._addBox({ x: px, y: baseY + 0.28, z: pz, w: 3.3, h: 0.56, d: 3.3, material: mats.slateMat });
+    this._addBox({ x: px, y: baseY + 0.82, z: pz, w: 2.75, h: 0.52, d: 2.75, material: mats.alloyMat });
 
+    // Main dark charcoal shaft
     this._addBox({
       x: px,
       y: baseY + totalHeight * 0.5,
       z: pz,
-      w: 2.1,
+      w: 2.25,
       h: totalHeight,
-      d: 2.1,
+      d: 2.25,
       material: mats.pillarMat,
     });
 
-    for (const [cx, cz] of [[-1.02, -1.02], [1.02, -1.02], [-1.02, 1.02], [1.02, 1.02]]) {
+    // Four protruding dark stone corner buttress ribs framing recessed center channels
+    for (const [cx, cz] of [
+      [-1.02, -1.02],
+      [1.02, -1.02],
+      [-1.02, 1.02],
+      [1.02, 1.02],
+    ]) {
       this._addBox({
         x: px + cx,
         y: baseY + totalHeight * 0.5,
         z: pz + cz,
-        w: 0.32,
-        h: totalHeight - 1.2,
-        d: 0.32,
+        w: 0.44,
+        h: totalHeight - 1.4,
+        d: 0.44,
         material: mats.slateMat,
         collide: false,
       });
     }
 
-    for (const [fx, fz, fw, fd] of [
-      [0, 1.06, 0.09, 0.05],
-      [0, -1.06, 0.09, 0.05],
-      [1.06, 0, 0.05, 0.09],
-      [-1.06, 0, 0.05, 0.09],
-    ]) {
-      this._addBox({
-        x: px + fx,
-        y: baseY + totalHeight * 0.5,
-        z: pz + fz,
-        w: fw,
-        h: totalHeight - 2.2,
-        d: fd,
-        material: mats.conduitMat,
-        collide: false,
-        raycast: false,
-        castShadow: false,
-      });
+    // Physical recessed narrow 3D energy vein set deep inside the pillar groove (intentional 10% glow)
+    if (hasRecessedVein) {
+      const veinH = Math.min(10.5, totalHeight * 0.46);
+      const veinY = baseY + 1.8 + veinH * 0.5;
+      for (const [fx, fz, fw, fd] of [
+        [0, 1.13, 0.07, 0.04],
+        [0, -1.13, 0.07, 0.04],
+        [1.13, 0, 0.04, 0.07],
+        [-1.13, 0, 0.04, 0.07],
+      ]) {
+        this._addBox({
+          x: px + fx,
+          y: veinY,
+          z: pz + fz,
+          w: fw,
+          h: veinH,
+          d: fd,
+          material: mats.conduitMat,
+          collide: false,
+          raycast: false,
+          castShadow: false,
+        });
+      }
     }
 
-    for (const cy of [2.5, 5.5, totalHeight - 2.0]) {
+    // Non-emissive brushed gunmetal structural collar bands at Y = +5.5 and Y = +12.0
+    for (const cy of [5.5, 12.0, totalHeight - 2.2]) {
+      if (cy >= totalHeight - 0.8) continue;
       this._addBox({
         x: px,
         y: baseY + cy,
         z: pz,
-        w: 2.28,
-        h: 0.22,
-        d: 2.28,
-        material: mats.trimShortMat,
+        w: 2.58,
+        h: 0.34,
+        d: 2.58,
+        material: mats.alloyMat,
         collide: false,
         raycast: false,
         castShadow: false,
       });
     }
 
+    // Stepped upper capital corbel supporting the ceiling vault ribs
     this._addBox({
       x: px,
-      y: baseY + totalHeight - 0.65,
+      y: baseY + totalHeight - 0.85,
       z: pz,
-      w: 2.75,
-      h: 0.45,
-      d: 2.75,
+      w: 2.95,
+      h: 0.65,
+      d: 2.95,
       material: mats.slateMat,
       collide: false,
     });
     this._addBox({
       x: px,
-      y: baseY + totalHeight - 0.22,
+      y: baseY + totalHeight - 0.28,
       z: pz,
-      w: 3.35,
-      h: 0.44,
-      d: 3.35,
+      w: 3.6,
+      h: 0.56,
+      d: 3.6,
       material: mats.slateMat,
       collide: false,
     });
   }
 
   /**
-   * Coffered skylight ceiling + tilted translucent volumetric light shafts under skylights.
-   * Supports both the symmetric Nexus Hub and offset multi-room dungeon chambers.
+   * Builds Upper Tier Stepped Gothic / Industrial Arch Ribs (Y = +13.5 to +25.4) curving inward
+   * toward a Recessed Vaulted Skylight Oculus at Y = +26.0, pouring custom ShaderMaterial
+   * Fresnel-faded volumetric god-ray beams down into the atrium.
    */
-  _buildCofferedSkylightCeiling(
+  _buildVaultedAtriumCeiling(
     roomW,
-    ceilingHeight,
+    wallHeight,
     mats,
     biome,
-    { cx = 0, baseY = 0, cz = 0, roomD = null, addSpotlight = true } = {}
+    { cx = 0, baseY = 0, cz = 0, roomD = null } = {}
   ) {
     const dSpan = roomD || roomW;
-    const ceilingY = baseY + ceilingHeight;
+    const halfW = roomW * 0.5;
+    const halfD = dSpan * 0.5;
+    const corniceY = baseY + wallHeight; // Y = +24.0
+    const skylightY = corniceY + 2.0;    // Y = +26.0
 
-    const xBeams = [-0.46, -0.155, 0.155, 0.46].map((f) => cx + f * roomW);
-    const zBeams = [-0.46, -0.155, 0.155, 0.46].map((f) => cz + f * dSpan);
+    // Central recessed skylight well dimensions (15m x 15m oculus opening)
+    const wellW = Math.min(roomW * 0.44, 16.5);
+    const wellD = Math.min(dSpan * 0.44, 16.5);
+    const outerSpanW = roomW + 6.0;
+    const outerSpanD = dSpan + 6.0;
 
-    for (const bz of zBeams) {
+    // 1. Dark Vaulted Perimeter Roof Slabs framing the central Y = +26 skylight well
+    const sideDeckW = (outerSpanW - wellW) * 0.5;
+    const fbDeckD = (outerSpanD - wellD) * 0.5;
+
+    for (const s of [-1, 1]) {
       this._addBox({
         x: cx,
-        y: ceilingY,
-        z: bz,
-        w: roomW + 2,
-        h: 1.3,
-        d: 2.4,
+        y: corniceY + 0.6,
+        z: cz + s * (wellD * 0.5 + fbDeckD * 0.5),
+        w: outerSpanW,
+        h: 1.2,
+        d: fbDeckD,
         material: mats.slateMat,
         collide: false,
         raycast: false,
+        castShadow: false,
       });
-    }
-    for (const bx of xBeams) {
       this._addBox({
-        x: bx,
-        y: ceilingY,
+        x: cx + s * (wellW * 0.5 + sideDeckW * 0.5),
+        y: corniceY + 0.6,
         z: cz,
-        w: 2.4,
-        h: 1.3,
-        d: dSpan + 2,
+        w: sideDeckW,
+        h: 1.2,
+        d: wellD,
         material: mats.slateMat,
         collide: false,
         raycast: false,
+        castShadow: false,
+      });
+
+      // Vertical 2.0m coffered skylight well collar walls rising from Y = +24.0 to Y = +26.2
+      this._addBox({
+        x: cx,
+        y: corniceY + 1.1,
+        z: cz + s * (wellD * 0.5 + 0.45),
+        w: wellW + 1.8,
+        h: 2.2,
+        d: 0.9,
+        material: mats.slateMat,
+        collide: false,
+        raycast: false,
+        castShadow: false,
+      });
+      this._addBox({
+        x: cx + s * (wellW * 0.5 + 0.45),
+        y: corniceY + 1.1,
+        z: cz,
+        w: 0.9,
+        h: 2.2,
+        d: wellD,
+        material: mats.slateMat,
+        collide: false,
+        raycast: false,
+        castShadow: false,
       });
     }
 
-    const bayX = [-0.31, 0, 0.31].map((f) => cx + f * roomW);
-    const bayZ = [-0.31, 0, 0.31].map((f) => cz + f * dSpan);
-    const panelW = Math.max(10.5, roomW * 0.24);
-    const panelD = Math.max(10.5, dSpan * 0.24);
+    // Heavy gunmetal cross-mullion girders & skylight glass capping the Y = +26.0 skylight oculus
+    this._addBox({
+      x: cx,
+      y: skylightY - 0.18,
+      z: cz,
+      w: wellW,
+      h: 0.45,
+      d: 0.85,
+      material: mats.alloyMat,
+      collide: false,
+      raycast: false,
+      castShadow: false,
+    });
+    this._addBox({
+      x: cx,
+      y: skylightY - 0.18,
+      z: cz,
+      w: 0.85,
+      h: 0.45,
+      d: wellD,
+      material: mats.alloyMat,
+      collide: false,
+      raycast: false,
+      castShadow: false,
+    });
+    this._addBox({
+      x: cx,
+      y: skylightY + 0.18,
+      z: cz,
+      w: wellW + 0.4,
+      h: 0.24,
+      d: wellD + 0.4,
+      material: mats.skylightMat,
+      collide: false,
+      raycast: false,
+      castShadow: false,
+      receiveShadow: false,
+    });
 
-    for (const bx of bayX) {
-      for (const bz of bayZ) {
-        for (const side of [-1, 1]) {
+    // 2. Stepped Gothic / Industrial Arch Ribs curving inward from Y = +13.5 to Y = +24.8
+    const buildSteppedArchPair = (axis, fixedCoord, spanHalf, wellHalf) => {
+      const steps = [
+        { yOff: 14.4, h: 2.8, reach: 1.8, thick: 1.55 },
+        { yOff: 17.0, h: 2.6, reach: 3.6, thick: 1.42 },
+        { yOff: 19.4, h: 2.3, reach: 5.8, thick: 1.3 },
+        { yOff: 21.5, h: 2.0, reach: 8.3, thick: 1.18 },
+        { yOff: 23.2, h: 1.5, reach: Math.max(9.5, spanHalf - wellHalf + 0.8), thick: 1.08 },
+      ];
+
+      for (const side of [-1, 1]) {
+        for (let idx = 0; idx < steps.length; idx++) {
+          const st = steps[idx];
+          const centerOffset = side * (spanHalf - st.reach * 0.5);
+          const ax = axis === 'X' ? cx + centerOffset : fixedCoord;
+          const az = axis === 'Z' ? cz + centerOffset : fixedCoord;
+          const aw = axis === 'X' ? st.reach : st.thick;
+          const ad = axis === 'Z' ? st.reach : st.thick;
+
           this._addBox({
-            x: bx,
-            y: ceilingY - 0.35,
-            z: bz + side * (panelD * 0.49),
-            w: panelW,
-            h: 0.14,
-            d: 0.16,
-            material: mats.trimShortMat,
-            collide: false,
-            raycast: false,
-            castShadow: false,
-          });
-          this._addBox({
-            x: bx + side * (panelW * 0.49),
-            y: ceilingY - 0.35,
-            z: bz,
-            w: 0.16,
-            h: 0.14,
-            d: panelD,
-            material: mats.trimShortMat,
+            x: ax,
+            y: baseY + st.yOff,
+            z: az,
+            w: aw,
+            h: st.h,
+            d: ad,
+            material: idx === steps.length - 1 ? mats.alloyMat : mats.slateMat,
             collide: false,
             raycast: false,
             castShadow: false,
           });
         }
-
-        this._addBox({
-          x: bx,
-          y: ceilingY + 0.48,
-          z: bz,
-          w: panelW + 0.2,
-          h: 0.18,
-          d: panelD + 0.2,
-          material: mats.skylightMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
-          receiveShadow: false,
-        });
       }
+    };
+
+    for (const zFrac of [-0.26, 0.26]) {
+      buildSteppedArchPair('X', cz + zFrac * dSpan, halfW, wellW * 0.5);
+    }
+    for (const xFrac of [-0.26, 0.26]) {
+      buildSteppedArchPair('Z', cx + xFrac * roomW, halfD, wellD * 0.5);
     }
 
-    // Tilted translucent volumetric light shafts angling down from the skylight bays
-    const skylightColor = new THREE.Color(biome.lightColor).lerp(new THREE.Color(0xffffff), 0.38);
-    const shaftPositions = [
-      [cx, cz],
-      [bayX[0], bayZ[0]],
-      [bayX[2], bayZ[0]],
-      [bayX[0], bayZ[2]],
-      [bayX[2], bayZ[2]],
+    // 3. Soft Fresnel-Faded Volumetric God-Ray ShaderMaterial Beams descending from Y = +26.0
+    const atmos = BIOME_ATMOS_PALETTE[biome.id] || BIOME_ATMOS_PALETTE.DATA_VAULT;
+    const beamCol = new THREE.Color(atmos.beamHex).lerp(new THREE.Color(0xffffff), 0.34);
+
+    const shaftLen = Math.max(18.0, skylightY - baseY - 1.4);
+    const outerBeamGeom = new THREE.CylinderGeometry(3.2, 7.4, shaftLen, 36, 10, true);
+    const innerBeamGeom = new THREE.CylinderGeometry(1.7, 4.1, shaftLen * 0.94, 32, 8, true);
+    this._disposableGeometries.add(outerBeamGeom);
+    this._disposableGeometries.add(innerBeamGeom);
+
+    const outerBeamMat = this._trackMaterial(createVolumetricGodRayMaterial(beamCol, 0.17));
+    const innerBeamMat = this._trackMaterial(createVolumetricGodRayMaterial(beamCol, 0.13));
+
+    const beamOffsets = [
+      [0, 0, 1.0],
+      [-wellW * 0.24, -wellD * 0.24, 0.82],
+      [wellW * 0.24, 0.22 * wellD, 0.82],
     ];
 
-    const shaftLen = ceilingHeight - 0.5;
-    const shaftConeGeom = new THREE.CylinderGeometry(3.4, 7.6, shaftLen, 16, 1, true);
-    this._disposableGeometries.add(shaftConeGeom);
-    const shaftConeMat = this._trackMaterial(
-      new THREE.MeshBasicMaterial({
-        color: skylightColor,
-        alphaMap: mats.shaftAlphaTex,
-        transparent: true,
-        opacity: 0.038,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-        blending: THREE.AdditiveBlending,
-        fog: false,
-      })
-    );
+    const tiltZ = -0.115;
+    const tiltX = 0.095;
+    for (const [ox, oz, scaleR] of beamOffsets) {
+      const byCenter = baseY + 1.2 + shaftLen * 0.5;
+      const bx = cx + ox - 1.25;
+      const bz = cz + oz - 1.05;
 
-    if (addSpotlight) {
-      const centerSpot = new THREE.SpotLight(skylightColor, 18.0, 38.0, Math.PI * 0.38, 0.75, 1.3);
-      centerSpot.position.set(cx, ceilingY - 0.2, cz);
-      centerSpot.target.position.set(cx - 1.2, baseY, cz - 1.0);
-      this.envGroup.add(centerSpot);
-      this.envGroup.add(centerSpot.target);
+      const outerMesh = new THREE.Mesh(outerBeamGeom, outerBeamMat);
+      outerMesh.position.set(bx, byCenter, bz);
+      outerMesh.rotation.set(tiltX, 0, tiltZ);
+      outerMesh.scale.set(scaleR, 1, scaleR);
+      outerMesh.frustumCulled = false;
+      outerMesh.userData.noAO = true;
+      outerMesh.renderOrder = 2;
+      this.envGroup.add(outerMesh);
+
+      const innerMesh = new THREE.Mesh(innerBeamGeom, innerBeamMat);
+      innerMesh.position.set(bx, byCenter + 0.5, bz);
+      innerMesh.rotation.set(tiltX, 0, tiltZ);
+      innerMesh.scale.set(scaleR, 1, scaleR);
+      innerMesh.frustumCulled = false;
+      innerMesh.userData.noAO = true;
+      innerMesh.renderOrder = 2;
+      this.envGroup.add(innerMesh);
     }
 
-    for (const [sx, sz] of shaftPositions) {
-      const shaftMesh = new THREE.Mesh(shaftConeGeom, shaftConeMat);
-      // Tilt volumetric shafts subtly along the directional sun angle
-      shaftMesh.position.set(sx - 0.95, baseY + shaftLen * 0.5, sz - 0.85);
-      shaftMesh.rotation.z = -0.11;
-      shaftMesh.rotation.x = 0.095;
-      shaftMesh.frustumCulled = false;
-      shaftMesh.userData.noAO = true;
-      shaftMesh.renderOrder = 2;
-      this.envGroup.add(shaftMesh);
-    }
+    this._animatedCallbacks.push((_dt, elapsed) => {
+      outerBeamMat.uniforms.uTime.value = elapsed;
+      innerBeamMat.uniforms.uTime.value = elapsed;
+    });
   }
 
   /**
-   * Builds a chamber's 4 perimeter walls with optional open doorway cutouts (`NORTH`, `SOUTH`, `EAST`, `WEST`)
-   * and framed Open Blast-Door Archways so connected multi-room sectors walk seamlessly!
+   * Builds physical 3D recessed biome shrines tucked 1.75m deep inside selected 2.5m wall alcoves:
+   *   - ALIEN_SANCTUM: Faceted emerald crystal reliquary cluster
+   *   - REACTOR_CORE: Ribbed gunmetal containment clamps around a vertical violet plasma tube
+   *   - SLAG_FOUNDRY: Heavy iron louver furnace grate in front of a glowing molten flue
+   *   - DATA_VAULT / NEXUS_HUB: Dark obsidian monolith housing a thin vertical optical core slit
+   */
+  _buildRecessedWallShrine({ x, y, z, nx, nz, biomeId, mats }) {
+    const isXWall = nx !== 0;
+
+    // Dark recessed stone niche frame
+    this._addBox({
+      x,
+      y: y + 0.24,
+      z,
+      w: isXWall ? 1.15 : 2.8,
+      h: 0.48,
+      d: isXWall ? 2.8 : 1.15,
+      material: mats.slateMat,
+      collide: true,
+    });
+
+    if (biomeId === 'ALIEN_SANCTUM') {
+      const shards = [
+        { ox: 0, oy: 1.55, oz: 0, r: 0.34, sy: 2.4, rz: 0.08 },
+        { ox: -0.52, oy: 1.22, oz: -0.52, r: 0.24, sy: 1.85, rz: -0.26 },
+        { ox: 0.52, oy: 1.28, oz: 0.52, r: 0.25, sy: 1.95, rz: 0.24 },
+      ];
+      for (const sh of shards) {
+        const g = new THREE.OctahedronGeometry(sh.r, 0);
+        this._disposableGeometries.add(g);
+        const m = new THREE.Mesh(g, mats.neonPureMat);
+        m.position.set(
+          x + (isXWall ? nx * 0.1 : sh.ox),
+          y + sh.oy,
+          z + (isXWall ? sh.oz : nz * 0.1)
+        );
+        m.scale.set(1, sh.sy, 1);
+        m.rotation.z = isXWall ? 0 : sh.rz;
+        m.rotation.x = isXWall ? sh.rz : 0;
+        this.envGroup.add(m);
+      }
+      return;
+    }
+
+    if (biomeId === 'REACTOR_CORE') {
+      // Vertical violet plasma containment cylinder + 3 dark gunmetal clamping collars
+      this._addBox({
+        x,
+        y: y + 2.2,
+        z,
+        w: 0.34,
+        h: 3.4,
+        d: 0.34,
+        material: mats.neonPureMat,
+        collide: false,
+        raycast: false,
+        castShadow: false,
+      });
+      for (const cy of [0.95, 2.2, 3.45]) {
+        this._addBox({
+          x,
+          y: y + cy,
+          z,
+          w: isXWall ? 0.62 : 0.85,
+          h: 0.24,
+          d: isXWall ? 0.85 : 0.62,
+          material: mats.alloyMat,
+          collide: false,
+          raycast: false,
+        });
+      }
+      return;
+    }
+
+    if (biomeId === 'SLAG_FOUNDRY') {
+      // Recessed molten amber vertical furnace flue behind dark gunmetal louver bars
+      this._addBox({
+        x: x - nx * 0.18,
+        y: y + 2.15,
+        z: z - nz * 0.18,
+        w: isXWall ? 0.14 : 1.5,
+        h: 3.1,
+        d: isXWall ? 1.5 : 0.14,
+        material: mats.neonPureMat,
+        collide: false,
+        raycast: false,
+        castShadow: false,
+      });
+      for (let ly = 0.9; ly <= 3.4; ly += 0.5) {
+        this._addBox({
+          x: x + nx * 0.1,
+          y: y + ly,
+          z: z + nz * 0.1,
+          w: isXWall ? 0.18 : 1.75,
+          h: 0.16,
+          d: isXWall ? 1.75 : 0.18,
+          material: mats.alloyMat,
+          collide: false,
+          raycast: false,
+        });
+      }
+      return;
+    }
+
+    // DATA_VAULT / NEXUS_HUB: Dark gunmetal server reliquary housing a narrow vertical optical slit
+    this._addBox({
+      x,
+      y: y + 2.2,
+      z,
+      w: isXWall ? 0.72 : 1.7,
+      h: 3.4,
+      d: isXWall ? 1.7 : 0.72,
+      material: mats.alloyMat,
+      collide: false,
+    });
+    this._addBox({
+      x: x + nx * 0.37,
+      y: y + 2.2,
+      z: z + nz * 0.37,
+      w: isXWall ? 0.05 : 0.14,
+      h: 2.8,
+      d: isXWall ? 0.14 : 0.05,
+      material: mats.conduitMat,
+      collide: false,
+      raycast: false,
+      castShadow: false,
+    });
+  }
+
+  /**
+   * Builds monumental 3D Recessed Wall Architecture (`wallHeight = 24m`):
+   *   - Outer dark stone masonry wall recessed 2.5m behind the courtyard line.
+   *   - Thick 3D buttress columns (2.4m wide x 2.6m deep) protruding into the courtyard to frame
+   *     real 2.5m-deep 3D architectural alcove bays with stepped stone lintels.
+   *   - Intentional physical 3D recessed biome shrines inside non-door bays.
+   *   - Upper Decorative Gallery Level wrapping all 4 walls at Y = +12.0 with 3D balustrades.
    */
   _buildPerimeterArchitecture(
     arenaW,
     wallHeight,
     mats,
-    { cx = 0, baseY = 0, cz = 0, arenaD = null, openings = {} } = {}
+    {
+      cx = 0,
+      baseY = 0,
+      cz = 0,
+      arenaD = null,
+      openings = {},
+      biomeId = 'DATA_VAULT',
+      recessDepth = 2.5,
+      buildUpperGallery = true,
+    } = {}
   ) {
     const dSpan = arenaD || arenaW;
     const halfW = arenaW * 0.5;
     const halfD = dSpan * 0.5;
-    const wallThick = 2.0;
+    const wallThick = 1.8;
+    const subDepth = 3.8; // extends down below Y = -3.5 sunken floor
 
     const wallDefs = [
       {
         side: 'NORTH',
         axis: 'X',
-        fixedZ: cz - halfD - wallThick * 0.5,
-        span: arenaW + wallThick * 2,
+        innerFixed: cz - halfD,
+        outerFixed: cz - halfD - recessDepth - wallThick * 0.5,
+        span: arenaW + (recessDepth + wallThick) * 2,
+        innerSpan: arenaW,
         centerAlong: cx,
         nx: 0,
         nz: 1,
@@ -1160,8 +1781,10 @@ export class VoxelWorld {
       {
         side: 'SOUTH',
         axis: 'X',
-        fixedZ: cz + halfD + wallThick * 0.5,
-        span: arenaW + wallThick * 2,
+        innerFixed: cz + halfD,
+        outerFixed: cz + halfD + recessDepth + wallThick * 0.5,
+        span: arenaW + (recessDepth + wallThick) * 2,
+        innerSpan: arenaW,
         centerAlong: cx,
         nx: 0,
         nz: -1,
@@ -1170,8 +1793,10 @@ export class VoxelWorld {
       {
         side: 'WEST',
         axis: 'Z',
-        fixedX: cx - halfW - wallThick * 0.5,
-        span: dSpan,
+        innerFixed: cx - halfW,
+        outerFixed: cx - halfW - recessDepth - wallThick * 0.5,
+        span: dSpan + recessDepth * 2,
+        innerSpan: dSpan,
         centerAlong: cz,
         nx: 1,
         nz: 0,
@@ -1180,8 +1805,10 @@ export class VoxelWorld {
       {
         side: 'EAST',
         axis: 'Z',
-        fixedX: cx + halfW + wallThick * 0.5,
-        span: dSpan,
+        innerFixed: cx + halfW,
+        outerFixed: cx + halfW + recessDepth + wallThick * 0.5,
+        span: dSpan + recessDepth * 2,
+        innerSpan: dSpan,
         centerAlong: cz,
         nx: -1,
         nz: 0,
@@ -1189,201 +1816,243 @@ export class VoxelWorld {
       },
     ];
 
-    const addWallSpanSegment = (wd, segStart, segEnd, segBottomY, segTopY) => {
+    const addOuterWallSegment = (wd, segStart, segEnd, segBottomY, segTopY) => {
       const segLen = segEnd - segStart;
       const segH = segTopY - segBottomY;
       if (segLen <= 0.15 || segH <= 0.15) return;
       const segMid = (segStart + segEnd) * 0.5;
       const segY = segBottomY + segH * 0.5;
-      const wx = wd.axis === 'X' ? segMid : wd.fixedX;
-      const wz = wd.axis === 'X' ? wd.fixedZ : segMid;
-      const ww = wd.axis === 'X' ? segLen : wallThick;
-      const wdDepth = wd.axis === 'X' ? wallThick : segLen;
 
       this._addBox({
-        x: wx,
+        x: wd.axis === 'X' ? segMid : wd.outerFixed,
         y: segY,
-        z: wz,
-        w: ww,
+        z: wd.axis === 'X' ? wd.outerFixed : segMid,
+        w: wd.axis === 'X' ? segLen : wallThick,
         h: segH,
-        d: wdDepth,
+        d: wd.axis === 'X' ? wallThick : segLen,
         material: mats.perimeterWallMat,
       });
-
-      // Lower glowing trim band on full-height wall sections
-      if (segBottomY <= baseY + 0.1 && segLen > 2.2) {
-        const bandX = wd.nx !== 0 ? wx + wd.nx * (wallThick * 0.5 + 0.06) : wx;
-        const bandZ = wd.nz !== 0 ? wz + wd.nz * (wallThick * 0.5 + 0.06) : wz;
-        this._addBox({
-          x: bandX,
-          y: baseY + 2.6,
-          z: bandZ,
-          w: wd.nx !== 0 ? 0.12 : Math.max(0.5, segLen - 0.4),
-          h: 0.2,
-          d: wd.nz !== 0 ? 0.12 : Math.max(0.5, segLen - 0.4),
-          material: mats.trimLongMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
-        });
-      }
     };
 
     for (const wd of wallDefs) {
       const minA = wd.centerAlong - wd.span * 0.5;
       const maxA = wd.centerAlong + wd.span * 0.5;
+      const wallBottom = baseY - subDepth;
+      const wallTop = baseY + wallHeight + 0.8;
 
       if (!wd.open) {
-        addWallSpanSegment(wd, minA, maxA, baseY, baseY + wallHeight);
+        addOuterWallSegment(wd, minA, maxA, wallBottom, wallTop);
       } else {
         const doorCenter = wd.open.center;
         const doorHalf = wd.open.width * 0.5;
-        const doorHeight = wd.open.height || 7.4;
+        const doorHeight = wd.open.height || 4.85;
         const doorBottom = wd.open.baseY !== undefined ? wd.open.baseY : baseY;
-        const doorTop = Math.min(baseY + wallHeight - 0.8, doorBottom + doorHeight);
+        const doorTop = Math.min(baseY + wallHeight - 1.0, doorBottom + doorHeight);
 
-        addWallSpanSegment(wd, minA, doorCenter - doorHalf, baseY, baseY + wallHeight);
-        addWallSpanSegment(wd, doorCenter + doorHalf, maxA, baseY, baseY + wallHeight);
-        addWallSpanSegment(wd, doorCenter - doorHalf, doorCenter + doorHalf, doorTop, baseY + wallHeight);
+        addOuterWallSegment(wd, minA, doorCenter - doorHalf, wallBottom, wallTop);
+        addOuterWallSegment(wd, doorCenter + doorHalf, maxA, wallBottom, wallTop);
+        addOuterWallSegment(wd, doorCenter - doorHalf, doorCenter + doorHalf, doorTop, wallTop);
 
-        // Open Blast-Door Frame (retracted armored blast doors + glowing chevron frame)
+        // Tunnel cheek walls bridging the 2.5m recess depth from inner courtyard line to outer wall
+        if (recessDepth > 0.2) {
+          const tunnelMid = wd.innerFixed - (wd.nx !== 0 ? wd.nx : wd.nz) * (recessDepth * 0.5);
+          for (const s of [-1, 1]) {
+            const cheekAlong = doorCenter + s * (doorHalf + 0.9);
+            this._addBox({
+              x: wd.axis === 'X' ? cheekAlong : tunnelMid,
+              y: doorBottom + (wallHeight * 0.5),
+              z: wd.axis === 'X' ? tunnelMid : cheekAlong,
+              w: wd.axis === 'X' ? 1.8 : recessDepth + 0.3,
+              h: wallHeight,
+              d: wd.axis === 'X' ? recessDepth + 0.3 : 1.8,
+              material: mats.slateMat,
+            });
+          }
+          // Tunnel floor slab across the 2.5m recess threshold
+          this._addBox({
+            x: wd.axis === 'X' ? doorCenter : tunnelMid,
+            y: doorBottom - 0.5,
+            z: wd.axis === 'X' ? tunnelMid : doorCenter,
+            w: wd.axis === 'X' ? wd.open.width + 0.4 : recessDepth + wallThick + 0.6,
+            h: 1.0,
+            d: wd.axis === 'X' ? recessDepth + wallThick + 0.6 : wd.open.width + 0.4,
+            material: mats.floorMat,
+            castShadow: false,
+          });
+        }
+
+        // Blast-door arch frame flush with inner courtyard wall face (tucked under Y = +5.5 catwalk)
         this._buildBlastDoorFrame({
           axis: wd.axis,
-          x: wd.axis === 'X' ? doorCenter : wd.fixedX,
+          x: wd.axis === 'X' ? doorCenter : wd.innerFixed - wd.nx * 0.35,
           y: doorBottom,
-          z: wd.axis === 'X' ? wd.fixedZ : doorCenter,
+          z: wd.axis === 'X' ? wd.innerFixed - wd.nz * 0.35 : doorCenter,
           width: wd.open.width,
           height: doorTop - doorBottom,
-          thickness: wallThick + 0.55,
+          thickness: 1.35,
           mats,
         });
       }
 
-      // Stepped wall pilasters spaced evenly, skipping any doorway opening
-      const innerSpan = wd.axis === 'X' ? arenaW : dSpan;
-      const pilasterStep = 14.5;
-      const count = Math.max(2, Math.floor((innerSpan - 8) / pilasterStep));
-      for (let i = 0; i <= count; i++) {
-        const offset = -innerSpan * 0.38 + (count > 0 ? (i / count) * (innerSpan * 0.76) : 0);
-        const along = wd.centerAlong + offset;
-        if (wd.open && Math.abs(along - wd.open.center) < wd.open.width * 0.5 + 2.4) {
-          continue;
+      // 3D Recessed Alcove Floor Plinths + Thick 3D Buttress Columns dividing each wall into 3 bays
+      const bayCount = 3;
+      const innerStart = wd.centerAlong - wd.innerSpan * 0.5;
+      const bayWidth = wd.innerSpan / bayCount;
+      const buttressW = 2.35;
+      const buttressD = recessDepth + 0.45;
+      const buttressFixed =
+        wd.innerFixed - (wd.nx !== 0 ? wd.nx : wd.nz) * (recessDepth * 0.5 - 0.15);
+
+      for (let b = 0; b <= bayCount; b++) {
+        const pierAlong = innerStart + b * bayWidth;
+        const hitsDoor =
+          wd.open && Math.abs(pierAlong - wd.open.center) < wd.open.width * 0.5 + 1.35;
+        if (!hitsDoor) {
+          this._addBox({
+            x: wd.axis === 'X' ? pierAlong : buttressFixed,
+            y: baseY + (wallHeight + subDepth) * 0.5 - subDepth,
+            z: wd.axis === 'X' ? buttressFixed : pierAlong,
+            w: wd.axis === 'X' ? buttressW : buttressD,
+            h: wallHeight + subDepth,
+            d: wd.axis === 'X' ? buttressD : buttressW,
+            material: mats.slateMat,
+          });
+
+          // Brushed gunmetal structural tie collars on buttresses at Y = +5.5 & Y = +12.0
+          for (const collarY of [5.35, 11.95]) {
+            if (collarY >= wallHeight - 2.0) continue;
+            this._addBox({
+              x: wd.axis === 'X' ? pierAlong : wd.innerFixed + wd.nx * 0.12,
+              y: baseY + collarY,
+              z: wd.axis === 'X' ? wd.innerFixed + wd.nz * 0.12 : pierAlong,
+              w: wd.axis === 'X' ? buttressW + 0.24 : 0.45,
+              h: 0.38,
+              d: wd.axis === 'X' ? 0.45 : buttressW + 0.24,
+              material: mats.alloyMat,
+              collide: false,
+              raycast: false,
+            });
+          }
         }
-        const px = wd.nx !== 0 ? wd.fixedX + wd.nx * 1.25 : along;
-        const pz = wd.nz !== 0 ? wd.fixedZ + wd.nz * 1.25 : along;
-        const pw = wd.nx !== 0 ? 0.85 : 1.7;
-        const pd = wd.nz !== 0 ? 0.85 : 1.7;
-
-        this._addBox({
-          x: px,
-          y: baseY + wallHeight * 0.5,
-          z: pz,
-          w: pw,
-          h: wallHeight,
-          d: pd,
-          material: mats.slateMat,
-        });
-
-        this._addBox({
-          x: px + wd.nx * 0.44,
-          y: baseY + wallHeight * 0.52,
-          z: pz + wd.nz * 0.44,
-          w: wd.nx !== 0 ? 0.06 : 0.11,
-          h: wallHeight - 2.6,
-          d: wd.nz !== 0 ? 0.06 : 0.11,
-          material: mats.conduitMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
-        });
       }
 
-      // Upper decorative catwalk gallery at Y = baseY + 7.8 (above 7.4m blast-door lintels)
-      const catY = baseY + Math.min(wallHeight - 2.6, 7.85);
-      const catDepth = 2.1;
-      const catX = wd.nx !== 0 ? wd.fixedX + wd.nx * (wallThick * 0.5 + catDepth * 0.5) : cx;
-      const catZ = wd.nz !== 0 ? wd.fixedZ + wd.nz * (wallThick * 0.5 + catDepth * 0.5) : cz;
-      const cw = wd.nx !== 0 ? catDepth : arenaW - 1.0;
-      const cd = wd.nz !== 0 ? catDepth : dSpan - 1.0;
+      // Populate each 2.5m-deep 3D Recessed Wall Bay (alcove floor, stepped arch lintels & recessed shrines)
+      for (let b = 0; b < bayCount; b++) {
+        const bayMid = innerStart + (b + 0.5) * bayWidth;
+        const bayBlockedByDoor =
+          wd.open && Math.abs(bayMid - wd.open.center) < wd.open.width * 0.5 + bayWidth * 0.36;
+        if (bayBlockedByDoor) continue;
 
-      this._addBox({
-        x: catX,
-        y: catY,
-        z: catZ,
-        w: cw,
-        h: 0.36,
-        d: cd,
-        material: mats.platMat,
-        collide: false,
-        raycast: false,
-      });
+        const recessMidFixed =
+          wd.innerFixed - (wd.nx !== 0 ? wd.nx : wd.nz) * (recessDepth * 0.5);
+        const clearBaySpan = Math.max(2.4, bayWidth - buttressW + 0.2);
 
-      const rx = wd.nx !== 0 ? catX + wd.nx * (catDepth * 0.46) : cx;
-      const rz = wd.nz !== 0 ? catZ + wd.nz * (catDepth * 0.46) : cz;
-      const rw = wd.nx !== 0 ? 0.12 : arenaW - 3.6;
-      const rd = wd.nz !== 0 ? 0.12 : dSpan - 3.6;
+        // Solid alcove floor deck extending back 2.5m into the recessed bay
+        this._addBox({
+          x: wd.axis === 'X' ? bayMid : recessMidFixed,
+          y: baseY - 0.5,
+          z: wd.axis === 'X' ? recessMidFixed : bayMid,
+          w: wd.axis === 'X' ? clearBaySpan : recessDepth + 0.4,
+          h: 1.0,
+          d: wd.axis === 'X' ? recessDepth + 0.4 : clearBaySpan,
+          material: mats.floorMat,
+          castShadow: false,
+        });
 
-      this._addBox({
-        x: rx,
-        y: catY + 0.88,
-        z: rz,
-        w: rw,
-        h: 0.12,
-        d: rd,
-        material: mats.railingMat,
-        collide: false,
-        raycast: false,
-      });
-      this._addBox({
-        x: rx,
-        y: catY + 0.05,
-        z: rz,
-        w: rw,
-        h: 0.16,
-        d: rd,
-        material: mats.trimLongMat,
-        collide: false,
-        raycast: false,
-        castShadow: false,
-      });
+        // Stepped Gothic/industrial alcove arch lintels at Y = +4.85, Y = +11.4, and Y = +19.2
+        for (const lintelY of [4.85, 11.45, 19.2]) {
+          if (lintelY >= wallHeight - 1.5) continue;
+          this._addBox({
+            x: wd.axis === 'X' ? bayMid : recessMidFixed,
+            y: baseY + lintelY,
+            z: wd.axis === 'X' ? recessMidFixed : bayMid,
+            w: wd.axis === 'X' ? clearBaySpan : recessDepth * 0.88,
+            h: 0.68,
+            d: wd.axis === 'X' ? recessDepth * 0.88 : clearBaySpan,
+            material: mats.slateMat,
+            collide: false,
+            raycast: false,
+          });
+        }
+
+        // Place intentional physical 3D recessed biome shrines inside outer/center bays
+        if (b === 1 || (wd.open && b !== 1)) {
+          const shrineFixed =
+            wd.innerFixed - (wd.nx !== 0 ? wd.nx : wd.nz) * (recessDepth - 0.72);
+          this._buildRecessedWallShrine({
+            x: wd.axis === 'X' ? bayMid : shrineFixed,
+            y: baseY,
+            z: wd.axis === 'X' ? shrineFixed : bayMid,
+            nx: wd.nx,
+            nz: wd.nz,
+            biomeId,
+            mats,
+          });
+        }
+      }
+
+      // Upper Decorative Gallery Level at Y = baseY + 12.0 (cantilevered balcony + 3D railings)
+      if (buildUpperGallery && wallHeight >= 18.0) {
+        const galY = baseY + 12.0;
+        const galDepth = 2.2;
+        const galFixed =
+          wd.innerFixed + (wd.nx !== 0 ? wd.nx : wd.nz) * (galDepth * 0.5 - 0.2);
+
+        this._addBox({
+          x: wd.axis === 'X' ? wd.centerAlong : galFixed,
+          y: galY - 0.22,
+          z: wd.axis === 'X' ? galFixed : wd.centerAlong,
+          w: wd.axis === 'X' ? arenaW : galDepth,
+          h: 0.44,
+          d: wd.axis === 'X' ? galDepth : dSpan,
+          material: mats.platMat,
+          collide: false,
+          raycast: false,
+        });
+
+        const railFixed =
+          wd.innerFixed + (wd.nx !== 0 ? wd.nx : wd.nz) * (galDepth - 0.32);
+        const railHalfSpan = (wd.axis === 'X' ? arenaW : dSpan) * 0.5 - galDepth + 0.2;
+        this._queueRailingSpan({
+          axis: wd.axis,
+          start: wd.centerAlong - railHalfSpan,
+          end: wd.centerAlong + railHalfSpan,
+          fixed: railFixed,
+          y: galY,
+          collide: false,
+        });
+      }
     }
   }
 
-  /**
-   * Chunky Open Blast-Door Frame with partially retracted heavy armored door leaves
-   * and glowing status light strips framing inter-room corridor thresholds.
-   */
   _buildBlastDoorFrame({ axis, x, y, z, width, height, thickness, mats }) {
     const halfSpan = width * 0.5;
-    const jambW = 0.95;
+    const jambW = 1.05;
 
     for (const side of [-1, 1]) {
       const jx = axis === 'X' ? x + side * (halfSpan - jambW * 0.5) : x;
       const jz = axis === 'X' ? z : z + side * (halfSpan - jambW * 0.5);
-      const ww = axis === 'X' ? jambW : thickness;
-      const wd = axis === 'X' ? thickness : jambW;
 
-      // Armored door jamb + retracted blast-door leaf pocket
       this._addBox({
         x: jx,
         y: y + height * 0.5,
         z: jz,
-        w: ww,
+        w: axis === 'X' ? jambW : thickness,
         h: height,
-        d: wd,
-        material: mats.slateMat,
+        d: axis === 'X' ? thickness : jambW,
+        material: mats.alloyMat,
       });
 
-      // Glowing vertical clearance bar inside doorway
-      const lx = axis === 'X' ? x + side * (halfSpan - jambW - 0.06) : x;
-      const lz = axis === 'X' ? z : z + side * (halfSpan - jambW - 0.06);
+      // Narrow recessed vertical clearance indicator slit inside doorway jamb
+      const lx = axis === 'X' ? x + side * (halfSpan - jambW - 0.05) : x;
+      const lz = axis === 'X' ? z : z + side * (halfSpan - jambW - 0.05);
       this._addBox({
         x: lx,
         y: y + height * 0.5,
         z: lz,
-        w: axis === 'X' ? 0.1 : thickness * 0.72,
-        h: height - 0.7,
-        d: axis === 'X' ? thickness * 0.72 : 0.1,
+        w: axis === 'X' ? 0.07 : thickness * 0.55,
+        h: height - 0.9,
+        d: axis === 'X' ? thickness * 0.55 : 0.07,
         material: mats.conduitMat,
         collide: false,
         raycast: false,
@@ -1391,43 +2060,30 @@ export class VoxelWorld {
       });
     }
 
-    // Top blast-door header beam + neon status lintel
+    // Heavy armored blast-door lintel
     this._addBox({
       x,
-      y: y + height - 0.35,
+      y: y + height - 0.36,
       z,
-      w: axis === 'X' ? width : thickness + 0.2,
-      h: 0.7,
-      d: axis === 'X' ? thickness + 0.2 : width,
-      material: mats.slateMat,
+      w: axis === 'X' ? width : thickness + 0.24,
+      h: 0.72,
+      d: axis === 'X' ? thickness + 0.24 : width,
+      material: mats.alloyMat,
       collide: false,
-    });
-    this._addBox({
-      x,
-      y: y + height - 0.74,
-      z,
-      w: axis === 'X' ? width - 1.6 : thickness * 0.84,
-      h: 0.14,
-      d: axis === 'X' ? thickness * 0.84 : width - 1.6,
-      material: mats.trimShortMat,
-      collide: false,
-      raycast: false,
-      castShadow: false,
     });
   }
 
   /**
-   * Builds a walkable enclosed Cyber-Corridor linking two rooms (either North-South or East-West),
-   * optionally bridging an elevation change (`startY -> endY`) via a smooth voxel ramp!
+   * Builds a vaulted dark-stone & gunmetal inter-chamber corridor (with optional elevation ramp),
+   * sized to dock cleanly beneath the Y = +5.5 perimeter catwalks (`doorHeight = 4.85m`).
    */
   _buildCyberCorridor(cor, mats) {
     const { axis, x, z, w, d, startY, endY } = cor;
     const baseMinY = Math.min(startY, endY);
     const baseMaxY = Math.max(startY, endY);
-    const ceilH = 7.5;
-    const wallT = 1.4;
+    const ceilH = 5.4;
+    const wallT = 1.5;
 
-    // Solid corridor floor deck
     this._addBox({
       x,
       y: baseMinY - 0.5,
@@ -1440,11 +2096,10 @@ export class VoxelWorld {
       receiveShadow: true,
     });
 
-    // Optional inter-chamber elevation ramp inside the corridor
     const deltaY = endY - startY;
     if (Math.abs(deltaY) > 0.08 && axis === 'Z') {
-      const rampLen = Math.min(d - 3.6, 8.4);
-      const rampDirZ = deltaY > 0 ? -1 : 1; // startY is South (+Z), endY is North (-Z)
+      const rampLen = Math.min(d - 3.2, 7.6);
+      const rampDirZ = deltaY > 0 ? -1 : 1;
       const rampStartZ = deltaY > 0 ? z + rampLen * 0.5 : z - rampLen * 0.5;
       this._buildVoxelRamp({
         startX: x,
@@ -1457,10 +2112,10 @@ export class VoxelWorld {
         height: Math.abs(deltaY),
         steps: 6,
         stepMaterial: mats.platMat,
-        trimMaterial: mats.trimShortMat,
+        trimMaterial: mats.alloyMat,
+        registerLink: true,
       });
 
-      // Elevated landing slab from top of ramp to higher doorway
       const highHalfEnd = deltaY > 0 ? z - d * 0.5 : z + d * 0.5;
       const highRampEdge = deltaY > 0 ? z - rampLen * 0.5 : z + rampLen * 0.5;
       const landingD = Math.abs(highHalfEnd - highRampEdge);
@@ -1477,7 +2132,6 @@ export class VoxelWorld {
       }
     }
 
-    // Corridor side walls, glowing circuit rails & ribbed ceiling ribs
     const totalWallH = ceilH + (baseMaxY - baseMinY) + 1.0;
     if (axis === 'Z') {
       for (const side of [-1, 1]) {
@@ -1488,45 +2142,45 @@ export class VoxelWorld {
           z,
           w: wallT,
           h: totalWallH,
-          d: d + 0.4,
+          d: d + 0.8,
           material: mats.perimeterWallMat,
         });
+        // Recessed low baseboard channel strip (subtle guide line, non-blinding)
         this._addBox({
-          x: x + side * (w * 0.5 - 0.08),
-          y: baseMaxY + 1.6,
+          x: x + side * (w * 0.5 - 0.06),
+          y: baseMaxY + 0.35,
           z,
-          w: 0.12,
-          h: 0.18,
-          d: Math.max(1.0, d - 1.2),
+          w: 0.08,
+          h: 0.1,
+          d: Math.max(1.0, d - 1.6),
           material: mats.trimLongMat,
           collide: false,
           raycast: false,
           castShadow: false,
         });
       }
-      // Corridor ceiling slab + structural arch ribs
       this._addBox({
         x,
         y: baseMaxY + ceilH + 0.4,
         z,
         w: w + wallT * 2,
         h: 0.8,
-        d,
+        d: d + 0.8,
         material: mats.slateMat,
         collide: false,
         raycast: false,
       });
-      const ribCount = Math.max(2, Math.floor(d / 5.2));
+      const ribCount = Math.max(2, Math.floor(d / 3.8));
       for (let i = 1; i < ribCount; i++) {
         const rz = z - d * 0.5 + (i / ribCount) * d;
         this._addBox({
           x,
-          y: baseMaxY + ceilH - 0.15,
+          y: baseMaxY + ceilH - 0.22,
           z: rz,
-          w: w - 0.2,
-          h: 0.45,
-          d: 0.65,
-          material: mats.slateMat,
+          w: w - 0.1,
+          h: 0.55,
+          d: 0.72,
+          material: mats.alloyMat,
           collide: false,
           raycast: false,
         });
@@ -1538,29 +2192,17 @@ export class VoxelWorld {
           x,
           y: baseMinY + totalWallH * 0.5 - 0.3,
           z: wz,
-          w: w + 0.4,
+          w: w + 0.8,
           h: totalWallH,
           d: wallT,
           material: mats.perimeterWallMat,
-        });
-        this._addBox({
-          x,
-          y: baseMaxY + 1.6,
-          z: z + side * (d * 0.5 - 0.08),
-          w: Math.max(1.0, w - 1.2),
-          h: 0.18,
-          d: 0.12,
-          material: mats.trimLongMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
         });
       }
       this._addBox({
         x,
         y: baseMaxY + ceilH + 0.4,
         z,
-        w,
+        w: w + 0.8,
         h: 0.8,
         d: d + wallT * 2,
         material: mats.slateMat,
@@ -1570,85 +2212,731 @@ export class VoxelWorld {
     }
   }
 
+  /**
+   * Builds mandatory Sunken Floor Pits / Channels (`Y = -3.5` to `0.0`) carved into the chamber floor
+   * and bridged by thick heavy gunmetal walkways at `Y = 0` + walkable stepped trench escape stairs:
+   *   - SLAG_FOUNDRY: Glowing animated molten magma rivers in the Y = -3.5 trench (22 DPS BURN hazard)
+   *   - REACTOR_CORE: Deep violet plasma pit conduits & containment ribs
+   *   - DATA_VAULT: Sunken cryonic data bus channels
+   *   - ALIEN_SANCTUM: Sunken bioluminescent emerald crystal channels
+   */
+  _buildSunkenPitAndGroundWalkways(rm, mats, biome) {
+    const { x: cx, y: by, z: cz, w: rw, d: rd, isBossChamber, index: roomIndex } = rm;
+    const halfW = rw * 0.5;
+    const halfD = rd * 0.5;
+    const pitDepth = 3.5;
+    const pitFloorY = by - pitDepth;
+
+    // 1. Continuous Sunken Sub-Floor Slab at Y = by - 3.5 under the entire chamber
+    this._addBox({
+      x: cx,
+      y: pitFloorY - 0.5,
+      z: cz,
+      w: rw + 6.0,
+      h: 1.0,
+      d: rd + 6.0,
+      material: mats.slateMat,
+      castShadow: false,
+      receiveShadow: true,
+    });
+
+    // Pit outer boundary in XZ: leaves wide solid Y = 0 aprons around North/South doors & West/East 30° staircases
+    const pitHalfX = isBossChamber ? 14.2 : 9.0;
+    const pitHalfZ = isBossChamber ? 11.2 : 8.2;
+
+    // 2. Solid Y = 0 Perimeter Courtyard Floor Decks framing the central pit rectangle
+    const southApronD = halfD - pitHalfZ;
+    const northApronD = halfD - pitHalfZ;
+    const sideApronW = halfW - pitHalfX;
+
+    // South & North solid full-width Y = 0 decks (depth = 3.6m thick stone walls down to Y = -3.5)
+    this._addBox({
+      x: cx,
+      y: by - pitDepth * 0.5,
+      z: cz + pitHalfZ + southApronD * 0.5,
+      w: rw,
+      h: pitDepth,
+      d: southApronD,
+      material: mats.floorMat,
+      castShadow: false,
+      receiveShadow: true,
+    });
+    this._addBox({
+      x: cx,
+      y: by - pitDepth * 0.5,
+      z: cz - pitHalfZ - northApronD * 0.5,
+      w: rw,
+      h: pitDepth,
+      d: northApronD,
+      material: mats.floorMat,
+      castShadow: false,
+      receiveShadow: true,
+    });
+
+    // West & East solid Y = 0 side decks (supporting the 30-degree staircases to Y = +5.5)
+    for (const side of [-1, 1]) {
+      this._addBox({
+        x: cx + side * (pitHalfX + sideApronW * 0.5),
+        y: by - pitDepth * 0.5,
+        z: cz,
+        w: sideApronW,
+        h: pitDepth,
+        d: pitHalfZ * 2,
+        material: mats.floorMat,
+        castShadow: false,
+        receiveShadow: true,
+      });
+
+      // Dark stone pit retaining wall curbing along pit outer edges
+      this._addBox({
+        x: cx + side * (pitHalfX + 0.18),
+        y: by + 0.08,
+        z: cz,
+        w: 0.36,
+        h: 0.16,
+        d: pitHalfZ * 2 + 0.4,
+        material: mats.alloyMat,
+        collide: false,
+        raycast: false,
+      });
+    }
+
+    // 3. Thick Y = 0 Metal Bridge Walkways spanning across the Y = -3.5 Sunken Pit
+    if (isBossChamber) {
+      // Boss Citadel: Solid 18.4m x 16.0m central Boss Dais at Y = 0 surrounded by a 3.5m-deep glowing moat
+      const daisW = 18.4;
+      const daisD = 15.6;
+      this._addBox({
+        x: cx,
+        y: by - pitDepth * 0.5,
+        z: cz,
+        w: daisW,
+        h: pitDepth,
+        d: daisD,
+        material: mats.platMat,
+      });
+      // 4 Thick Metal Causeway Bridges crossing the Boss Moat (North, South, West, East)
+      const bridgeThick = 0.85;
+      for (const s of [-1, 1]) {
+        const nsSpan = pitHalfZ - daisD * 0.5;
+        if (nsSpan > 0.2) {
+          this._addBox({
+            x: cx,
+            y: by - bridgeThick * 0.5,
+            z: cz + s * (daisD * 0.5 + nsSpan * 0.5),
+            w: 6.8,
+            h: bridgeThick,
+            d: nsSpan + 0.3,
+            material: mats.platMat,
+          });
+        }
+        const ewSpan = pitHalfX - daisW * 0.5;
+        if (ewSpan > 0.2) {
+          this._addBox({
+            x: cx + s * (daisW * 0.5 + ewSpan * 0.5),
+            y: by - bridgeThick * 0.5,
+            z: cz,
+            w: ewSpan + 0.3,
+            h: bridgeThick,
+            d: 6.4,
+            material: mats.platMat,
+          });
+        }
+      }
+    } else {
+      // Standard Major Chambers: Thick Y = 0 Heavy Gunmetal Cross-Bridges over the Y = -3.5 Pit
+      const bridgeThick = 0.88;
+      const nsBridgeW = 5.8;
+      const ewBridgeD = 3.2;
+
+      // North-South Primary Metal Bridge Causeway at Y = 0
+      this._addBox({
+        x: cx,
+        y: by - bridgeThick * 0.5,
+        z: cz,
+        w: nsBridgeW,
+        h: bridgeThick,
+        d: pitHalfZ * 2 + 0.4,
+        material: mats.platMat,
+      });
+      this._buildUnderTrussSpan({
+        axis: 'Z',
+        start: cz - pitHalfZ + 0.6,
+        end: cz + pitHalfZ - 0.6,
+        fixed: cx - nsBridgeW * 0.46,
+        topY: by - bridgeThick + 0.1,
+        mats,
+      });
+      this._buildUnderTrussSpan({
+        axis: 'Z',
+        start: cz - pitHalfZ + 0.6,
+        end: cz + pitHalfZ - 0.6,
+        fixed: cx + nsBridgeW * 0.46,
+        topY: by - bridgeThick + 0.1,
+        mats,
+      });
+
+      // East-West Cross Metal Bridge Walkway at Y = 0
+      this._addBox({
+        x: cx,
+        y: by - bridgeThick * 0.5,
+        z: cz,
+        w: pitHalfX * 2 + 0.4,
+        h: bridgeThick,
+        d: ewBridgeD,
+        material: mats.platMat,
+      });
+
+      // Central structural pier rising from Y = -3.5 pit floor under the Y = 0 bridge intersection
+      this._addBox({
+        x: cx,
+        y: pitFloorY + (pitDepth - bridgeThick) * 0.5,
+        z: cz,
+        w: 3.0,
+        h: pitDepth - bridgeThick,
+        d: 3.0,
+        material: mats.slateMat,
+      });
+
+      // Walkable Stepped Trench Service Stairs climbing from Y = -3.5 back to Y = 0.0 (West & East trenches)
+      for (const side of [-1, 1]) {
+        const stairX = cx + side * (pitHalfX - 1.15);
+        this._buildVoxelRamp({
+          startX: stairX,
+          startZ: cz + 3.2,
+          baseY: pitFloorY,
+          dirX: 0,
+          dirZ: 1,
+          width: 1.9,
+          length: 5.0,
+          height: pitDepth,
+          steps: 10,
+          stepMaterial: mats.platMat,
+          roomIndex,
+          registerLink: true,
+        });
+      }
+    }
+
+    // 4. Biome-Specific Glowing Conduits / Magma / Plasma Channels at the bottom of the Y = -3.5 Trench
+    const trenchCentersX = isBossChamber
+      ? [cx - (pitHalfX - 2.3), cx + (pitHalfX - 2.3)]
+      : [cx - 6.0, cx + 6.0];
+    const channelW = isBossChamber ? 2.6 : 2.3;
+    const channelLen = pitHalfZ * 2 - 0.8;
+
+    if (biome.id === 'SLAG_FOUNDRY') {
+      const lavaTex = this._trackTexturePair(createMoltenLavaTextures(6, 1));
+      const lavaMat = this._trackMaterial(
+        new THREE.MeshStandardMaterial({
+          map: lavaTex.map,
+          emissive: new THREE.Color(0xffffff),
+          emissiveMap: lavaTex.emissiveMap,
+          bumpMap: lavaTex.bumpMap,
+          bumpScale: SURFACE_BUMP_SCALE,
+          roughnessMap: lavaTex.roughnessMap,
+          roughness: 0.86,
+          emissiveIntensity: 1.55,
+        })
+      );
+
+      for (const tx of trenchCentersX) {
+        this._addBox({
+          x: tx,
+          y: pitFloorY + 0.08,
+          z: cz,
+          w: channelW,
+          h: 0.14,
+          d: channelLen,
+          material: lavaMat,
+          collide: false,
+          raycast: false,
+          castShadow: false,
+        });
+        const hazBox = new THREE.Box3(
+          new THREE.Vector3(tx - channelW * 0.46, pitFloorY - 0.1, cz - channelLen * 0.48),
+          new THREE.Vector3(tx + channelW * 0.46, pitFloorY + 0.65, cz + channelLen * 0.48)
+        );
+        this.hazardZones.push({ box: hazBox, dps: 22, element: 'BURN' });
+      }
+
+      this._animatedCallbacks.push((dt) => {
+        lavaTex.map.offset.x += dt * 0.12;
+        lavaTex.emissiveMap.offset.x += dt * 0.12;
+        lavaTex.bumpMap.offset.x += dt * 0.12;
+        if (lavaTex.roughnessMap) lavaTex.roughnessMap.offset.x += dt * 0.12;
+      });
+    } else {
+      // Sunken REACTOR_CORE plasma pit / DATA_VAULT cryonic data conduits / ALIEN_SANCTUM emerald rune veins
+      for (const tx of trenchCentersX) {
+        this._addBox({
+          x: tx,
+          y: pitFloorY + 0.1,
+          z: cz,
+          w: channelW + 0.5,
+          h: 0.2,
+          d: channelLen,
+          material: mats.alloyMat,
+          collide: false,
+          raycast: false,
+        });
+        this._addBox({
+          x: tx,
+          y: pitFloorY + 0.16,
+          z: cz,
+          w: biome.id === 'REACTOR_CORE' ? 1.15 : 0.72,
+          h: 0.14,
+          d: channelLen - 0.6,
+          material: mats.neonPureMat,
+          collide: false,
+          raycast: false,
+          castShadow: false,
+        });
+
+        // Heavy gunmetal clamping ribs spanning the sunken conduit every 3.2m
+        for (let rz = cz - channelLen * 0.42; rz <= cz + channelLen * 0.42; rz += 3.2) {
+          this._addBox({
+            x: tx,
+            y: pitFloorY + 0.24,
+            z: rz,
+            w: channelW + 0.65,
+            h: 0.18,
+            d: 0.42,
+            material: mats.alloyMat,
+            collide: false,
+            raycast: false,
+          });
+        }
+      }
+    }
+  }
+
+  /**
+   * Builds Mandatory Second-Story Walkable Geometry (`Y = +5.5`) in Every Major Chamber:
+   *   - 4.5m-wide walkable Perimeter Catwalks wrapping all 4 walls at Y = by + 5.5
+   *   - 4.5m-wide walkable Central Bridge spanning across the open courtyard at Y = by + 5.5
+   *   - Thick 1.2m Under-Trusses (girders + InstancedMesh Warren truss webs)
+   *   - Batched InstancedMesh 3D Safety Railings along open drop edges
+   *   - Twin wide walkable 30-degree staircases (rise 5.5m, run 9.6m, 16 steps) from Y = 0 to Y = +5.5
+   * Returns elevated `LEDGE` spawn candidates on the second-story catwalks & central bridge.
+   */
+  _buildSecondStoryCatwalksAndBridge(rm, mats) {
+    const candidates = [];
+    const { x: cx, y: by, z: cz, w: rw, d: rd, template, isFinal, isBossChamber, index: roomIndex } = rm;
+    const halfW = rw * 0.5;
+    const halfD = rd * 0.5;
+    const catW = 4.5;
+    const catTopY = by + 5.5;
+    const slabH = 0.42; // deck collider occupies [by + 5.08 .. by + 5.50] -> 5.08m headroom below!
+    const slabCenterY = catTopY - slabH * 0.5;
+    const innerW = halfW - catW; // e.g. 19.0 - 4.5 = 14.5m
+    const innerD = halfD - catW;
+
+    // 1. 4.5m-Wide Second-Story Perimeter Catwalks wrapping North, South, West & East walls
+    // North & South full-width catwalk decks
+    this._addBox({
+      x: cx,
+      y: slabCenterY,
+      z: cz - halfD + catW * 0.5,
+      w: rw,
+      h: slabH,
+      d: catW,
+      material: mats.platMat,
+    });
+    this._addBox({
+      x: cx,
+      y: slabCenterY,
+      z: cz + halfD - catW * 0.5,
+      w: rw,
+      h: slabH,
+      d: catW,
+      material: mats.platMat,
+    });
+
+    // West & East perimeter catwalk decks between North & South catwalks
+    const sideCatLen = rd - catW * 2;
+    for (const side of [-1, 1]) {
+      this._addBox({
+        x: cx + side * (halfW - catW * 0.5),
+        y: slabCenterY,
+        z: cz,
+        w: catW,
+        h: slabH,
+        d: sideCatLen,
+        material: mats.platMat,
+      });
+    }
+
+    // Thick 1.2m Under-Trusses supporting all 4 perimeter catwalk inner edges
+    this._buildUnderTrussSpan({
+      axis: 'X',
+      start: cx - innerW,
+      end: cx + innerW,
+      fixed: cz - innerD,
+      topY: catTopY,
+      mats,
+    });
+    this._buildUnderTrussSpan({
+      axis: 'X',
+      start: cx - innerW,
+      end: cx + innerW,
+      fixed: cz + innerD,
+      topY: catTopY,
+      mats,
+    });
+    this._buildUnderTrussSpan({
+      axis: 'Z',
+      start: cz - innerD,
+      end: cz + innerD,
+      fixed: cx - innerW,
+      topY: catTopY,
+      mats,
+    });
+    this._buildUnderTrussSpan({
+      axis: 'Z',
+      start: cz - innerD,
+      end: cz + innerD,
+      fixed: cx + innerW,
+      topY: catTopY,
+      mats,
+    });
+
+    // 2. Central 4.5m-Wide Walkable Bridge spanning across the open courtyard at Y = +5.5
+    const bridgeW = 4.5;
+    const bridgeAxis =
+      !isFinal && !isBossChamber && (template === 'TWIN_CATWALKS' || template === 'PILLAR_LABYRINTH')
+        ? 'Z'
+        : 'X';
+    // In Final Chambers (Cyber-Forge North Mezzanine) or Boss Citadels, offset the E-W bridge cleanly
+    const bridgeOffset = isBossChamber ? -9.6 : isFinal ? 2.4 : 0.0;
+
+    if (bridgeAxis === 'X') {
+      const bz = cz + bridgeOffset;
+      this._addBox({
+        x: cx,
+        y: slabCenterY,
+        z: bz,
+        w: innerW * 2 + 0.2,
+        h: slabH,
+        d: bridgeW,
+        material: mats.platMat,
+      });
+
+      // Central widened tactical overlook bay on non-boss East-West bridges
+      if (!isBossChamber) {
+        this._addBox({
+          x: cx,
+          y: slabCenterY,
+          z: bz,
+          w: 6.8,
+          h: slabH,
+          d: 6.8,
+          material: mats.platMat,
+        });
+      }
+
+      for (const s of [-1, 1]) {
+        this._buildUnderTrussSpan({
+          axis: 'X',
+          start: cx - innerW + 0.4,
+          end: cx + innerW - 0.4,
+          fixed: bz + s * (bridgeW * 0.46),
+          topY: catTopY,
+          mats,
+        });
+      }
+    } else {
+      const bx = cx;
+      this._addBox({
+        x: bx,
+        y: slabCenterY,
+        z: cz,
+        w: bridgeW,
+        h: slabH,
+        d: innerD * 2 + 0.2,
+        material: mats.platMat,
+      });
+      this._addBox({
+        x: bx,
+        y: slabCenterY,
+        z: cz,
+        w: 6.8,
+        h: slabH,
+        d: 6.8,
+        material: mats.platMat,
+      });
+
+      for (const s of [-1, 1]) {
+        this._buildUnderTrussSpan({
+          axis: 'Z',
+          start: cz - innerD + 0.4,
+          end: cz + innerD - 0.4,
+          fixed: bx + s * (bridgeW * 0.46),
+          topY: catTopY,
+          mats,
+        });
+      }
+    }
+
+    // 3. Twin Wide Walkable 30-Degree Staircases connecting Y = 0.0 to Y = +5.5 (16 steps, 9.6m run)
+    const stairW = 3.5;
+    const stairLen = 9.6; // atan(5.5 / 9.6) = 29.8 deg (~30 deg)
+    const landingTopZ = bridgeAxis === 'X' && !isBossChamber ? cz + bridgeOffset + bridgeW * 0.5 : cz + 2.25;
+    const landingBotZ = landingTopZ - bridgeW;
+    const stairStartZ = Math.min(cz + innerD - 0.6, landingTopZ + stairLen);
+    const actualStairTopZ = stairStartZ - stairLen;
+
+    const westEastGaps = [];
+    for (const side of [-1, 1]) {
+      const stairCenterX = cx + side * (innerW - stairW * 0.5 - 0.08);
+      const landingD = Math.max(3.6, actualStairTopZ - landingBotZ + 1.2);
+      const landingCenterZ = actualStairTopZ - landingD * 0.5 + 0.4;
+
+      // Y = +5.5 Top Landing Platform joining staircase smoothly into West/East Perimeter Catwalk & Bridge
+      this._addBox({
+        x: stairCenterX,
+        y: slabCenterY,
+        z: landingCenterZ,
+        w: stairW + 0.24,
+        h: slabH,
+        d: landingD,
+        material: mats.platMat,
+      });
+
+      this._buildVoxelRamp({
+        startX: stairCenterX,
+        startZ: stairStartZ,
+        baseY: by,
+        dirX: 0,
+        dirZ: -1,
+        width: stairW,
+        length: stairLen,
+        height: 5.5,
+        steps: 16,
+        stepMaterial: mats.platMat,
+        trimMaterial: mats.alloyMat,
+        openUnder: true,
+        stringerMaterial: mats.alloyMat,
+        roomIndex,
+        registerLink: true,
+      });
+
+      const gapMinZ = landingCenterZ - landingD * 0.5 - 0.15;
+      const gapMaxZ = landingCenterZ + landingD * 0.5 + 0.15;
+      westEastGaps.push([gapMinZ, gapMaxZ]);
+
+      // Railing on inner atrium-facing edge of the top landing (leaving bridge junction open)
+      const landInnerX = stairCenterX - side * (stairW * 0.5 + 0.05);
+      const landBridgeGap =
+        bridgeAxis === 'X' && !isBossChamber
+          ? [[cz + bridgeOffset - bridgeW * 0.55, cz + bridgeOffset + bridgeW * 0.55]]
+          : [];
+      this._queueRailingSpan({
+        axis: 'Z',
+        start: landingCenterZ - landingD * 0.5,
+        end: landingCenterZ + landingD * 0.5,
+        fixed: landInnerX,
+        y: catTopY,
+        collide: true,
+        gaps: landBridgeGap,
+      });
+    }
+
+    if (bridgeAxis === 'X') {
+      const bz = cz + bridgeOffset;
+      westEastGaps.push([bz - bridgeW * 0.55, bz + bridgeW * 0.55]);
+    }
+
+    // 4. Batched InstancedMesh 3D Safety Railings along all open Y = +5.5 Catwalk & Central Bridge edges
+    const northSouthGaps =
+      bridgeAxis === 'Z'
+        ? [[cx - bridgeW * 0.55, cx + bridgeW * 0.55]]
+        : [[-1.3 + cx, 1.3 + cx]]; // 2.6m tactical drop-down notch on North/South catwalks
+
+    this._queueRailingSpan({
+      axis: 'X',
+      start: cx - innerW,
+      end: cx + innerW,
+      fixed: cz - innerD + 0.12,
+      y: catTopY,
+      collide: true,
+      gaps: northSouthGaps,
+    });
+    this._queueRailingSpan({
+      axis: 'X',
+      start: cx - innerW,
+      end: cx + innerW,
+      fixed: cz + innerD - 0.12,
+      y: catTopY,
+      collide: true,
+      gaps: northSouthGaps,
+    });
+    this._queueRailingSpan({
+      axis: 'Z',
+      start: cz - innerD,
+      end: cz + innerD,
+      fixed: cx - innerW + 0.12,
+      y: catTopY,
+      collide: true,
+      gaps: westEastGaps,
+    });
+    this._queueRailingSpan({
+      axis: 'Z',
+      start: cz - innerD,
+      end: cz + innerD,
+      fixed: cx + innerW - 0.12,
+      y: catTopY,
+      collide: true,
+      gaps: westEastGaps,
+    });
+
+    // Central Bridge side safety railings
+    if (bridgeAxis === 'X') {
+      const bz = cz + bridgeOffset;
+      const bridgeRailGaps = !isBossChamber
+        ? [
+            [cx - innerW - 0.5, cx - innerW + stairW + 0.35],
+            [cx + innerW - stairW - 0.35, cx + innerW + 0.5],
+          ]
+        : [];
+      for (const s of [-1, 1]) {
+        this._queueRailingSpan({
+          axis: 'X',
+          start: cx - innerW + 0.2,
+          end: cx + innerW - 0.2,
+          fixed: bz + s * (bridgeW * 0.5 - 0.12),
+          y: catTopY,
+          collide: true,
+          gaps: [
+            ...bridgeRailGaps,
+            ...(!isBossChamber ? [[cx - 3.45, cx + 3.45]] : []),
+          ],
+        });
+        if (!isBossChamber) {
+          this._queueRailingSpan({
+            axis: 'X',
+            start: cx - 3.4,
+            end: cx + 3.4,
+            fixed: bz + s * (3.4 - 0.12),
+            y: catTopY,
+            collide: true,
+            gaps: [[cx - 1.1, cx + 1.1]], // central bridge tactical drop notch
+          });
+        }
+      }
+    } else {
+      for (const s of [-1, 1]) {
+        this._queueRailingSpan({
+          axis: 'Z',
+          start: cz - innerD + 0.2,
+          end: cz + innerD - 0.2,
+          fixed: cx + s * (bridgeW * 0.5 - 0.12),
+          y: catTopY,
+          collide: true,
+          gaps: [[cz - 3.45, cz + 3.45]],
+        });
+        this._queueRailingSpan({
+          axis: 'Z',
+          start: cz - 3.4,
+          end: cz + 3.4,
+          fixed: cx + s * (3.4 - 0.12),
+          y: catTopY,
+          collide: true,
+          gaps: [[cz - 1.1, cz + 1.1]],
+        });
+      }
+    }
+
+    // 5. Register Second-Story Y = +5.5 Spawn Node Candidates (Perimeter Catwalks & Central Bridge)
+    candidates.push(
+      { x: cx - halfW + 2.25, y: catTopY, z: cz - 6.5, zone: 'LEDGE' },
+      { x: cx + halfW - 2.25, y: catTopY, z: cz - 6.5, zone: 'LEDGE' },
+      { x: cx - halfW + 2.25, y: catTopY, z: cz + 6.5, zone: 'LEDGE' },
+      { x: cx + halfW - 2.25, y: catTopY, z: cz + 6.5, zone: 'LEDGE' },
+      { x: cx - 6.2, y: catTopY, z: cz - halfD + 2.25, zone: 'LEDGE' },
+      { x: cx + 6.2, y: catTopY, z: cz - halfD + 2.25, zone: 'LEDGE' }
+    );
+    if (bridgeAxis === 'X') {
+      candidates.push(
+        { x: cx - 5.5, y: catTopY, z: cz + bridgeOffset, zone: 'LEDGE' },
+        { x: cx + 5.5, y: catTopY, z: cz + bridgeOffset, zone: 'LEDGE' },
+        { x: cx, y: catTopY, z: cz + bridgeOffset, zone: 'LEDGE' }
+      );
+    } else {
+      candidates.push(
+        { x: cx, y: catTopY, z: cz - 5.5, zone: 'LEDGE' },
+        { x: cx, y: catTopY, z: cz + 5.5, zone: 'LEDGE' },
+        { x: cx, y: catTopY, z: cz, zone: 'LEDGE' }
+      );
+    }
+
+    return candidates;
+  }
+
+  /**
+   * Creates 3-map PBR biome materials enforcing:
+   *   - 95% non-emissive dark weathered charcoal stone (`roughness: 0.88–0.92`, `emissiveIntensity: 0`)
+   *   - Brushed gunmetal floors/catwalks with `roughness >= 0.42` (zero blinding white floor glare!)
+   *   - `scene.environment` (`scene.environmentIntensity = 0.45`) providing soft 3D edge highlights.
+   */
   _createBiomeMaterials(biome) {
     const accentColor = new THREE.Color(biome.accentColor);
-    const envMap = this._envTexture || null;
 
-    // 1. Reflective metallic floor grates & catwalk grates (roughness ~0.3, metalness ~0.85)
+    // 1. Industrial dark gunmetal floor grates & catwalk decks (roughness 0.45–0.50 >= 0.42 minimum!)
     const floorTex = this._trackTexturePair(
-      createFloorGrateTextures(biome.floorColor, biome.accentColor, 26, 26)
+      createFloorGrateTextures(biome.floorColor, biome.accentColor, 16, 16)
     );
     const floorMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         map: floorTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: floorTex.emissiveMap,
         bumpMap: floorTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: floorTex.roughnessMap,
-        roughness: 0.32,
-        emissiveIntensity: 0.65,
-        metalness: 0.85,
-        envMap,
-        envMapIntensity: 1.08,
+        roughness: 0.5,
+        metalness: 0.58,
       })
     );
 
     const platTex = this._trackTexturePair(
-      createFloorGrateTextures(biome.floorColor, biome.accentColor, 6, 4)
+      createFloorGrateTextures(biome.floorColor, biome.accentColor, 4, 4)
     );
     const platMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         map: platTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: platTex.emissiveMap,
         bumpMap: platTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: platTex.roughnessMap,
-        roughness: 0.29,
-        emissiveIntensity: 0.72,
-        metalness: 0.86,
-        envMap,
-        envMapIntensity: 1.18,
+        roughness: 0.45,
+        metalness: 0.68,
       })
     );
 
-    // 2. Matte weathered dark charcoal/obsidian stone walls & pillars (roughness ~0.9, recessed mortar bevels)
+    // 2. 100% Non-Emissive Dark Weathered Charcoal/Obsidian Stone Walls & Pillars (roughness 0.88–0.92)
     const perimeterWallTex = this._trackTexturePair(
-      createCyberWallTextures(biome.wallColor, biome.accentColor, 14, 3)
+      createCyberWallTextures(biome.wallColor, biome.accentColor, 8, 5)
     );
     const perimeterWallMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         map: perimeterWallTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: perimeterWallTex.emissiveMap,
         bumpMap: perimeterWallTex.bumpMap,
         bumpScale: STONE_BUMP_SCALE,
         roughnessMap: perimeterWallTex.roughnessMap,
-        roughness: 0.91,
-        emissiveIntensity: 1.05, // sweet-spot wall emissiveIntensity
-        metalness: 0.14,
-        envMap,
-        envMapIntensity: 0.28,
+        roughness: 0.9,
+        metalness: 0.12,
       })
     );
 
     const pillarTex = this._trackTexturePair(
-      createCyberWallTextures(biome.wallColor, biome.accentColor, 2, 4)
+      createCyberWallTextures(biome.wallColor, biome.accentColor, 2, 5)
     );
     const pillarMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         map: pillarTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: pillarTex.emissiveMap,
         bumpMap: pillarTex.bumpMap,
         bumpScale: STONE_BUMP_SCALE,
         roughnessMap: pillarTex.roughnessMap,
-        roughness: 0.9,
-        emissiveIntensity: 1.05, // sweet-spot pillar emissiveIntensity
-        metalness: 0.15,
-        envMap,
-        envMapIntensity: 0.3,
+        roughness: 0.88,
+        metalness: 0.14,
       })
     );
 
@@ -1662,14 +2950,12 @@ export class VoxelWorld {
         bumpScale: STONE_BUMP_SCALE,
         roughnessMap: obsidianTex.roughnessMap,
         roughness: 0.9,
-        metalness: 0.15,
-        envMap,
-        envMapIntensity: 0.28,
+        metalness: 0.12,
       })
     );
 
-    // 3. Reflective metallic railings & floor/catwalk trims (roughness ~0.28, metalness ~0.85)
-    const railingHex = `#${new THREE.Color('#42526d').lerp(new THREE.Color(biome.wallColor), 0.14).getHexString()}`;
+    // 3. Brushed Gunmetal Railings, 1.2m Under-Trusses & Structural Collars (roughness 0.42, metalness 0.82)
+    const railingHex = `#${new THREE.Color('#232a36').lerp(new THREE.Color(biome.wallColor), 0.12).getHexString()}`;
     const railingTex = this._trackTexturePair(createBrushedAlloyTextures(railingHex, 1, 1));
     const railingMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
@@ -1677,15 +2963,14 @@ export class VoxelWorld {
         bumpMap: railingTex.bumpMap,
         bumpScale: 0.026,
         roughnessMap: railingTex.roughnessMap,
-        roughness: 0.28,
-        metalness: 0.86,
-        envMap,
-        envMapIntensity: 1.22,
+        roughness: 0.42,
+        metalness: 0.82,
       })
     );
 
+    // 4. Intentional Physical 3D Recessed Channel Trims & Veins (<= 10% surface area)
     const trimLongTex = this._trackTexturePair(
-      createEmissiveTrimTextures(biome.accentColor, biome.wallColor, 18, 1)
+      createEmissiveTrimTextures(biome.accentColor, biome.wallColor, 10, 1)
     );
     const trimLongMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
@@ -1695,16 +2980,14 @@ export class VoxelWorld {
         bumpMap: trimLongTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: trimLongTex.roughnessMap,
-        roughness: 0.28,
-        emissiveIntensity: 1.15,
-        metalness: 0.85,
-        envMap,
-        envMapIntensity: 1.16,
+        roughness: 0.42,
+        emissiveIntensity: 0.95,
+        metalness: 0.78,
       })
     );
 
     const trimShortTex = this._trackTexturePair(
-      createEmissiveTrimTextures(biome.accentColor, biome.wallColor, 4, 1)
+      createEmissiveTrimTextures(biome.accentColor, biome.wallColor, 3, 1)
     );
     const trimShortMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
@@ -1714,11 +2997,9 @@ export class VoxelWorld {
         bumpMap: trimShortTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: trimShortTex.roughnessMap,
-        roughness: 0.28,
-        emissiveIntensity: 1.18,
-        metalness: 0.85,
-        envMap,
-        envMapIntensity: 1.16,
+        roughness: 0.42,
+        emissiveIntensity: 1.0,
+        metalness: 0.78,
       })
     );
 
@@ -1726,9 +3007,9 @@ export class VoxelWorld {
       new THREE.MeshStandardMaterial({
         color: accentColor,
         emissive: accentColor,
-        emissiveIntensity: 1.25,
-        roughness: 0.26,
-        metalness: 0.18,
+        emissiveIntensity: 1.3,
+        roughness: 0.34,
+        metalness: 0.16,
       })
     );
 
@@ -1736,14 +3017,14 @@ export class VoxelWorld {
       new THREE.MeshStandardMaterial({
         color: accentColor,
         emissive: accentColor,
-        emissiveIntensity: 1.85,
-        roughness: 0.22,
+        emissiveIntensity: 1.75,
+        roughness: 0.28,
         metalness: 0.1,
       })
     );
 
     const skylightTex = this._trackTexturePair(
-      createStarfieldSkylightTextures(biome.accentColor, 1, 1)
+      createStarfieldSkylightTextures(biome.accentColor, 2, 2)
     );
     const skylightMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
@@ -1751,16 +3032,13 @@ export class VoxelWorld {
         emissive: new THREE.Color(0xffffff),
         emissiveMap: skylightTex.emissiveMap,
         bumpMap: skylightTex.bumpMap,
-        bumpScale: 0.02,
+        bumpScale: 0.024,
         roughnessMap: skylightTex.roughnessMap,
-        emissiveIntensity: 0.9,
-        roughness: 0.3,
-        metalness: 0.5,
+        emissiveIntensity: 0.85,
+        roughness: 0.44,
+        metalness: 0.55,
       })
     );
-
-    const shaftAlphaTex = createVolumetricShaftAlphaTexture();
-    this._disposableTextures.add(shaftAlphaTex);
 
     return {
       accentColor,
@@ -1776,40 +3054,36 @@ export class VoxelWorld {
       conduitMat,
       neonPureMat,
       skylightMat,
-      shaftAlphaTex,
     };
   }
 
   _applyBiomeAtmosphere(biome, isDungeon = false) {
-    const fogPreset = BIOME_FOG_PALETTE[biome.id] || BIOME_FOG_PALETTE.DATA_VAULT;
-    const fogColor = new THREE.Color(fogPreset.hex);
+    const atmos = BIOME_ATMOS_PALETTE[biome.id] || BIOME_ATMOS_PALETTE.DATA_VAULT;
+    const fogColor = new THREE.Color(atmos.fogHex);
     const lightColor = new THREE.Color(biome.lightColor);
 
     this.scene.background = fogColor;
-    // Dark desaturated biome-tinted FogExp2 separating foreground enemies from distant multi-room walls
-    this.scene.fog = new THREE.FogExp2(fogColor, fogPreset.density);
+    this.scene.fog = new THREE.FogExp2(fogColor, atmos.fogDensity);
+    this.scene.environmentIntensity = 0.45;
 
-    this.ambientLight.color.setHex(0x2f3c52).lerp(lightColor, 0.26);
-    this.hemiLight.color.setHex(0x3a4c68).lerp(lightColor, 0.3);
-    this.hemiLight.groundColor.setHex(0x0f131c);
-    this.dirLight.color.setHex(0xdce8fa).lerp(lightColor, 0.3);
-    this.fillDirLight.color.setHex(0x5a6e91).lerp(lightColor, 0.22);
-    this.rimLight.color.setHex(0x8fc4ff).lerp(lightColor, 0.35);
-    this.rimLight.intensity = isDungeon ? 1.05 : 0.8;
+    this.ambientLight.color.set(atmos.hemiGround).lerp(new THREE.Color(0x283548), 0.55);
+    this.hemiLight.color.set(atmos.hemiSky);
+    this.hemiLight.groundColor.set(atmos.hemiGround);
+    this.dirLight.color.setHex(0xd6e4f8).lerp(lightColor, 0.32);
+    this.fillDirLight.color.set(atmos.hemiSky).lerp(new THREE.Color(0x6e85a8), 0.45);
+    this.rimLight.color.setHex(0x88bcfa).lerp(lightColor, 0.38);
+    this.rimLight.intensity = isDungeon ? 0.85 : 0.72;
 
     this._configureBiomeMotes(biome, isDungeon);
   }
 
-  /**
-   * Updates the persistent pooled 250-particle GPU `THREE.Points` biome mote system for `biome`
-   * (zero mid-run allocations or CPU particle loops).
-   */
   _buildBiomeMotesSystem(biome) {
     this._configureBiomeMotes(biome, this.currentLayoutType === 'COMBAT');
   }
 
   /**
-   * Builds the persistent Nexus Station interactive 3D observatory hub.
+   * Builds the persistent Nexus Station interactive 3D observatory hub as a monumental
+   * 24m–26m tall vaulted dark-stone & gunmetal cathedral atrium.
    */
   loadHub(biomeOverrideKey = 'NEXUS_HUB') {
     const biome = BIOMES[biomeOverrideKey] || BIOMES.NEXUS_HUB;
@@ -1822,19 +3096,20 @@ export class VoxelWorld {
     const mats = this._createBiomeMaterials(biome);
     this._activeMats = mats;
 
-    const arenaSize = 46;
-    const wallHeight = 10.6;
+    const arenaSize = 44;
+    const wallHeight = 24.0;
     this.arenaSize = arenaSize;
     this.arenaHalfSize = arenaSize * 0.5;
     this.sectorBounds.set(
-      new THREE.Vector3(-23, -2, -23),
-      new THREE.Vector3(23, wallHeight + 2, 23)
+      new THREE.Vector3(-24, -4, -24),
+      new THREE.Vector3(24, wallHeight + 4, 24)
     );
     this.walkableZones = [
-      new THREE.Box3(new THREE.Vector3(-22.2, -2, -22.2), new THREE.Vector3(22.2, 12, 22.2)),
+      new THREE.Box3(new THREE.Vector3(-23.5, -4, -23.5), new THREE.Vector3(23.5, 16, 23.5)),
     ];
     this.entrySpawnPos.set(0, 0.05, 13.5);
 
+    // Hub Observatory Floor + Recessed Sunken Center Oculus Ring Channel
     this._addBox({
       x: 0,
       y: -0.5,
@@ -1847,17 +3122,79 @@ export class VoxelWorld {
       receiveShadow: true,
     });
 
-    this._buildPerimeterArchitecture(arenaSize, wallHeight, mats);
-    this._buildCofferedSkylightCeiling(arenaSize, wallHeight, mats, biome);
+    this._buildPerimeterArchitecture(arenaSize, wallHeight, mats, {
+      biomeId: biome.id,
+      recessDepth: 2.5,
+      buildUpperGallery: true,
+    });
+
+    // Second-story Y = +6.2 Perimeter Balcony Catwalks in Hub (kept outside r = 17.5 so Title camera orbits unobstructed)
+    const hubCatY = 6.2;
+    const hubCatW = 3.6;
+    const halfH = arenaSize * 0.5;
+    for (const s of [-1, 1]) {
+      this._addBox({
+        x: 0,
+        y: hubCatY - 0.2,
+        z: s * (halfH - hubCatW * 0.5),
+        w: arenaSize,
+        h: 0.4,
+        d: hubCatW,
+        material: mats.platMat,
+      });
+      this._addBox({
+        x: s * (halfH - hubCatW * 0.5),
+        y: hubCatY - 0.2,
+        z: 0,
+        w: hubCatW,
+        h: 0.4,
+        d: arenaSize - hubCatW * 2,
+        material: mats.platMat,
+      });
+      this._buildUnderTrussSpan({
+        axis: 'X',
+        start: -(halfH - hubCatW),
+        end: halfH - hubCatW,
+        fixed: s * (halfH - hubCatW),
+        topY: hubCatY,
+        mats,
+      });
+      this._buildUnderTrussSpan({
+        axis: 'Z',
+        start: -(halfH - hubCatW),
+        end: halfH - hubCatW,
+        fixed: s * (halfH - hubCatW),
+        topY: hubCatY,
+        mats,
+      });
+      this._queueRailingSpan({
+        axis: 'X',
+        start: -(halfH - hubCatW),
+        end: halfH - hubCatW,
+        fixed: s * (halfH - hubCatW - 0.12),
+        y: hubCatY,
+        collide: false,
+      });
+      this._queueRailingSpan({
+        axis: 'Z',
+        start: -(halfH - hubCatW),
+        end: halfH - hubCatW,
+        fixed: s * (halfH - hubCatW - 0.12),
+        y: hubCatY,
+        collide: false,
+      });
+    }
+
+    this._buildVaultedAtriumCeiling(arenaSize, wallHeight, mats, biome);
 
     const pillarCoords = [
-      [-7.5, -7.5],
-      [7.5, -7.5],
-      [-7.5, 6.5],
-      [7.5, 3.5],
+      [-8.2, -7.8],
+      [8.2, -7.8],
+      [-8.2, 6.8],
+      [8.2, 3.6],
     ];
     for (const [px, pz] of pillarCoords) {
-      this._buildSteppedPillar(px, pz, wallHeight, mats);
+      this._buildSteppedPillar(px, pz, wallHeight, mats, 0);
     }
 
     const northPlatY = 2.4;
@@ -1872,12 +3209,12 @@ export class VoxelWorld {
     });
     this._addBox({
       x: 0,
-      y: northPlatY - 0.16,
+      y: northPlatY - 0.14,
       z: -11.92,
       w: 16.6,
-      h: 0.26,
+      h: 0.2,
       d: 0.14,
-      material: mats.trimShortMat,
+      material: mats.alloyMat,
       collide: false,
       raycast: false,
       castShadow: false,
@@ -1893,7 +3230,7 @@ export class VoxelWorld {
       height: northPlatY,
       steps: 8,
       stepMaterial: mats.platMat,
-      trimMaterial: mats.trimShortMat,
+      trimMaterial: mats.alloyMat,
     });
     this._buildVoxelRamp({
       startX: -14.8,
@@ -1905,7 +3242,7 @@ export class VoxelWorld {
       height: northPlatY,
       steps: 8,
       stepMaterial: mats.platMat,
-      trimMaterial: mats.trimShortMat,
+      trimMaterial: mats.alloyMat,
     });
     this._buildVoxelRamp({
       startX: 14.8,
@@ -1917,18 +3254,20 @@ export class VoxelWorld {
       height: northPlatY,
       steps: 8,
       stepMaterial: mats.platMat,
-      trimMaterial: mats.trimShortMat,
+      trimMaterial: mats.alloyMat,
     });
 
+    this._flushArchitecturalInstancedBatches(mats);
     this.hubController = buildNexusHub(this, mats);
-    this._buildBiomeMotesSystem(biome, 180);
+    this._buildBiomeMotesSystem(biome);
 
+    // High atmospheric skylight fill (toned down & elevated so floor never glares white)
     const lightSpots = [
-      { x: 0, y: 6.2, z: 1.0, color: biome.lightColor, intensity: 6.8, dist: 28 },
-      { x: -10, y: 6.2, z: 9.0, color: biome.accentColor, intensity: 4.5, dist: 22 },
+      { x: 0, y: 17.5, z: -1.0, color: biome.lightColor, intensity: 3.4, dist: 46 },
+      { x: -9, y: 11.0, z: 8.0, color: biome.accentColor, intensity: 2.2, dist: 28 },
     ];
     for (const ls of lightSpots) {
-      const pl = new THREE.PointLight(new THREE.Color(ls.color), ls.intensity, ls.dist, 1.45);
+      const pl = new THREE.PointLight(new THREE.Color(ls.color), ls.intensity, ls.dist, 1.4);
       pl.position.set(ls.x, ls.y, ls.z);
       this.envGroup.add(pl);
       this._pointLights.push({ light: pl, baseIntensity: ls.intensity });
@@ -1942,13 +3281,12 @@ export class VoxelWorld {
   }
 
   /**
-   * Builds a Multi-Room Connected Dungeon Sector for `depth` across our 4 biomes:
-   *   - 2 to 4 interconnected ~1.6x expanded chambers linked by walkable cyber-corridors,
-   *     elevation ramps, and open blast-door arch frames.
-   *   - Optional side Shrine / Treasure Alcove housing the Overclock Pylon & Supply Cache.
-   *   - High-density `THREE.InstancedMesh` architectural & biome scenery + animated ceiling turbines,
-   *     pulsing containment rings, and destructible PYRO/CRYO hazard canisters.
-   *   - Deterministic seeded layout (`getRoomDescriptor()`) so Host & Co-op Clients match 100%.
+   * Builds a Multi-Room Connected Vertical Atrium Dungeon Sector for `depth`:
+   *   - 2 to 3 (or up to 4) interconnected 38m x 38m monumental vertical chambers
+   *     soaring 24m–26m high (42m x 42m for the Boss Citadel).
+   *   - Mandatory sunken Y = -3.5 floor channels/pits + Y = 0 thick metal bridges,
+   *     walkable Y = +5.5 perimeter catwalks + central bridge + 30° staircases + 1.2m trusses +
+   *     InstancedMesh 3D railings, Y = +12.0 upper gallery, and Y = +26.0 vaulted skylight + Fresnel god-rays.
    */
   loadDungeonRoom(depth = 1, biomeKeyOverride = null, templateOverride = null, roomOptions = null) {
     const cleanDepth = Math.max(1, Math.round(depth));
@@ -1994,35 +3332,33 @@ export class VoxelWorld {
     this._lastRoomTemplate = chosenTemplate;
 
     this.clearEnvironment();
-    this.arenaSize = 68;
-    this.arenaHalfSize = 34;
+    this.arenaSize = 38;
+    this.arenaHalfSize = 19;
     this._applyBiomeAtmosphere(biome, true);
     const mats = this._createBiomeMaterials(biome);
     this._activeMats = mats;
 
     const isBossRoom = cleanDepth % 5 === 0;
-    const wallHeight = 12.0;
+    const wallHeight = 24.0; // 24m walls -> 26m vaulted skylight ceiling!
 
-    // 1. Determine connected room count (2 to 4 chambers) deterministically from seed
+    // 1. Determine connected room count deterministically from seed
     let roomCount;
     if (isBossRoom) {
-      roomCount = 2; // Breach Vestibule -> Grand 74x74 Boss Citadel
+      roomCount = 2; // Entry Atrium -> Monumental 42x42x26m Boss Citadel
     } else if (roomOptions && Number.isFinite(roomOptions.roomCount) && roomOptions.roomCount >= 2) {
       roomCount = Math.min(4, Math.max(2, roomOptions.roomCount));
     } else if (urlRooms >= 2 && urlRooms <= 4) {
       roomCount = urlRooms;
-    } else if (cleanDepth === 1) {
-      roomCount = rng() < 0.55 ? 2 : 3;
     } else if (cleanDepth <= 3) {
-      roomCount = rng() < 0.4 ? 2 : 3;
+      roomCount = rng() < 0.6 ? 2 : 3;
     } else {
       const roll = rng();
-      roomCount = roll < 0.2 ? 2 : roll < 0.68 ? 3 : 4;
+      roomCount = roll < 0.35 ? 2 : roll < 0.82 ? 3 : 4;
     }
 
     this.currentRoomTemplateLabel = `${ROOM_TEMPLATE_LABELS[chosenTemplate] || chosenTemplate.replace('_', ' ')} · ${roomCount} CHAMBERS`;
 
-    // 2. Plan connected room graph (Room 0 centered at X=0, Z=0; subsequent rooms chain northward -Z with dogleg X shifts)
+    // 2. Plan connected vertical atrium chambers (tight 38m x 38m footprint per major chamber)
     const rooms = [];
     const corridors = [];
     let prevTemplate = chosenTemplate;
@@ -2032,12 +3368,11 @@ export class VoxelWorld {
       let rw;
       let rd;
       if (isBossRoom) {
-        rw = i === 0 ? 56 : 74;
-        rd = i === 0 ? 48 : 74;
+        rw = i === 0 ? 38 : 42;
+        rd = i === 0 ? 38 : 42;
       } else {
-        // ~1.6x expanded arena footprint (64-74m wide x 58-68m deep vs old 46x46)
-        rw = Math.round(64 + rng() * 10);
-        rd = Math.round(58 + rng() * 10);
+        rw = 38 + Math.round(rng()) * 2; // 38m to 40m tight courtyard footprint
+        rd = 38 + Math.round(rng()) * 2;
       }
 
       let tpl = chosenTemplate;
@@ -2053,19 +3388,23 @@ export class VoxelWorld {
 
       if (i > 0) {
         const prev = rooms[i - 1];
-        const corLen = isBossRoom ? 16 : Math.round(14 + rng() * 4);
-        const corW = isBossRoom ? 14 : 12.5;
-        // Lateral dogleg offset while keeping corridor aligned inside both room faces
-        const maxShift = Math.min(18, Math.min(prev.w, rw) * 0.5 - corW * 0.5 - 6);
+        const corLen = isBossRoom ? 15 : 13 + Math.round(rng() * 2);
+        const corW = 9.4;
+        const maxShift = Math.min(8, Math.min(prev.w, rw) * 0.5 - corW * 0.5 - 5.5);
         const shift = isBossRoom ? 0 : Math.round((rng() - 0.5) * 2 * maxShift);
-        rx = THREE.MathUtils.clamp(prev.x + shift, -34, 34);
+        rx = THREE.MathUtils.clamp(prev.x + shift, -20, 20);
         const stepUp = !isBossRoom && rng() < 0.45 ? 1.2 : 0;
         ry = prev.y + stepUp;
         rz = prev.z - prev.d * 0.5 - corLen - rd * 0.5;
 
-        // Shared doorway X lies within the overlap of prev room and current room
-        const overlapMinX = Math.max(prev.x - prev.w * 0.5 + corW * 0.5 + 4, rx - rw * 0.5 + corW * 0.5 + 4);
-        const overlapMaxX = Math.min(prev.x + prev.w * 0.5 - corW * 0.5 - 4, rx + rw * 0.5 - corW * 0.5 - 4);
+        const overlapMinX = Math.max(
+          prev.x - prev.w * 0.5 + corW * 0.5 + 4.8,
+          rx - rw * 0.5 + corW * 0.5 + 4.8
+        );
+        const overlapMaxX = Math.min(
+          prev.x + prev.w * 0.5 - corW * 0.5 - 4.8,
+          rx + rw * 0.5 - corW * 0.5 - 4.8
+        );
         const doorX = Number(((overlapMinX + overlapMaxX) * 0.5).toFixed(2));
         const corZ = (prev.z - prev.d * 0.5 + (rz + rd * 0.5)) * 0.5;
 
@@ -2075,14 +3414,14 @@ export class VoxelWorld {
           x: doorX,
           z: corZ,
           w: corW,
-          d: corLen + 0.4,
+          d: corLen + 0.6,
           startY: prev.y,
           endY: ry,
           fromRoom: i - 1,
           toRoom: i,
         };
         corridors.push(corridor);
-        prev.openings.NORTH = { center: doorX, width: corW, height: 7.4, baseY: prev.y };
+        prev.openings.NORTH = { center: doorX, width: corW, height: 4.85, baseY: prev.y };
       }
 
       const room = {
@@ -2106,12 +3445,12 @@ export class VoxelWorld {
 
       if (i > 0) {
         const inCor = corridors[corridors.length - 1];
-        room.openings.SOUTH = { center: inCor.x, width: inCor.w, height: 7.4, baseY: ry };
+        room.openings.SOUTH = { center: inCor.x, width: inCor.w, height: 4.85, baseY: ry };
       }
       rooms.push(room);
     }
 
-    // 3. Optional Side Shrine / Treasure Alcove branching East or West off Room 0 or Room 1
+    // 3. Optional Side Shrine / Treasure Alcove branching East or West under the Y = +5.5 catwalk
     const forceOverclock = Boolean(params && params.get('overclock') === '1');
     const spawnOverclock =
       roomOptions && typeof roomOptions.hasOverclockPylon === 'boolean'
@@ -2126,22 +3465,23 @@ export class VoxelWorld {
       const dirSide = rng() < 0.5 ? -1 : 1; // -1 = WEST, +1 = EAST
       const sideKey = dirSide < 0 ? 'WEST' : 'EAST';
       const oppKey = dirSide < 0 ? 'EAST' : 'WEST';
-      const corLen = 10;
-      const corD = 9.0;
-      const aw = 24;
-      const ad = 22;
-      const doorZ = hostRoom.z + 2.5;
+      const corLen = 11;
+      const corD = 7.6;
+      const aw = 20;
+      const ad = 20;
+      // Place side doorway along North-West / North-East lane (Z = hostRoom.z - 8.2), completely clear of 30° stairs
+      const doorZ = hostRoom.z - 8.2;
       const ax = hostRoom.x + dirSide * (hostRoom.w * 0.5 + corLen + aw * 0.5);
       const ay = hostRoom.y;
 
-      hostRoom.openings[sideKey] = { center: doorZ, width: corD, height: 6.8, baseY: ay };
+      hostRoom.openings[sideKey] = { center: doorZ, width: corD, height: 4.85, baseY: ay };
 
       const sideCor = {
         index: corridors.length,
         axis: 'X',
         x: hostRoom.x + dirSide * (hostRoom.w * 0.5 + corLen * 0.5),
         z: doorZ,
-        w: corLen + 0.4,
+        w: corLen + 0.6,
         d: corD,
         startY: ay,
         endY: ay,
@@ -2158,9 +3498,9 @@ export class VoxelWorld {
         z: doorZ,
         w: aw,
         d: ad,
-        wallHeight: 9.6,
+        wallHeight: 16.0,
         openings: {
-          [oppKey]: { center: doorZ, width: corD, height: 6.8, baseY: ay },
+          [oppKey]: { center: doorZ, width: corD, height: 4.85, baseY: ay },
         },
       };
     }
@@ -2171,17 +3511,17 @@ export class VoxelWorld {
     this.finalRoom = rooms[rooms.length - 1];
     this.bossArenaCenter.set(this.finalRoom.x, this.finalRoom.y, this.finalRoom.z);
 
-    // Entry player spawn near South entrance of Room 0
+    // Entry player spawn on solid South courtyard deck of Room 0
     const room0 = rooms[0];
-    this.entrySpawnPos.set(room0.x, room0.y + 0.05, room0.z + room0.d * 0.5 - 8.5);
+    this.entrySpawnPos.set(room0.x, room0.y + 0.05, room0.z + room0.d * 0.5 - 5.2);
 
-    // 4. Build Walkable Zones & Overall Sector Bounds
+    // 4. Register Walkable Zones & Overall Sector Bounds (covering Y = -4.5 up to Y = +28.0)
     this.walkableZones = [];
     const sectorBox = new THREE.Box3();
     let boxInit = false;
-    const registerZone = (cx, cy, cz, zw, zd, zh = 14) => {
+    const registerZone = (cx, cy, cz, zw, zd, zh = 28) => {
       const b = new THREE.Box3(
-        new THREE.Vector3(cx - zw * 0.5, cy - 2, cz - zd * 0.5),
+        new THREE.Vector3(cx - zw * 0.5, cy - 4.5, cz - zd * 0.5),
         new THREE.Vector3(cx + zw * 0.5, cy + zh, cz + zd * 0.5)
       );
       this.walkableZones.push(b);
@@ -2194,102 +3534,99 @@ export class VoxelWorld {
       return b;
     };
 
-    // 5. Build Each Connected Chamber + Architectural Templates + Spawn Nodes
+    // 5. Build Each Monumental Vertical Atrium Chamber
     for (let i = 0; i < rooms.length; i++) {
       const rm = rooms[i];
-      rm.bounds = registerZone(rm.x, rm.y, rm.z, rm.w - 1.2, rm.d - 1.2, rm.wallHeight + 3);
+      rm.bounds = registerZone(rm.x, rm.y, rm.z, rm.w + 3.4, rm.d + 3.4, rm.wallHeight + 4);
 
-      // Room breach trigger volume starts inside the incoming south corridor threshold!
       const incomingCor = i > 0 ? corridors.find((c) => c.toRoom === i) : null;
-      const triggerSouthZ = incomingCor ? incomingCor.z + 2.2 : rm.z + rm.d * 0.5;
+      const triggerSouthZ = incomingCor ? incomingCor.z + 2.0 : rm.z + rm.d * 0.5;
       rm.triggerBox = new THREE.Box3(
-        new THREE.Vector3(rm.x - rm.w * 0.5 - 2, rm.y - 2, rm.z - rm.d * 0.5 - 2),
-        new THREE.Vector3(rm.x + rm.w * 0.5 + 2, rm.y + rm.wallHeight + 4, triggerSouthZ)
+        new THREE.Vector3(rm.x - rm.w * 0.5 - 3, rm.y - 4.5, rm.z - rm.d * 0.5 - 3),
+        new THREE.Vector3(rm.x + rm.w * 0.5 + 3, rm.y + rm.wallHeight + 4, triggerSouthZ)
       );
 
-      // Main floor deck
-      this._addBox({
-        x: rm.x,
-        y: rm.y - 0.5,
-        z: rm.z,
-        w: rm.w,
-        h: 1.0,
-        d: rm.d,
-        material: mats.floorMat,
-        castShadow: false,
-        receiveShadow: true,
-      });
+      // A) Sunken Pit / Trench (Y = -3.5 .. 0.0) + Thick Y = 0 Gunmetal Bridge Walkways + Trench Escape Stairs
+      this._buildSunkenPitAndGroundWalkways(rm, mats, biome);
 
+      // B) 24m Tall 3D Recessed Wall Bays (2.5m deep alcoves + thick buttress piers + Y = +12.0 upper gallery)
       this._buildPerimeterArchitecture(rm.w, rm.wallHeight, mats, {
         cx: rm.x,
         baseY: rm.y,
         cz: rm.z,
         arenaD: rm.d,
         openings: rm.openings,
+        biomeId: biome.id,
+        recessDepth: 2.5,
+        buildUpperGallery: true,
       });
 
-      this._buildCofferedSkylightCeiling(rm.w, rm.wallHeight, mats, biome, {
+      // C) Vaulted Upper Tier Stepped Arch Ribs (Y = +13.5 .. +25.2) + Recessed Skylight Oculus (Y = +26) + Fresnel God-Rays
+      this._buildVaultedAtriumCeiling(rm.w, rm.wallHeight, mats, biome, {
         cx: rm.x,
         baseY: rm.y,
         cz: rm.z,
         roomD: rm.d,
-        addSpotlight: rm.isFinal,
       });
 
-      // Final chamber houses the elevated North Citadel Mezzanine (for Cyber-Forge & Exit Rift Portals)
+      // D) Second-Story Walkable Perimeter Catwalks & Central Bridge (Y = +5.5) + 1.2m Under-Trusses + 30° Staircases
+      const catwalkCandidates = this._buildSecondStoryCatwalksAndBridge(rm, mats);
+
+      // E) Final Chamber North Citadel Mezzanine (Y = +2.4, positioned forward of Y = +5.5 North Catwalk)
       if (rm.isFinal) {
         const northPlatH = 2.4;
-        const mezZ = rm.z - rm.d * 0.5 + 6.8;
+        const mezZ = rm.z - rm.d * 0.5 + 8.6;
         this._addBox({
           x: rm.x,
           y: rm.y + northPlatH * 0.5,
           z: mezZ,
-          w: 22.0,
+          w: 17.6,
           h: northPlatH,
-          d: 10.6,
+          d: 7.8,
           material: mats.platMat,
         });
-        this._addBox({
-          x: rm.x,
-          y: rm.y + northPlatH - 0.16,
-          z: mezZ + 5.34,
-          w: 22.2,
-          h: 0.24,
-          d: 0.14,
-          material: mats.trimShortMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
+        this._buildVoxelRamp({
+          startX: rm.x,
+          startZ: mezZ + 3.9 + 4.4,
+          baseY: rm.y,
+          dirX: 0,
+          dirZ: -1,
+          width: 4.4,
+          length: 4.4,
+          height: northPlatH,
+          steps: 7,
+          stepMaterial: mats.platMat,
+          trimMaterial: mats.alloyMat,
+          roomIndex: rm.index,
+          registerLink: true,
         });
       }
 
-      const templateCandidates = this._buildExpandedRoomTemplate(rm, mats, biome, rng);
+      // F) Interior Monumental Pillars & Tactical Cover Blocks per Template
+      const templateCandidates = this._buildAtriumInteriorTemplate(rm, mats, biome, rng);
 
-      if (biome.id === 'SLAG_FOUNDRY') {
-        this._buildSlagFoundryLavaStrips(rm, mats);
-      } else if (biome.id === 'REACTOR_CORE' && rm.isFinal) {
-        const suspendReactor = rm.isBossChamber || rm.template !== 'CENTRAL_CORE';
-        this._buildCentralReactorPillar(rm, mats, suspendReactor);
+      if (biome.id === 'REACTOR_CORE' && rm.isFinal) {
+        this._buildCentralReactorPillar(rm, mats, true);
       }
 
-      this._populateRoomSpawnNodes(rm, templateCandidates);
+      this._populateRoomSpawnNodes(rm, [...catwalkCandidates, ...templateCandidates]);
     }
 
-    // 6. Build Cyber-Corridors & Optional Side Shrine / Treasure Alcove
+    // 6. Build Inter-Chamber Corridors & Optional Side Shrine / Treasure Alcove
     for (const cor of corridors) {
-      registerZone(cor.x, Math.min(cor.startY, cor.endY), cor.z, cor.w - 0.4, cor.d + 1.6, 10);
+      registerZone(cor.x, Math.min(cor.startY, cor.endY), cor.z, cor.w + 2.4, cor.d + 3.2, 12);
       this._buildCyberCorridor(cor, mats);
     }
 
     if (alcove) {
-      registerZone(alcove.x, alcove.y, alcove.z, alcove.w - 1.0, alcove.d - 1.0, 11);
+      registerZone(alcove.x, alcove.y, alcove.z, alcove.w + 2.0, alcove.d + 2.0, 18);
       this._addBox({
         x: alcove.x,
         y: alcove.y - 0.5,
         z: alcove.z,
-        w: alcove.w,
+        w: alcove.w + 4.0,
         h: 1.0,
-        d: alcove.d,
+        d: alcove.d + 4.0,
         material: mats.floorMat,
         castShadow: false,
         receiveShadow: true,
@@ -2300,73 +3637,87 @@ export class VoxelWorld {
         cz: alcove.z,
         arenaD: alcove.d,
         openings: alcove.openings,
+        biomeId: biome.id,
+        recessDepth: 1.8,
+        buildUpperGallery: false,
       });
-      this._buildCofferedSkylightCeiling(alcove.w, alcove.wallHeight, mats, biome, {
+      this._buildVaultedAtriumCeiling(alcove.w, alcove.wallHeight, mats, biome, {
         cx: alcove.x,
         baseY: alcove.y,
         cz: alcove.z,
         roomD: alcove.d,
-        addSpotlight: false,
       });
 
-      // Shrine / Treasure Alcove contents: Optional Overclock Pylon + Breacher Supply Cache Pedestal
       const backDir = alcove.side === 'WEST' ? -1 : 1;
       if (spawnOverclock) {
-        const ox = forceOverclock ? room0.x + 5.2 : alcove.x + backDir * 3.8;
+        const ox = forceOverclock ? room0.x + 5.2 : alcove.x + backDir * 3.4;
         const oy = forceOverclock ? room0.y : alcove.y;
-        const oz = forceOverclock ? room0.z + room0.d * 0.5 - 14.5 : alcove.z - 3.2;
+        const oz = forceOverclock ? room0.z + room0.d * 0.5 - 8.2 : alcove.z - 3.0;
         this._buildOverclockPylon(mats, ox, oy, oz);
       }
       this._buildSupplyCacheShrine(
         mats,
-        alcove.x + backDir * 4.4,
+        alcove.x + backDir * 3.8,
         alcove.y,
-        spawnOverclock ? alcove.z + 4.2 : alcove.z
+        spawnOverclock ? alcove.z + 3.6 : alcove.z
       );
     } else if (!isBossRoom && spawnOverclock) {
       this._buildOverclockPylon(
         mats,
         room0.x + 5.2,
         room0.y,
-        room0.z + room0.d * 0.5 - 14.5
+        room0.z + room0.d * 0.5 - 8.2
       );
     }
 
     this.sectorBounds.copy(sectorBox);
 
-    // 7. High-Density `THREE.InstancedMesh` Scenery, Animated Props & Destructible Hazard Canisters
+    // 7. Flush batched 3D safety railings & 1.2m under-trusses + populate scenery & hazard canisters
+    this._flushArchitecturalInstancedBatches(mats);
     this._populateSectorInstancedScenery(biome, mats, rng);
     this._populateDestructibleHazardCanisters(cleanDepth, rng);
-    this._buildBiomeMotesSystem(biome, 260);
+    this._buildBiomeMotesSystem(biome);
 
-    // 8. Pre-Allocated Colored PointLight Pools across Connected Rooms (frozen mid-combat light count!)
+    // 8. Pre-Allocated Soft PointLight Pools (elevated skylight fill + sunken pit under-glow; NO low floor glare!)
+    const atmos = BIOME_ATMOS_PALETTE[biome.id] || BIOME_ATMOS_PALETTE.DATA_VAULT;
     for (let i = 0; i < rooms.length; i++) {
       const rm = rooms[i];
-      const plCenter = new THREE.PointLight(mats.accentColor, 7.6, 36, 1.4);
-      plCenter.position.set(rm.x, rm.y + 6.4, rm.z);
-      this.envGroup.add(plCenter);
-      this._pointLights.push({ light: plCenter, baseIntensity: 7.6 });
+      // High vaulted skylight fill at Y = +18.0
+      const plHigh = new THREE.PointLight(new THREE.Color(atmos.beamHex), 3.4, 46, 1.35);
+      plHigh.position.set(rm.x, rm.y + 18.0, rm.z);
+      this.envGroup.add(plHigh);
+      this._pointLights.push({ light: plHigh, baseIntensity: 3.4 });
+
+      // Sunken trench under-bridge accent glow at Y = -2.3 (illuminates pit walls & bridge trusses from below!)
+      const plPit = new THREE.PointLight(mats.accentColor, 2.8, 20, 1.5);
+      plPit.position.set(rm.x, rm.y - 2.3, rm.z);
+      this.envGroup.add(plPit);
+      this._pointLights.push({ light: plPit, baseIntensity: 2.8 });
 
       if (rm.isFinal) {
-        const mezZ = rm.z - rm.d * 0.5 + 6.8;
-        const plMez = new THREE.PointLight(mats.accentColor, 6.6, 26, 1.45);
-        plMez.position.set(rm.x, rm.y + 5.8, mezZ);
+        const mezZ = rm.z - rm.d * 0.5 + 8.6;
+        const plMez = new THREE.PointLight(mats.accentColor, 3.2, 22, 1.45);
+        plMez.position.set(rm.x, rm.y + 6.4, mezZ);
         this.envGroup.add(plMez);
-        this._pointLights.push({ light: plMez, baseIntensity: 6.6 });
+        this._pointLights.push({ light: plMez, baseIntensity: 3.2 });
       }
     }
     if (alcove) {
-      const plAlc = new THREE.PointLight(new THREE.Color('#ffb800'), 5.8, 22, 1.45);
-      plAlc.position.set(alcove.x, alcove.y + 4.8, alcove.z);
+      const plAlc = new THREE.PointLight(new THREE.Color('#ffb800'), 3.4, 20, 1.45);
+      plAlc.position.set(alcove.x, alcove.y + 6.0, alcove.z);
       this.envGroup.add(plAlc);
-      this._pointLights.push({ light: plAlc, baseIntensity: 5.8 });
+      this._pointLights.push({ light: plAlc, baseIntensity: 3.4 });
     }
 
     // 9. Pre-allocated Room-Clear Lights + Hidden Forge/Exit Portals in the FINAL Chamber
     this._allocateRoomClearLights();
     this._prepareRoomClearSet(cleanDepth);
 
-    this.dirLight.target.position.set(this.entrySpawnPos.x, this.entrySpawnPos.y, this.entrySpawnPos.z - 12);
+    this.dirLight.target.position.set(
+      this.entrySpawnPos.x,
+      this.entrySpawnPos.y,
+      this.entrySpawnPos.z - 10
+    );
     this.dirLight.position.copy(this.dirLight.target.position).add(this._sunOffset);
 
     this._prewarmRoom();
@@ -2398,10 +3749,6 @@ export class VoxelWorld {
     return pl;
   }
 
-  /**
-   * Returns a deterministic descriptor of the active multi-room dungeon sector so a Co-op Host
-   * can broadcast `LAUNCH_RUN` and all peers generate identical rooms, corridors, props & canisters.
-   */
   getRoomDescriptor() {
     const resolvedSeed = this.currentRoomSeed || 1337;
     return {
@@ -2433,7 +3780,7 @@ export class VoxelWorld {
       w: w + 0.06,
       h: 0.08,
       d: d + 0.06,
-      material: mats.trimShortMat,
+      material: mats.slateMat,
       collide: false,
       raycast: false,
       castShadow: false,
@@ -2441,628 +3788,89 @@ export class VoxelWorld {
   }
 
   /**
-   * Builds ~1.6x expanded procedural chamber interiors for any of the 5 architectural templates,
-   * adding multi-tier catwalks (`Y+2.4m`), elevated sniper overwatch ledges (`Y+3.8m`),
-   * flanking lanes, and ramps while keeping doorway approaches clear.
+   * Adds monumental 24m interior structural pillars and ground-level tactical cover blocks
+   * coordinated cleanly around the sunken Y = -3.5 trenches, Y = 0 bridges, and 30° staircases.
    */
-  _buildExpandedRoomTemplate(rm, mats, biome, rng = Math.random) {
+  _buildAtriumInteriorTemplate(rm, mats, _biome, rng = Math.random) {
     const candidates = [];
-    const { x: cx, y: by, z: cz, w: rw, d: rd, wallHeight, template, isFinal, isBossChamber } = rm;
-    const scaleX = rw / 46;
-    const scaleZ = rd / 46;
-    const catH = 2.4;
-    const sniperH = 3.8;
-    const jit = (amt = 0.8) => (rng() - 0.5) * 2 * amt;
+    const { x: cx, y: by, z: cz, wallHeight, template, isBossChamber } = rm;
+    const jit = (amt = 0.25) => (rng() - 0.5) * 2 * amt;
 
-    const hasNorthDoor = Boolean(rm.openings.NORTH);
-    const mezZ = cz - rd * 0.5 + 6.8;
+    // 4 Monumental 24m Corner Atrium Columns planted on the solid bridge abutments clear of 30° stairs
+    const pierX = isBossChamber ? 10.2 : 9.3;
+    const pierZ = isBossChamber ? 8.8 : 9.4;
+    const pillarCoords = [
+      [cx - pierX, cz - pierZ],
+      [cx + pierX, cz - pierZ],
+      [cx - pierX * 0.56, cz + pierZ],
+      [cx + pierX * 0.56, cz + pierZ],
+    ];
 
-    // North Citadel Mezzanine staircases (only in final chamber; intermediate chambers keep north blast-door clear!)
-    if (isFinal) {
-      candidates.push(
-        { x: cx - 7.2, y: by + catH, z: mezZ + 1.5, zone: 'LEDGE' },
-        { x: cx + 7.2, y: by + catH, z: mezZ + 1.5, zone: 'LEDGE' },
-        { x: cx, y: by + catH, z: mezZ - 1.8, zone: 'LEDGE' }
-      );
-      if (template !== 'PILLAR_LABYRINTH' && template !== 'TIERED_FORTRESS') {
-        this._buildVoxelRamp({
-          startX: cx,
-          startZ: mezZ + 5.3 + 5.8,
-          baseY: by,
-          dirX: 0,
-          dirZ: -1,
-          width: 5.0,
-          length: 5.8,
-          height: catH,
-          steps: 8,
-          stepMaterial: mats.platMat,
-          trimMaterial: mats.trimShortMat,
-        });
-      }
-    }
-
-    // Elevated Sniper Overwatch Ledges (Y + 3.8m) in outer corners with connecting ramps from Y+2.4 or floor
-    if (!isBossChamber && rw >= 60) {
-      for (const side of [-1, 1]) {
-        const blockedBySideDoor =
-          (side < 0 && rm.openings.WEST) || (side > 0 && rm.openings.EAST);
-        if (blockedBySideDoor) continue;
-
-        const sx = cx + side * (rw * 0.5 - 5.2);
-        const sz = cz - rd * 0.22;
-        this._addBox({
-          x: sx,
-          y: by + sniperH * 0.5,
-          z: sz,
-          w: 7.4,
-          h: sniperH,
-          d: 9.6,
-          material: mats.platMat,
-        });
-        this._addBox({
-          x: sx - side * 3.72,
-          y: by + sniperH - 0.14,
-          z: sz,
-          w: 0.14,
-          h: 0.22,
-          d: 9.6,
-          material: mats.trimLongMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
-        });
-        // Sniper parapet cover with firing embrasure
-        this._addCoverBlock(sx - side * 3.1, by + sniperH, sz - 2.4, 0.7, 0.95, 2.4, mats);
-        this._addCoverBlock(sx - side * 3.1, by + sniperH, sz + 2.4, 0.7, 0.95, 2.4, mats);
-
-        this._buildVoxelRamp({
-          startX: sx,
-          startZ: sz + 4.8 + 8.4,
-          baseY: by,
-          dirX: 0,
-          dirZ: -1,
-          width: 3.6,
-          length: 8.4,
-          height: sniperH,
-          steps: 11,
-          stepMaterial: mats.platMat,
-          trimMaterial: mats.trimShortMat,
-        });
-
-        candidates.push(
-          { x: sx, y: by + sniperH, z: sz, zone: 'LEDGE' },
-          { x: sx, y: by + sniperH, z: sz - 2.6, zone: 'LEDGE' }
-        );
-      }
-    }
-
-    if (template === 'TWIN_CATWALKS') {
-      for (const side of [-1, 1]) {
-        const catX = cx + side * (12.8 * scaleX);
-        const catLen = rd * 0.52;
-        const catZ = cz - 1.5;
-        this._addBox({
-          x: catX,
-          y: by + catH * 0.5,
-          z: catZ,
-          w: 5.6,
-          h: catH,
-          d: catLen,
-          material: mats.platMat,
-        });
-        this._addBox({
-          x: catX - side * 2.82,
-          y: by + catH - 0.14,
-          z: catZ,
-          w: 0.14,
-          h: 0.22,
-          d: catLen,
-          material: mats.trimLongMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
-        });
-
-        this._buildVoxelRamp({
-          startX: catX,
-          startZ: catZ + catLen * 0.5 + 5.8,
-          baseY: by,
-          dirX: 0,
-          dirZ: -1,
-          width: 4.0,
-          length: 5.8,
-          height: catH,
-          steps: 8,
-          stepMaterial: mats.platMat,
-          trimMaterial: mats.trimShortMat,
-        });
-        if (!isFinal) {
-          this._buildVoxelRamp({
-            startX: catX,
-            startZ: catZ - catLen * 0.5 - 5.8,
-            baseY: by,
-            dirX: 0,
-            dirZ: 1,
-            width: 4.0,
-            length: 5.8,
-            height: catH,
-            steps: 8,
-            stepMaterial: mats.platMat,
-            trimMaterial: mats.trimShortMat,
-          });
-        }
-
-        this._buildSteppedPillar(catX, cz - 9.5 * scaleZ, wallHeight, mats, by);
-        this._buildSteppedPillar(catX, cz + 5.0 * scaleZ, wallHeight, mats, by);
-        this._addCoverBlock(catX - side * 2.0, by + catH, cz + jit(2.5), 0.75, 1.0, 2.8, mats);
-
-        candidates.push(
-          { x: catX, y: by + catH, z: cz - 6.5 * scaleZ, zone: 'LEDGE' },
-          { x: catX, y: by + catH, z: cz + 1.5 * scaleZ, zone: 'LEDGE' },
-          { x: cx + side * (rw * 0.38), y: by, z: cz - 10.5 * scaleZ, zone: 'FLANK' },
-          { x: cx + side * (rw * 0.38), y: by, z: cz + 2.5 * scaleZ, zone: 'FLANK' }
-        );
-      }
-
-      if (!isBossChamber) {
-        for (const cv of [
-          { x: cx - 5.2, z: cz + 4.5, w: 3.4, h: 1.2, d: 1.1 },
-          { x: cx + 5.2, z: cz - 2.4, w: 3.4, h: 1.2, d: 1.1 },
-          { x: cx - 4.8, z: cz - 9.2, w: 3.2, h: 1.2, d: 1.1 },
-          { x: cx + 4.8, z: cz + 10.2, w: 3.2, h: 1.2, d: 1.1 },
-        ]) {
-          this._addCoverBlock(cv.x + jit(0.6), by, cv.z + jit(0.6), cv.w, cv.h, cv.d, mats);
-        }
-      }
-
-      candidates.push(
-        { x: cx - 5.5, y: by, z: cz - 11.0, zone: 'GROUND' },
-        { x: cx + 5.5, y: by, z: cz - 11.0, zone: 'GROUND' },
-        { x: cx - 5.2, y: by, z: cz, zone: 'GROUND' },
-        { x: cx + 5.2, y: by, z: cz, zone: 'GROUND' },
-        { x: cx, y: by, z: cz + 5.5, zone: 'GROUND' }
-      );
-      return candidates;
-    }
-
-    if (template === 'PILLAR_LABYRINTH') {
-      if (isFinal) {
-        for (const side of [-1, 1]) {
-          this._buildVoxelRamp({
-            startX: cx + side * 6.5,
-            startZ: mezZ + 5.3 + 5.6,
-            baseY: by,
-            dirX: 0,
-            dirZ: -1,
-            width: 3.8,
-            length: 5.6,
-            height: catH,
-            steps: 8,
-            stepMaterial: mats.platMat,
-            trimMaterial: mats.trimShortMat,
-          });
-        }
-      }
-
-      const innerX = (isBossChamber ? 11.5 : 8.2) * scaleX;
-      const outerX = 17.5 * scaleX;
-      const pillarSlots = [
-        { x: cx - innerX, z: cz - 9.5 * scaleZ },
-        { x: cx + innerX, z: cz - 9.5 * scaleZ },
-        { x: cx - innerX, z: cz + 4.2 * scaleZ },
-        { x: cx + innerX, z: cz + 4.2 * scaleZ },
-        { x: cx - outerX, z: cz - 3.5 * scaleZ },
-        { x: cx + outerX, z: cz - 3.5 * scaleZ },
-        { x: cx - outerX, z: cz + 9.2 * scaleZ },
-        { x: cx + outerX, z: cz + 9.2 * scaleZ },
-      ];
-      const omitIdx = Math.floor(rng() * 4) + 4;
-      pillarSlots.forEach((slot, idx) => {
-        if (idx === omitIdx) return;
-        this._buildSteppedPillar(slot.x + jit(0.5), slot.z + jit(0.5), wallHeight, mats, by);
+    pillarCoords.forEach(([px, pz], idx) => {
+      this._buildSteppedPillar(px, pz, wallHeight, mats, by, {
+        hasRecessedVein: idx < 2 || template === 'PILLAR_LABYRINTH',
       });
+    });
 
-      if (!isBossChamber) {
-        const towerH = 1.65;
-        this._addBox({
-          x: cx,
-          y: by + towerH * 0.5,
-          z: cz - 1.5,
-          w: 7.4,
-          h: towerH,
-          d: 6.8,
-          material: mats.platMat,
-        });
-        for (const side of [-1, 1]) {
-          this._buildVoxelRamp({
-            startX: cx + side * 7.9,
-            startZ: cz - 1.5,
-            baseY: by,
-            dirX: -side,
-            dirZ: 0,
-            width: 3.4,
-            length: 4.2,
-            height: towerH,
-            steps: 6,
-            stepMaterial: mats.platMat,
-            trimMaterial: mats.trimShortMat,
-          });
-        }
-        candidates.push(
-          { x: cx - 1.8, y: by + towerH, z: cz - 1.5, zone: 'LEDGE' },
-          { x: cx + 1.8, y: by + towerH, z: cz - 1.5, zone: 'LEDGE' }
-        );
-      }
-
-      for (const bk of [
-        { x: cx - 12.6 * scaleX, z: cz - 1.5 },
-        { x: cx + 12.6 * scaleX, z: cz - 1.5 },
-        { x: cx - 11.8 * scaleX, z: cz + 9.5 * scaleZ },
-        { x: cx + 11.8 * scaleX, z: cz + 9.5 * scaleZ },
-      ]) {
-        this._addCoverBlock(bk.x + jit(0.6), by, bk.z + jit(0.6), 3.2, 1.2, 1.0, mats);
-      }
-
-      candidates.push(
-        { x: cx, y: by, z: cz - 11.5 * scaleZ, zone: 'GROUND' },
-        { x: cx - 12.5 * scaleX, y: by, z: cz - 9.5 * scaleZ, zone: 'FLANK' },
-        { x: cx + 12.5 * scaleX, y: by, z: cz - 9.5 * scaleZ, zone: 'FLANK' },
-        { x: cx - 18.0 * scaleX, y: by, z: cz + 2.0, zone: 'FLANK' },
-        { x: cx + 18.0 * scaleX, y: by, z: cz + 2.0, zone: 'FLANK' },
-        { x: cx - 5.5, y: by, z: cz + 6.5 * scaleZ, zone: 'GROUND' },
-        { x: cx + 5.5, y: by, z: cz + 6.5 * scaleZ, zone: 'GROUND' }
-      );
-      return candidates;
-    }
-
-    if (template === 'SUNKEN_ARENA') {
-      for (const side of [-1, 1]) {
-        if ((side < 0 && rm.openings.WEST) || (side > 0 && rm.openings.EAST)) continue;
-        const gx = cx + side * (rw * 0.5 - 5.4);
-        const gLen = rd * 0.56;
-        this._addBox({
-          x: gx,
-          y: by + catH * 0.5,
-          z: cz - 1.0,
-          w: 7.4,
-          h: catH,
-          d: gLen,
-          material: mats.platMat,
-        });
-        this._addBox({
-          x: gx - side * 3.72,
-          y: by + catH - 0.14,
-          z: cz - 1.0,
-          w: 0.14,
-          h: 0.22,
-          d: gLen,
-          material: mats.trimLongMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
-        });
-        this._buildVoxelRamp({
-          startX: gx,
-          startZ: cz - 1.0 + gLen * 0.5 + 5.6,
-          baseY: by,
-          dirX: 0,
-          dirZ: -1,
-          width: 4.2,
-          length: 5.6,
-          height: catH,
-          steps: 8,
-          stepMaterial: mats.platMat,
-          trimMaterial: mats.trimShortMat,
-        });
-        this._buildVoxelRamp({
-          startX: gx - side * (3.7 + 4.8),
-          startZ: cz - 7.5,
-          baseY: by,
-          dirX: side,
-          dirZ: 0,
-          width: 3.6,
-          length: 4.8,
-          height: catH,
-          steps: 8,
-          stepMaterial: mats.platMat,
-          trimMaterial: mats.trimShortMat,
-        });
-
-        this._addCoverBlock(gx - side * 2.8, by + catH, cz + jit(3.0), 0.75, 1.0, 3.0, mats);
-
-        candidates.push(
-          { x: gx, y: by + catH, z: cz - 8.5, zone: 'LEDGE' },
-          { x: gx, y: by + catH, z: cz + 3.5, zone: 'LEDGE' }
-        );
-      }
-
-      for (const [px, pz] of [
-        [cx - 11.2 * scaleX, cz - 6.0 * scaleZ],
-        [cx + 11.2 * scaleX, cz - 6.0 * scaleZ],
-        [cx - 11.2 * scaleX, cz + 6.8 * scaleZ],
-        [cx + 11.2 * scaleX, cz + 6.8 * scaleZ],
-      ]) {
-        this._buildSteppedPillar(px, pz, wallHeight, mats, by);
-      }
-
-      if (!isBossChamber) {
-        this._addCoverBlock(cx - 5.6 + jit(0.6), by, cz + 2.4, 3.4, 1.2, 1.1, mats);
-        this._addCoverBlock(cx + 5.6 + jit(0.6), by, cz + 2.4, 3.4, 1.2, 1.1, mats);
-        this._addCoverBlock(cx + jit(2.0), by, cz - 5.5, 3.4, 1.2, 1.1, mats);
-      }
-
-      candidates.push(
-        { x: cx - 6.5, y: by, z: cz - 10.5, zone: 'GROUND' },
-        { x: cx + 6.5, y: by, z: cz - 10.5, zone: 'GROUND' },
-        { x: cx - 7.2, y: by, z: cz, zone: 'GROUND' },
-        { x: cx + 7.2, y: by, z: cz, zone: 'GROUND' },
-        { x: cx, y: by, z: cz + 6.5, zone: 'GROUND' }
-      );
-      return candidates;
-    }
-
-    if (template === 'TIERED_FORTRESS') {
-      const midH = 1.3;
-      if (!isBossChamber && !hasNorthDoor) {
-        const fortZ = cz - 3.5 * scaleZ;
-        const fortW = 28.0 * scaleX;
-        const fortD = 10.5 * scaleZ;
-        this._addBox({
-          x: cx,
-          y: by + midH * 0.5,
-          z: fortZ,
-          w: fortW,
-          h: midH,
-          d: fortD,
-          material: mats.platMat,
-        });
-        this._addBox({
-          x: cx,
-          y: by + midH - 0.12,
-          z: fortZ + fortD * 0.5 + 0.04,
-          w: fortW,
-          h: 0.18,
-          d: 0.12,
-          material: mats.trimLongMat,
-          collide: false,
-          raycast: false,
-          castShadow: false,
-        });
-
-        for (const rx of [cx - 9.2 * scaleX, cx, cx + 9.2 * scaleX]) {
-          this._buildVoxelRamp({
-            startX: rx,
-            startZ: fortZ + fortD * 0.5 + 3.8,
-            baseY: by,
-            dirX: 0,
-            dirZ: -1,
-            width: 3.8,
-            length: 3.8,
-            height: midH,
-            steps: 5,
-            stepMaterial: mats.platMat,
-            trimMaterial: mats.trimShortMat,
-          });
-        }
-
-        if (isFinal) {
-          for (const side of [-1, 1]) {
-            const topGap = Math.max(3.6, fortZ - fortD * 0.5 - (mezZ + 5.3));
-            this._buildVoxelRamp({
-              startX: cx + side * 6.2,
-              startZ: fortZ - fortD * 0.5,
-              baseY: by + midH,
-              dirX: 0,
-              dirZ: -1,
-              width: 3.8,
-              length: topGap,
-              height: catH - midH,
-              steps: 5,
-              stepMaterial: mats.platMat,
-              trimMaterial: mats.trimShortMat,
-            });
-          }
-        }
-
-        this._addCoverBlock(cx - 5.2, by + midH, fortZ + 2.2, 3.0, 1.1, 0.95, mats);
-        this._addCoverBlock(cx + 5.2, by + midH, fortZ + 2.2, 3.0, 1.1, 0.95, mats);
-        candidates.push(
-          { x: cx - 9.5 * scaleX, y: by + midH, z: fortZ, zone: 'LEDGE' },
-          { x: cx, y: by + midH, z: fortZ, zone: 'LEDGE' },
-          { x: cx + 9.5 * scaleX, y: by + midH, z: fortZ, zone: 'LEDGE' }
-        );
-      } else {
-        for (const side of [-1, 1]) {
-          const bx = cx + side * (14.5 * scaleX);
-          this._addBox({
-            x: bx,
-            y: by + midH * 0.5,
-            z: cz - 3.5,
-            w: 9.2,
-            h: midH,
-            d: 11.6,
-            material: mats.platMat,
-          });
-          this._buildVoxelRamp({
-            startX: bx,
-            startZ: cz - 3.5 + 5.8 + 4.0,
-            baseY: by,
-            dirX: 0,
-            dirZ: -1,
-            width: 3.8,
-            length: 4.0,
-            height: midH,
-            steps: 5,
-            stepMaterial: mats.platMat,
-            trimMaterial: mats.trimShortMat,
-          });
-          candidates.push({ x: bx, y: by + midH, z: cz - 3.5, zone: 'LEDGE' });
-        }
-        if (isFinal) {
-          this._buildVoxelRamp({
-            startX: cx,
-            startZ: mezZ + 5.3 + 5.6,
-            baseY: by,
-            dirX: 0,
-            dirZ: -1,
-            width: 4.8,
-            length: 5.6,
-            height: catH,
-            steps: 8,
-            stepMaterial: mats.platMat,
-            trimMaterial: mats.trimShortMat,
-          });
-        }
-      }
-
-      for (const [px, pz] of [
-        [cx - 15.2 * scaleX, cz - 11.5 * scaleZ],
-        [cx + 15.2 * scaleX, cz - 11.5 * scaleZ],
-        [cx - 15.2 * scaleX, cz + 6.5 * scaleZ],
-        [cx + 15.2 * scaleX, cz + 6.5 * scaleZ],
-      ]) {
-        this._buildSteppedPillar(px, pz, wallHeight, mats, by);
-      }
-
-      this._addCoverBlock(cx - 6.8, by, cz + 9.2 * scaleZ, 3.2, 1.2, 1.0, mats);
-      this._addCoverBlock(cx + 6.8, by, cz + 9.2 * scaleZ, 3.2, 1.2, 1.0, mats);
-
-      candidates.push(
-        { x: cx - 18.5 * scaleX, y: by, z: cz - 10.5, zone: 'FLANK' },
-        { x: cx + 18.5 * scaleX, y: by, z: cz - 10.5, zone: 'FLANK' },
-        { x: cx - 18.5 * scaleX, y: by, z: cz + 4.5, zone: 'FLANK' },
-        { x: cx + 18.5 * scaleX, y: by, z: cz + 4.5, zone: 'FLANK' },
-        { x: cx, y: by, z: cz + 6.5, zone: 'GROUND' }
-      );
-      return candidates;
-    }
-
-    // Default Template: CENTRAL_CORE (expanded ~1.6x)
-    for (const [px, pz] of [
-      [cx - 11.8 * scaleX, cz - 9.2 * scaleZ],
-      [cx + 11.8 * scaleX, cz - 9.2 * scaleZ],
-      [cx - 11.8 * scaleX, cz + 8.8 * scaleZ],
-      [cx + 11.8 * scaleX, cz + 8.8 * scaleZ],
-    ]) {
-      this._buildSteppedPillar(px + jit(0.4), pz + jit(0.4), wallHeight, mats, by);
-    }
-
-    const sidePlatH = 1.9;
-    for (const side of [-1, 1]) {
-      if ((side < 0 && rm.openings.WEST) || (side > 0 && rm.openings.EAST)) continue;
-      const px = cx + side * (rw * 0.5 - 6.4);
-      const pz = cz + 4.5 * scaleZ;
-      this._addBox({
-        x: px,
-        y: by + sidePlatH * 0.5,
-        z: pz,
-        w: 7.4,
-        h: sidePlatH,
-        d: 14.0,
-        material: mats.platMat,
-      });
-      this._buildVoxelRamp({
-        startX: px,
-        startZ: pz + 7.0 + 5.4,
-        baseY: by,
-        dirX: 0,
-        dirZ: -1,
-        width: 3.8,
-        length: 5.4,
-        height: sidePlatH,
-        steps: 7,
-        stepMaterial: mats.platMat,
-        trimMaterial: mats.trimShortMat,
-      });
-      candidates.push(
-        { x: px, y: by + sidePlatH, z: pz - 3.0, zone: 'LEDGE' },
-        { x: px, y: by + sidePlatH, z: pz + 3.0, zone: 'LEDGE' }
-      );
-    }
-
-    if (!isBossChamber && !(biome.id === 'REACTOR_CORE' && isFinal)) {
-      const daisH = 0.8;
-      this._addBox({
-        x: cx,
-        y: by + daisH * 0.5,
-        z: cz - 1.0,
-        w: 8.6,
-        h: daisH,
-        d: 8.6,
-        material: mats.platMat,
-      });
-      for (const [dx, dz] of [
-        [0, 1],
-        [0, -1],
-        [-1, 0],
-        [1, 0],
-      ]) {
-        this._buildVoxelRamp({
-          startX: cx + dx * 6.3,
-          startZ: cz - 1.0 + dz * 6.3,
-          baseY: by,
-          dirX: -dx,
-          dirZ: -dz,
-          width: 3.2,
-          length: 2.0,
-          height: daisH,
-          steps: 3,
-          stepMaterial: mats.platMat,
-          trimMaterial: mats.trimShortMat,
-        });
-      }
-      candidates.push(
-        { x: cx - 2.0, y: by + daisH, z: cz - 1.0, zone: 'LEDGE' },
-        { x: cx + 2.0, y: by + daisH, z: cz - 1.0, zone: 'LEDGE' }
-      );
+    if (template === 'PILLAR_LABYRINTH' && !isBossChamber) {
+      // Additional twin mid-span pillars rising cleanly from the solid North/South bridge abutments
+      this._buildSteppedPillar(cx - 4.2, cz - 9.4, wallHeight, mats, by, { hasRecessedVein: false });
+      this._buildSteppedPillar(cx + 4.2, cz + 9.4, wallHeight, mats, by, { hasRecessedVein: false });
     }
 
     if (!isBossChamber) {
-      for (const cv of [
-        { x: cx - 6.8 * scaleX, z: cz + 6.2 * scaleZ, w: 3.6, h: 1.2, d: 1.1 },
-        { x: cx + 6.8 * scaleX, z: cz + 6.2 * scaleZ, w: 3.6, h: 1.2, d: 1.1 },
-        { x: cx - 6.8 * scaleX, z: cz - 6.2 * scaleZ, w: 3.2, h: 1.2, d: 1.05 },
-        { x: cx + 6.8 * scaleX, z: cz - 6.2 * scaleZ, w: 3.2, h: 1.2, d: 1.05 },
-      ]) {
-        this._addCoverBlock(cv.x + jit(0.5), by, cv.z + jit(0.5), cv.w, cv.h, cv.d, mats);
+      const coverSpots = [
+        { x: cx - 1.8, z: cz + 5.2, w: 2.2, h: 1.15, d: 0.9 },
+        { x: cx + 1.8, z: cz - 5.2, w: 2.2, h: 1.15, d: 0.9 },
+        { x: cx - 5.2, z: cz + 11.4, w: 2.6, h: 1.15, d: 0.95 },
+        { x: cx + 5.2, z: cz + 11.4, w: 2.6, h: 1.15, d: 0.95 },
+      ];
+      for (const cv of coverSpots) {
+        this._addCoverBlock(cv.x + jit(0.2), by, cv.z + jit(0.2), cv.w, cv.h, cv.d, mats);
       }
     }
 
+    // Ground & Bridge Y = 0 Spawn Node Candidates
     candidates.push(
-      { x: cx - 6.5, y: by, z: cz - 12.0 * scaleZ, zone: 'GROUND' },
-      { x: cx + 6.5, y: by, z: cz - 12.0 * scaleZ, zone: 'GROUND' },
-      { x: cx - 12.0 * scaleX, y: by, z: cz, zone: 'GROUND' },
-      { x: cx + 12.0 * scaleX, y: by, z: cz, zone: 'GROUND' },
-      { x: cx - 15.5 * scaleX, y: by, z: cz + 11.5 * scaleZ, zone: 'FLANK' },
-      { x: cx + 15.5 * scaleX, y: by, z: cz + 11.5 * scaleZ, zone: 'FLANK' },
-      { x: cx, y: by, z: cz + 8.0 * scaleZ, zone: 'GROUND' }
+      { x: cx, y: by, z: cz, zone: 'GROUND' },
+      { x: cx, y: by, z: cz - 5.5, zone: 'GROUND' },
+      { x: cx, y: by, z: cz + 5.5, zone: 'GROUND' },
+      { x: cx - 6.0, y: by, z: cz, zone: 'GROUND' },
+      { x: cx + 6.0, y: by, z: cz, zone: 'GROUND' },
+      { x: cx - 5.5, y: by, z: cz - 11.5, zone: 'GROUND' },
+      { x: cx + 5.5, y: by, z: cz - 11.5, zone: 'GROUND' },
+      { x: cx - 16.0, y: by, z: cz - 6.0, zone: 'FLANK' },
+      { x: cx + 16.0, y: by, z: cz - 6.0, zone: 'FLANK' },
+      { x: cx - 16.0, y: by, z: cz + 6.0, zone: 'FLANK' },
+      { x: cx + 16.0, y: by, z: cz + 6.0, zone: 'FLANK' }
     );
+
     return candidates;
   }
 
   /**
-   * Validates 18–26 dynamic `spawnNodes` per chamber against `this.colliders` and `this.hazardZones`,
-   * tagging each node with `roomIndex` and registering into `this.spawnNodes`.
+   * Validates 18–26 dynamic `spawnNodes` per chamber across BOTH `Y = 0` ground/bridges
+   * AND `Y = +5.5` second-story catwalks/central bridge, ensuring solid deck support below!
    */
   _populateRoomSpawnNodes(rm, templateCandidates = []) {
     rm.spawnNodes = [];
     const { x: cx, y: by, z: cz, w: rw, d: rd } = rm;
-    const halfW = rw * 0.5 - 4.5;
-    const halfD = rd * 0.5 - 4.5;
+    const halfW = rw * 0.5 - 1.8;
+    const halfD = rd * 0.5 - 1.8;
 
     const supplementGrid = [];
-    for (const fx of [-0.74, -0.48, -0.22, 0, 0.22, 0.48, 0.74]) {
-      for (const fz of [-0.68, -0.4, -0.12, 0.16, 0.44, 0.68]) {
-        const gx = cx + fx * halfW;
-        const gz = cz + fz * halfD;
-        const zone = Math.abs(fx) >= 0.46 ? 'FLANK' : 'GROUND';
+    for (const fx of [-0.78, -0.45, -0.16, 0, 0.16, 0.45, 0.78]) {
+      for (const fz of [-0.74, -0.46, -0.14, 0.14, 0.48, 0.74]) {
+        const gx = cx + fx * (halfW - 1.2);
+        const gz = cz + fz * (halfD - 1.2);
+        const zone = Math.abs(fx) >= 0.44 ? 'FLANK' : 'GROUND';
         supplementGrid.push({ x: gx, y: by, z: gz, zone });
       }
     }
 
     const allCandidates = [...templateCandidates, ...supplementGrid];
     const probeBox = new THREE.Box3();
-    const pad = 0.92;
+    const pad = 0.86;
     const hCheck = 2.35;
 
     for (const cand of allCandidates) {
@@ -3084,23 +3892,22 @@ export class VoxelWorld {
       }
       if (blocked) continue;
 
-      if (cand.y > by + 0.08) {
-        let supported = false;
-        for (let i = 0; i < this.colliders.length; i++) {
-          const col = this.colliders[i];
-          if (
-            Math.abs(col.max.y - cand.y) <= 0.09 &&
-            cand.x - 0.55 >= col.min.x &&
-            cand.x + 0.55 <= col.max.x &&
-            cand.z - 0.55 >= col.min.z &&
-            cand.z + 0.55 <= col.max.z
-          ) {
-            supported = true;
-            break;
-          }
+      // Require a solid deck/bridge/catwalk collider directly under `cand.y` (never spawn over open sunken pits!)
+      let supported = false;
+      for (let i = 0; i < this.colliders.length; i++) {
+        const col = this.colliders[i];
+        if (
+          Math.abs(col.max.y - cand.y) <= 0.11 &&
+          cand.x - 0.52 >= col.min.x &&
+          cand.x + 0.52 <= col.max.x &&
+          cand.z - 0.52 >= col.min.z &&
+          cand.z + 0.52 <= col.max.z
+        ) {
+          supported = true;
+          break;
         }
-        if (!supported) continue;
       }
+      if (!supported) continue;
 
       for (let i = 0; i < this.hazardZones.length; i++) {
         if (probeBox.intersectsBox(this.hazardZones[i].box)) {
@@ -3115,7 +3922,7 @@ export class VoxelWorld {
         const prev = rm.spawnNodes[i].pos;
         const dx = cand.x - prev.x;
         const dz = cand.z - prev.z;
-        if (dx * dx + dz * dz < 2.9 * 2.9 && Math.abs(cand.y - prev.y) < 0.9) {
+        if (dx * dx + dz * dz < 2.7 * 2.7 && Math.abs(cand.y - prev.y) < 1.2) {
           tooClose = true;
           break;
         }
@@ -3123,11 +3930,11 @@ export class VoxelWorld {
       if (tooClose) continue;
 
       const relX = cand.x - cx;
-      const side = relX < -4.0 ? 'LEFT' : relX > 4.0 ? 'RIGHT' : 'CENTER';
+      const side = relX < -3.5 ? 'LEFT' : relX > 3.5 ? 'RIGHT' : 'CENTER';
       const zone =
-        cand.y > by + 0.4
+        cand.y > by + 1.5
           ? 'LEDGE'
-          : cand.zone || (Math.abs(relX) > rw * 0.26 ? 'FLANK' : 'GROUND');
+          : cand.zone || (Math.abs(relX) > rw * 0.28 ? 'FLANK' : 'GROUND');
 
       const node = {
         pos: new THREE.Vector3(cand.x, cand.y, cand.z),
@@ -3141,10 +3948,10 @@ export class VoxelWorld {
   }
 
   /**
-   * Populates high-density static & animated environmental storytelling scenery across all
-   * chambers, corridors, and side alcoves via batched `THREE.InstancedMesh` draw calls!
+   * Populates batched `THREE.InstancedMesh` architectural & biome storytelling props
+   * tuned for the 24m–26m tall vertical atrium footprint.
    */
-  _populateSectorInstancedScenery(biome, mats, rng) {
+  _populateSectorInstancedScenery(biome, _mats, rng) {
     const geoms = getSceneryBatchGeometries();
     const batches = {};
     for (const key of Object.keys(geoms)) {
@@ -3160,7 +3967,24 @@ export class VoxelWorld {
       return dummy.matrix.clone();
     };
 
+    const hasFloorSupportAt = (x, y, z, pad = 0.6) => {
+      for (let i = 0; i < this.colliders.length; i++) {
+        const c = this.colliders[i];
+        if (
+          Math.abs(c.max.y - y) <= 0.1 &&
+          x - pad >= c.min.x &&
+          x + pad <= c.max.x &&
+          z - pad >= c.min.z &&
+          z + pad <= c.max.z
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     const isClearAt = (x, minY, z, halfW, halfD, height = 2.4) => {
+      if (!hasFloorSupportAt(x, minY, z, Math.min(halfW, halfD) * 0.7)) return false;
       const box = new THREE.Box3(
         new THREE.Vector3(x - halfW, minY + 0.06, z - halfD),
         new THREE.Vector3(x + halfW, minY + height, z + halfD)
@@ -3179,58 +4003,38 @@ export class VoxelWorld {
     const animatedCrystals = [];
     const animatedBeacons = [];
 
-    // 1. Per-Room Universal + Biome-Specific Props
     for (const rm of this.rooms) {
       const { x: cx, y: by, z: cz, w: rw, d: rd, wallHeight } = rm;
       const halfW = rw * 0.5;
       const halfD = rd * 0.5;
 
-      // Angled Wall Buttresses & Upper Ventilation Ducts along East & West walls
+      // Upper ventilation ducts & cable trays along the Y = +10.2 & Y = +22.5 tiers
       for (const side of [-1, 1]) {
-        const wallX = cx + side * (halfW - 0.15);
         const faceYaw = side < 0 ? Math.PI * 0.5 : -Math.PI * 0.5;
-        const sideDoor = side < 0 ? rm.openings.WEST : rm.openings.EAST;
-
-        for (let zOff = -halfD + 8; zOff <= halfD - 8; zOff += 11.5) {
-          const pz = cz + zOff;
-          if (sideDoor && Math.abs(pz - sideDoor.center) < sideDoor.width * 0.5 + 3.2) continue;
-          if (isClearAt(wallX - side * 0.8, by, pz, 0.9, 1.0, 4.2)) {
-            batches.wallButtress.push(makeMatrix(wallX, by, pz, faceYaw));
-          }
+        for (const zOff of [-10.5, 0, 10.5]) {
           batches.ventDuct.push(
-            makeMatrix(cx + side * (halfW - 0.65), by + 6.45, pz, faceYaw)
+            makeMatrix(cx + side * (halfW - 0.55), by + 9.4, cz + zOff, faceYaw)
           );
         }
-      }
-
-      // Overhead Cable Trays running along chamber ceiling bays
-      for (const side of [-1, 1]) {
         const trayX = cx + side * (rw * 0.24);
-        for (let zOff = -halfD + 6; zOff <= halfD - 6; zOff += 8.2) {
-          batches.cableTray.push(makeMatrix(trayX, by + wallHeight - 1.35, cz + zOff, Math.PI * 0.5));
+        for (let zOff = -halfD + 5; zOff <= halfD - 5; zOff += 8.5) {
+          batches.cableTray.push(makeMatrix(trayX, by + wallHeight - 1.2, cz + zOff, Math.PI * 0.5));
         }
       }
 
-      // Floor Grating Trims along center walkways & doorway thresholds
-      for (let zOff = -halfD + 7; zOff <= halfD - 7; zOff += 9.5) {
-        if (isClearAt(cx, by, cz + zOff, 1.7, 0.65, 0.5)) {
-          batches.floorGratingTrim.push(makeMatrix(cx, by + 0.01, cz + zOff, 0));
-        }
-      }
-
-      // Slow-Rotating Ceiling Turbines (4 per chamber under corner ceiling bays)
+      // Slow-Rotating High Vault Ceiling Turbines under the Y = +24 perimeter vault decks
       for (const sx of [-1, 1]) {
         for (const sz of [-1, 1]) {
-          const tx = cx + sx * (rw * 0.28);
-          const tz = cz + sz * (rd * 0.28);
-          const ty = by + wallHeight - 0.92;
+          const tx = cx + sx * (rw * 0.34);
+          const tz = cz + sz * (rd * 0.34);
+          const ty = by + wallHeight - 0.75;
           const phase = rng() * Math.PI * 2;
-          const speed = (sx * sz > 0 ? 1 : -1) * (1.15 + rng() * 0.55);
+          const speed = (sx * sz > 0 ? 1 : -1) * (1.05 + rng() * 0.5);
           animatedTurbines.push({ x: tx, y: ty, z: tz, angle: phase, speed });
         }
       }
 
-      // Flickering Status Beacons on Blast-Door Frames & corners
+      // Blast-Door Status Beacons
       for (const [oSide, op] of Object.entries(rm.openings)) {
         if (!op) continue;
         for (const s of [-1, 1]) {
@@ -3238,198 +4042,135 @@ export class VoxelWorld {
             oSide === 'NORTH' || oSide === 'SOUTH'
               ? op.center + s * (op.width * 0.5 - 0.6)
               : oSide === 'WEST'
-              ? cx - halfW + 0.3
-              : cx + halfW - 0.3;
+                ? cx - halfW + 0.3
+                : cx + halfW - 0.3;
           const bz =
             oSide === 'NORTH'
               ? cz - halfD + 0.3
               : oSide === 'SOUTH'
-              ? cz + halfD - 0.3
-              : op.center + s * (op.width * 0.5 - 0.6);
-          const byPos = (op.baseY ?? by) + (op.height || 7.4) - 0.55;
+                ? cz + halfD - 0.3
+                : op.center + s * (op.width * 0.5 - 0.6);
+          const byPos = (op.baseY ?? by) + (op.height || 4.85) - 0.55;
           const yaw =
             oSide === 'NORTH'
               ? 0
               : oSide === 'SOUTH'
-              ? Math.PI
-              : oSide === 'WEST'
-              ? Math.PI * 0.5
-              : -Math.PI * 0.5;
+                ? Math.PI
+                : oSide === 'WEST'
+                  ? Math.PI * 0.5
+                  : -Math.PI * 0.5;
           animatedBeacons.push({ x: bx, y: byPos, z: bz, yaw, phase: rng() * 10 });
         }
       }
 
-      // Supply Crate Clusters tucked safely near chamber walls (with solid AABB colliders)
+      // Supply Crates tucked neatly under the Y = +5.5 corner catwalks on solid Y = 0 floor
       const crateSpots = [
-        [cx - halfW + 3.2, cz + halfD - 4.2, 0.25],
-        [cx + halfW - 3.2, cz + halfD - 4.2, -0.35],
-        [cx - halfW + 3.4, cz - halfD + 4.8, 0.8],
-        [cx + halfW - 3.4, cz - halfD + 4.8, -0.75],
+        [cx - halfW + 2.4, cz + halfD - 2.6, 0.25],
+        [cx + halfW - 2.4, cz + halfD - 2.6, -0.35],
+        [cx - halfW + 2.4, cz - halfD + 2.8, 0.75],
+        [cx + halfW - 2.4, cz - halfD + 2.8, -0.7],
       ];
       for (const [sx, sz, syaw] of crateSpots) {
-        if (rng() < 0.72 && isClearAt(sx, by, sz, 1.25, 1.25, 1.6)) {
+        if (rng() < 0.7 && isClearAt(sx, by, sz, 1.15, 1.15, 1.5)) {
           batches.supplyCrate.push(makeMatrix(sx, by, sz, syaw));
           this.colliders.push(
             new THREE.Box3(
-              new THREE.Vector3(sx - 0.9, by, sz - 0.75),
-              new THREE.Vector3(sx + 0.9, by + 1.22, sz + 0.75)
+              new THREE.Vector3(sx - 0.88, by, sz - 0.75),
+              new THREE.Vector3(sx + 0.88, by + 1.22, sz + 0.75)
             )
           );
         }
       }
 
-      // Biome-Specific Environmental Storytelling Scenery!
+      // Biome-specific props placed on solid Y = 0 perimeter bays under the Y = +5.5 catwalks
       const propSpots = [
-        [cx - halfW + 2.6, cz - rd * 0.16, Math.PI * 0.5],
-        [cx - halfW + 2.6, cz + rd * 0.18, Math.PI * 0.5],
-        [cx + halfW - 2.6, cz - rd * 0.16, -Math.PI * 0.5],
-        [cx + halfW - 2.6, cz + rd * 0.18, -Math.PI * 0.5],
-        [cx - rw * 0.22, cz - halfD + 3.0, 0],
-        [cx + rw * 0.22, cz - halfD + 3.0, 0],
+        [cx - halfW + 2.2, cz - 3.6, Math.PI * 0.5],
+        [cx + halfW - 2.2, cz - 3.6, -Math.PI * 0.5],
+        [cx - halfW + 2.2, cz + 4.2, Math.PI * 0.5],
+        [cx + halfW - 2.2, cz + 4.2, -Math.PI * 0.5],
       ];
 
       for (const [px, pz, pyaw] of propSpots) {
-        if (!isClearAt(px, by, pz, 1.15, 1.15, 3.8)) continue;
+        if (!isClearAt(px, by, pz, 1.05, 1.05, 4.4)) continue;
 
         if (biome.id === 'DATA_VAULT') {
           batches.serverMonolith.push(makeMatrix(px, by, pz, pyaw));
           this.colliders.push(
             new THREE.Box3(
-              new THREE.Vector3(px - 0.75, by, pz - 0.65),
-              new THREE.Vector3(px + 0.75, by + 3.6, pz + 0.65)
+              new THREE.Vector3(px - 0.72, by, pz - 0.62),
+              new THREE.Vector3(px + 0.72, by + 3.6, pz + 0.62)
             )
           );
-          const tx = px + Math.sin(pyaw) * 1.65;
-          const tz = pz + Math.cos(pyaw) * 1.65;
-          if (rng() < 0.6 && isClearAt(tx, by, tz, 0.7, 0.7, 1.6)) {
-            batches.dataTerminal.push(makeMatrix(tx, by, tz, pyaw));
-          }
         } else if (biome.id === 'ALIEN_SANCTUM') {
-          if (rng() < 0.55) {
-            animatedCrystals.push({ x: px, y: by, z: pz, yaw: pyaw, phase: rng() * Math.PI * 2 });
-            this.colliders.push(
-              new THREE.Box3(
-                new THREE.Vector3(px - 0.75, by, pz - 0.75),
-                new THREE.Vector3(px + 0.75, by + 2.3, pz + 0.75)
-              )
-            );
-          } else {
-            batches.ancientPylon.push(makeMatrix(px, by, pz, pyaw));
-            this.colliders.push(
-              new THREE.Box3(
-                new THREE.Vector3(px - 0.72, by, pz - 0.72),
-                new THREE.Vector3(px + 0.72, by + 4.4, pz + 0.72)
-              )
-            );
-          }
+          animatedCrystals.push({ x: px, y: by, z: pz, yaw: pyaw, phase: rng() * Math.PI * 2 });
+          this.colliders.push(
+            new THREE.Box3(
+              new THREE.Vector3(px - 0.72, by, pz - 0.72),
+              new THREE.Vector3(px + 0.72, by + 2.3, pz + 0.72)
+            )
+          );
         } else if (biome.id === 'SLAG_FOUNDRY') {
           batches.industrialPipe.push(makeMatrix(px, by, pz, pyaw));
           this.colliders.push(
             new THREE.Box3(
-              new THREE.Vector3(px - 0.72, by, pz - 0.55),
-              new THREE.Vector3(px + 0.72, by + 4.2, pz + 0.55)
+              new THREE.Vector3(px - 0.7, by, pz - 0.55),
+              new THREE.Vector3(px + 0.7, by + 4.2, pz + 0.55)
             )
           );
-          const bx = px + Math.sin(pyaw) * 2.4;
-          const bz = pz + Math.cos(pyaw) * 2.4;
-          if (rng() < 0.5 && isClearAt(bx, by, bz, 1.2, 0.6, 1.2)) {
-            batches.hazardBarrier.push(makeMatrix(bx, by, bz, pyaw));
-            this.colliders.push(
-              new THREE.Box3(
-                new THREE.Vector3(bx - 0.95, by, bz - 0.55),
-                new THREE.Vector3(bx + 0.95, by + 1.08, bz + 0.55)
-              )
-            );
-          }
         } else if (biome.id === 'REACTOR_CORE') {
           batches.plasmaConduit.push(makeMatrix(px, by, pz, pyaw));
           this.colliders.push(
             new THREE.Box3(
-              new THREE.Vector3(px - 0.65, by, pz - 0.65),
-              new THREE.Vector3(px + 0.65, by + 5.1, pz + 0.65)
+              new THREE.Vector3(px - 0.62, by, pz - 0.62),
+              new THREE.Vector3(px + 0.62, by + 4.8, pz + 0.62)
             )
           );
-          animatedRings.push({
-            x: px,
-            y: by + 2.65,
-            z: pz,
-            phase: rng() * Math.PI * 2,
-            speed: (rng() < 0.5 ? 1 : -1) * 1.4,
-          });
         }
       }
 
-      // Universal pulsing overhead containment halo in the center of non-boss chambers
+      // High Vault Containment Ring suspended below the Y = +26 skylight oculus (at Y = +20.5)
       animatedRings.push({
         x: cx,
-        y: by + wallHeight - 2.1,
+        y: by + 20.5,
         z: cz,
         phase: rm.index * 1.3,
-        speed: rm.index % 2 === 0 ? 0.95 : -0.95,
-        scale: 1.55,
+        speed: rm.index % 2 === 0 ? 0.75 : -0.75,
+        scale: 1.75,
       });
     }
 
-    // 2. Corridor Props (Overhead Cable Trays, Floor Gratings & Rotating Exhaust Fans)
+    // Corridor overhead cable trays & exhaust fans
     for (const cor of this.corridors) {
       const topY = Math.max(cor.startY, cor.endY);
       if (cor.axis === 'Z') {
-        batches.cableTray.push(makeMatrix(cor.x - 2.4, topY + 6.7, cor.z, Math.PI * 0.5));
-        batches.cableTray.push(makeMatrix(cor.x + 2.4, topY + 6.7, cor.z, Math.PI * 0.5));
-        if (Math.abs(cor.endY - cor.startY) < 0.05) {
-          batches.floorGratingTrim.push(makeMatrix(cor.x, topY + 0.01, cor.z, 0));
-        }
+        batches.cableTray.push(makeMatrix(cor.x - 2.1, topY + 4.85, cor.z, Math.PI * 0.5));
+        batches.cableTray.push(makeMatrix(cor.x + 2.1, topY + 4.85, cor.z, Math.PI * 0.5));
         animatedTurbines.push({
           x: cor.x,
-          y: topY + 7.05,
+          y: topY + 5.05,
           z: cor.z,
           angle: 0,
-          speed: 1.6,
+          speed: 1.4,
         });
       } else {
-        batches.cableTray.push(makeMatrix(cor.x, topY + 6.7, cor.z, 0));
-        batches.floorGratingTrim.push(makeMatrix(cor.x, topY + 0.01, cor.z, Math.PI * 0.5));
+        batches.cableTray.push(makeMatrix(cor.x, topY + 4.85, cor.z, 0));
       }
     }
 
-    // 3. Side Shrine / Treasure Alcove Supply Crates
-    if (this.alcoveRoom) {
-      const alc = this.alcoveRoom;
-      for (const [ox, oz, ry] of [
-        [-7.5, -7.2, 0.3],
-        [7.5, -7.2, -0.4],
-        [-7.5, 7.2, 0.9],
-        [7.5, 7.2, -0.8],
-      ]) {
-        const sx = alc.x + ox;
-        const sz = alc.z + oz;
-        if (isClearAt(sx, alc.y, sz, 1.2, 1.2, 1.5)) {
-          batches.supplyCrate.push(makeMatrix(sx, alc.y, sz, ry));
-          this.colliders.push(
-            new THREE.Box3(
-              new THREE.Vector3(sx - 0.88, alc.y, sz - 0.75),
-              new THREE.Vector3(sx + 0.88, alc.y + 1.2, sz + 0.75)
-            )
-          );
-        }
-      }
-    }
-
-    // 4. Shared InstancedMesh Materials (cleanly tracked for room disposal)
     const propMetalMat = this._trackMaterial(
       createGunmetalMaterial(
-        new THREE.Color('#4a566d').lerp(new THREE.Color(biome.wallColor), 0.25).getHex()
+        new THREE.Color('#2c3545').lerp(new THREE.Color(biome.wallColor), 0.22).getHex()
       )
     );
     const propCarbonMat = this._trackMaterial(
       createCarbonMaterial(
-        new THREE.Color('#1a2230').lerp(new THREE.Color(biome.wallColor), 0.22).getHex()
+        new THREE.Color('#161b24').lerp(new THREE.Color(biome.wallColor), 0.18).getHex()
       )
     );
-    const propGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.55));
-    const pulseRingGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.75));
+    const propGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.45));
+    const pulseRingGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.6));
     const beaconGlowMat = this._trackMaterial(
-      createCoreMaterial(biome.id === 'SLAG_FOUNDRY' ? '#ffb300' : '#ff3d57', 1.85)
+      createCoreMaterial(biome.id === 'SLAG_FOUNDRY' ? '#ffb300' : '#ff3d57', 1.75)
     );
 
     const buildStaticBatch = (key, bodyMat, glowMat, castShadow = true) => {
@@ -3469,7 +4210,6 @@ export class VoxelWorld {
     buildStaticBatch('hazardBarrier', propCarbonMat, propGlowMat, true);
     buildStaticBatch('plasmaConduit', propMetalMat, propGlowMat, true);
 
-    // 5. Animated InstancedMesh Props (Ceiling Turbines, Pulsing Energy Rings, Floating Crystals, Flickering Beacons)
     if (animatedTurbines.length > 0) {
       const n = animatedTurbines.length;
       const turbBody = new THREE.InstancedMesh(geoms.ceilingTurbine.body, propMetalMat, n);
@@ -3506,15 +4246,15 @@ export class VoxelWorld {
       this.envGroup.add(ringBody);
       this.envGroup.add(ringGlow);
 
-      const updateRings = (dt, elapsed) => {
-        pulseRingGlowMat.emissiveIntensity = 1.45 + Math.sin(elapsed * 3.4) * 0.5;
+      const updateRings = (_dt, elapsed) => {
+        pulseRingGlowMat.emissiveIntensity = 1.35 + Math.sin(elapsed * 3.0) * 0.38;
         for (let i = 0; i < n; i++) {
           const r = animatedRings[i];
           const baseScale = r.scale || 1.0;
-          const pulse = baseScale * (1 + Math.sin(elapsed * 2.8 + r.phase) * 0.045);
+          const pulse = baseScale * (1 + Math.sin(elapsed * 2.4 + r.phase) * 0.04);
           dummy.position.set(r.x, r.y, r.z);
           dummy.rotation.set(
-            Math.sin(elapsed * 1.4 + r.phase) * 0.12,
+            Math.sin(elapsed * 1.2 + r.phase) * 0.1,
             elapsed * r.speed + r.phase,
             0
           );
@@ -3582,14 +4322,14 @@ export class VoxelWorld {
       this._animatedCallbacks.push((_dt, elapsed) => {
         const wave = Math.sin(elapsed * 5.2);
         const flicker = Math.sin(elapsed * 23.0) > 0.92 ? 0.35 : 1.0;
-        beaconGlowMat.emissiveIntensity = (1.35 + Math.max(0, wave) * 0.95) * flicker;
+        beaconGlowMat.emissiveIntensity = (1.25 + Math.max(0, wave) * 0.85) * flicker;
       });
     }
   }
 
   /**
-   * Spawns deterministic Destructible Hazard Canisters (`PYRO` Volatile Barrels & `CRYO` Coolant Cells)
-   * across all combat chambers so players can shoot them for tactical elemental AoE blasts!
+   * Spawns deterministic Destructible Hazard Canisters (`PYRO` & `CRYO`) across both
+   * `Y = 0` bridges/courtyards and `Y = +5.5` second-story catwalks!
    */
   _populateDestructibleHazardCanisters(depth, rng) {
     this.hazardCanisters.clear();
@@ -3597,18 +4337,19 @@ export class VoxelWorld {
 
     for (const rm of this.rooms) {
       const targetCount = rm.isBossChamber ? 4 : 3 + (rng() < 0.55 ? 1 : 0);
+      const catTopY = rm.y + 5.5;
+      const halfW = rm.w * 0.5;
       const candidates = [
-        [rm.x - 8.2, rm.y, rm.z - 5.2],
-        [rm.x + 8.2, rm.y, rm.z - 5.2],
-        [rm.x - 9.0, rm.y, rm.z + 5.8],
-        [rm.x + 9.0, rm.y, rm.z + 5.8],
-        [rm.x - 3.6, rm.y, rm.z - 10.2],
-        [rm.x + 3.6, rm.y, rm.z + 2.2],
-        [rm.x - 14.2, rm.y, rm.z - 1.0],
-        [rm.x + 14.2, rm.y, rm.z - 1.0],
+        [rm.x - 1.9, rm.y, rm.z - 3.6],
+        [rm.x + 1.9, rm.y, rm.z + 3.6],
+        [rm.x - 5.2, rm.y, rm.z - 10.6],
+        [rm.x + 5.2, rm.y, rm.z - 10.6],
+        [rm.x - halfW + 2.2, catTopY, rm.z - 4.2],
+        [rm.x + halfW - 2.2, catTopY, rm.z - 4.2],
+        [rm.x - 15.6, rm.y, rm.z + 1.2],
+        [rm.x + 15.6, rm.y, rm.z + 1.2],
       ];
 
-      // Deterministic shuffle
       for (let i = candidates.length - 1; i > 0; i--) {
         const j = Math.floor(rng() * (i + 1));
         const tmp = candidates[i];
@@ -3619,13 +4360,29 @@ export class VoxelWorld {
       let placed = 0;
       for (const [cx, cy, cz] of candidates) {
         if (placed >= targetCount) break;
-        // Keep safe clearance from Room 0 player spawn
         if (
           rm.index === 0 &&
-          Math.hypot(cx - this.entrySpawnPos.x, cz - this.entrySpawnPos.z) < 7.5
+          Math.hypot(cx - this.entrySpawnPos.x, cz - this.entrySpawnPos.z) < 6.8
         ) {
           continue;
         }
+
+        // Verify solid deck support directly under canister
+        let hasDeck = false;
+        for (let i = 0; i < this.colliders.length; i++) {
+          const c = this.colliders[i];
+          if (
+            Math.abs(c.max.y - cy) <= 0.09 &&
+            cx - 0.45 >= c.min.x &&
+            cx + 0.45 <= c.max.x &&
+            cz - 0.45 >= c.min.z &&
+            cz + 0.45 <= c.max.z
+          ) {
+            hasDeck = true;
+            break;
+          }
+        }
+        if (!hasDeck) continue;
 
         const testBox = new THREE.Box3(
           new THREE.Vector3(cx - 0.72, cy + 0.06, cz - 0.72),
@@ -3690,15 +4447,12 @@ export class VoxelWorld {
           const hurtBoost = can.hp < can.maxHp ? 0.75 : 0;
           const speed = can.hp < can.maxHp ? 14.0 : 3.8;
           can.rig.coreMat.emissiveIntensity =
-            1.75 + hurtBoost + Math.sin(elapsed * speed + can.phase) * (0.32 + hurtBoost * 0.4);
+            1.65 + hurtBoost + Math.sin(elapsed * speed + can.phase) * (0.3 + hurtBoost * 0.4);
         }
       });
     }
   }
 
-  /**
-   * Applies damage to a Destructible Hazard Canister; detonates when HP <= 0.
-   */
   damageHazardCanister(canisterOrId, amount = 35, isRemote = false) {
     const can =
       typeof canisterOrId === 'string'
@@ -3713,10 +4467,6 @@ export class VoxelWorld {
     return this.detonateHazardCanister(can.id, isRemote);
   }
 
-  /**
-   * Detonates a PYRO or CRYO Hazard Canister: removes its mesh & collider cleanly,
-   * triggers a post-processing pulse, and invokes `onHazardCanisterDetonated` for AoE damage & FX.
-   */
   detonateHazardCanister(canisterId, isRemote = false) {
     const can = this.hazardCanisters.get(canisterId);
     if (!can || can.exploded) return null;
@@ -3756,7 +4506,6 @@ export class VoxelWorld {
       this.onHazardCanisterDetonated(payload);
     }
 
-    // Sympathetic chain-reaction with any adjacent canisters within 4.6m!
     for (const other of this.hazardCanisters.values()) {
       if (!other.exploded && other.id !== can.id) {
         if (other.position.distanceTo(can.position) <= 4.6) {
@@ -3768,14 +4517,11 @@ export class VoxelWorld {
     return { detonated: true, ...payload };
   }
 
-  /**
-   * Builds an interactive Breacher Supply Cache Pedestal inside the side Shrine / Treasure Alcove.
-   */
   _buildSupplyCacheShrine(mats, px, py, pz) {
     this.isSupplyCacheClaimed = false;
     const goldCol = new THREE.Color('#ffb800');
-    const cacheGlowMat = this._trackMaterial(createCoreMaterial('#ffb800', 1.9));
-    const cacheMetalMat = this._trackMaterial(createGunmetalMaterial(0x526079));
+    const cacheGlowMat = this._trackMaterial(createCoreMaterial('#ffb800', 1.85));
+    const cacheMetalMat = this._trackMaterial(createGunmetalMaterial(0x3a4659));
 
     this._addBox({ x: px, y: py + 0.2, z: pz, w: 2.2, h: 0.4, d: 1.7, material: mats.slateMat });
     this._addBox({ x: px, y: py + 0.68, z: pz, w: 1.55, h: 0.56, d: 1.15, material: cacheMetalMat });
@@ -3858,11 +4604,6 @@ export class VoxelWorld {
     return ctrl.position.clone();
   }
 
-  /**
-   * Optional Overclock Pylon (Risk/Reward Shrine):
-   * Pulsing crimson voxel obelisk; activating (`E`) grants enemies +35% speed & damage
-   * while doubling Scrap & Gear Core drop rates for the sector.
-   */
   _buildOverclockPylon(mats, px = 3.8, py = 0, pz = 12.0) {
     this.hasOverclockPylon = true;
     this.isOverclockActive = false;
@@ -3875,14 +4616,14 @@ export class VoxelWorld {
         color: crimsonCol,
         emissive: crimsonCol,
         emissiveIntensity: 1.55,
-        roughness: 0.22,
+        roughness: 0.26,
       })
     );
     const darkShrineMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: 0x1a131c,
-        roughness: 0.55,
-        metalness: 0.52,
+        color: 0x18131a,
+        roughness: 0.62,
+        metalness: 0.48,
       })
     );
 
@@ -3907,10 +4648,10 @@ export class VoxelWorld {
     });
 
     for (const [ox, oz, ow, od] of [
-      [0, 0.7, 0.24, 0.08],
-      [0, -0.7, 0.24, 0.08],
-      [0.7, 0, 0.08, 0.24],
-      [-0.7, 0, 0.08, 0.24],
+      [0, 0.7, 0.2, 0.07],
+      [0, -0.7, 0.2, 0.07],
+      [0.7, 0, 0.07, 0.2],
+      [-0.7, 0, 0.07, 0.2],
     ]) {
       this._addBox({
         x: px + ox,
@@ -3951,20 +4692,13 @@ export class VoxelWorld {
     holoRoot.add(ringA);
     holoRoot.add(ringB);
 
-    const beamGeom = new THREE.CylinderGeometry(0.12, 0.36, 7.2, 8, 1, true);
+    const beamGeom = new THREE.CylinderGeometry(0.14, 0.42, 14.0, 16, 4, true);
     this._disposableGeometries.add(beamGeom);
-    const beamMat = this._trackMaterial(
-      new THREE.MeshBasicMaterial({
-        color: crimsonCol,
-        transparent: true,
-        opacity: 0.34,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      })
-    );
+    const beamMat = this._trackMaterial(createVolumetricGodRayMaterial(crimsonCol, 0.22));
     const overdriveBeam = new THREE.Mesh(beamGeom, beamMat);
-    overdriveBeam.position.set(px, py + 6.2, pz);
+    overdriveBeam.position.set(px, py + 9.5, pz);
     overdriveBeam.visible = false;
+    overdriveBeam.userData.noAO = true;
     this.envGroup.add(overdriveBeam);
 
     const sign = createPortalSignSprite(
@@ -3976,7 +4710,7 @@ export class VoxelWorld {
     this._disposableMaterials.add(sign.mat);
     this.envGroup.add(sign.sprite);
 
-    const pylonLight = new THREE.PointLight(crimsonCol, 5.2, 12, 1.5);
+    const pylonLight = new THREE.PointLight(crimsonCol, 3.2, 11, 1.55);
     pylonLight.position.set(px, py + 2.8, pz);
     this.envGroup.add(pylonLight);
 
@@ -4009,10 +4743,11 @@ export class VoxelWorld {
       ringA.rotation.x = Math.sin(elapsed * 2.2) * 0.25;
       ringB.rotation.y += dt * 1.8 * fast;
       ringB.rotation.z = Math.cos(elapsed * 2.2) * 0.25;
+      beamMat.uniforms.uTime.value = elapsed;
 
       const pulse = this.isOverclockActive
-        ? 8.5 + Math.sin(elapsed * 10.0) * 2.2
-        : 4.5 + Math.sin(elapsed * 4.2) * 1.4;
+        ? 5.2 + Math.sin(elapsed * 10.0) * 1.2
+        : 2.8 + Math.sin(elapsed * 4.2) * 0.7;
       pylonLight.intensity = pulse;
     });
   }
@@ -4027,7 +4762,7 @@ export class VoxelWorld {
     const idx = this.interactables.indexOf(ctrl.interactEntry);
     if (idx !== -1) this.interactables.splice(idx, 1);
 
-    ctrl.crimsonMat.emissiveIntensity = 2.45;
+    ctrl.crimsonMat.emissiveIntensity = 2.35;
     ctrl.overdriveBeam.visible = true;
     ctrl.sign.updateLines(
       ['OVERCLOCK PROTOCOL ENGAGED', '+35% HOSTILES // 2X LOOT ACTIVE'],
@@ -4044,147 +4779,74 @@ export class VoxelWorld {
     const idx = this.interactables.indexOf(ctrl.interactEntry);
     if (idx !== -1) this.interactables.splice(idx, 1);
     ctrl.crimsonMat.emissiveIntensity = 0.4;
-    ctrl.pylonLight.intensity = 1.2;
+    ctrl.pylonLight.intensity = 0.8;
     ctrl.sign.updateLines(['OVERCLOCK PYLON [BYPASSED]', 'SECTOR ALREADY CLEARED'], '#849ab8');
   }
 
   /**
-   * SLAG_FOUNDRY (Depth 7-9): Glowing molten lava floor hazard channels per chamber,
-   * filtered against `this.colliders` (and zero extra PointLights to keep shader light count lean).
+   * REACTOR_CORE (Depth 10+): Monumental suspended quantum reactor column descending
+   * from the Y = +24 vault ceiling above the central bridge & Boss Citadel.
    */
-  _buildSlagFoundryLavaStrips(rm, mats) {
-    const lavaTex = this._trackTexturePair(createMoltenLavaTextures(7, 1));
-    const lavaMat = this._trackMaterial(
-      new THREE.MeshStandardMaterial({
-        map: lavaTex.map,
-        emissive: new THREE.Color(0xffffff),
-        emissiveMap: lavaTex.emissiveMap,
-        bumpMap: lavaTex.bumpMap,
-        bumpScale: SURFACE_BUMP_SCALE,
-        roughnessMap: lavaTex.roughnessMap,
-        roughness: 0.88,
-        emissiveIntensity: 1.65,
-      })
-    );
-
-    const { x: cx, y: by, z: cz, w: rw, d: rd } = rm;
-    const sx = rw / 46;
-    const sz = rd / 46;
-    const candidateStrips = [
-      { x: cx - 13.5 * sx, z: cz - 4.5 * sz, w: 2.6, d: 12.0 },
-      { x: cx + 13.5 * sx, z: cz - 4.5 * sz, w: 2.6, d: 12.0 },
-      { x: cx - 8.2 * sx, z: cz + 7.5 * sz, w: 2.4, d: 8.5 },
-      { x: cx + 8.2 * sx, z: cz + 7.5 * sz, w: 2.4, d: 8.5 },
-      { x: cx - 18.0 * sx, z: cz - 2.0 * sz, w: 2.2, d: 10.5 },
-      { x: cx + 18.0 * sx, z: cz - 2.0 * sz, w: 2.2, d: 10.5 },
-    ];
-
-    const placedStrips = [];
-    const testBox = new THREE.Box3();
-    for (const st of candidateStrips) {
-      if (placedStrips.length >= 3) break;
-      testBox.min.set(st.x - st.w * 0.65, by + 0.12, st.z - st.d * 0.65);
-      testBox.max.set(st.x + st.w * 0.65, by + 1.6, st.z + st.d * 0.65);
-      let overlapsStructure = false;
-      for (const col of this.colliders) {
-        if (col.max.y > by + 0.12 && testBox.intersectsBox(col)) {
-          overlapsStructure = true;
-          break;
-        }
-      }
-      if (!overlapsStructure) {
-        placedStrips.push(st);
-      }
-    }
-
-    for (const st of placedStrips) {
-      this._addBox({
-        x: st.x,
-        y: by + 0.03,
-        z: st.z,
-        w: st.w + 0.35,
-        h: 0.06,
-        d: st.d + 0.35,
-        material: mats.slateMat,
-        collide: false,
-      });
-      this._addBox({
-        x: st.x,
-        y: by + 0.07,
-        z: st.z,
-        w: st.w,
-        h: 0.06,
-        d: st.d,
-        material: lavaMat,
-        collide: false,
-        raycast: false,
-        castShadow: false,
-      });
-
-      const hazBox = new THREE.Box3(
-        new THREE.Vector3(st.x - st.w * 0.48, by - 0.2, st.z - st.d * 0.48),
-        new THREE.Vector3(st.x + st.w * 0.48, by + 0.45, st.z + st.d * 0.48)
-      );
-      this.hazardZones.push({ box: hazBox, dps: 22, element: 'BURN' });
-    }
-
-    this._animatedCallbacks.push((dt) => {
-      lavaTex.map.offset.x += dt * 0.14;
-      lavaTex.emissiveMap.offset.x += dt * 0.14;
-      lavaTex.bumpMap.offset.x += dt * 0.14;
-      if (lavaTex.roughnessMap) lavaTex.roughnessMap.offset.x += dt * 0.14;
-    });
-  }
-
-  /**
-   * REACTOR_CORE (Depth 10+): Central quantum reactor column in the final chamber
-   * with counter-rotating voxel containment rings.
-   */
-  _buildCentralReactorPillar(rm, mats, suspendedForBoss = false) {
+  _buildCentralReactorPillar(rm, mats, suspended = true) {
     const { x: cx, y: by, z: cz, wallHeight } = rm;
-    const rz = cz - 1.0;
+    const rz = cz - 0.5;
 
-    if (!suspendedForBoss) {
-      this._addBox({ x: cx, y: by + 0.35, z: rz, w: 4.8, h: 0.7, d: 4.8, material: mats.slateMat });
-      this._addBox({ x: cx, y: by + 0.9, z: rz, w: 3.4, h: 0.5, d: 3.4, material: mats.pillarMat });
-    }
     this._addBox({
       x: cx,
       y: by + wallHeight - 0.8,
       z: rz,
-      w: 4.6,
-      h: 1.2,
-      d: 4.6,
+      w: 5.2,
+      h: 1.4,
+      d: 5.2,
       material: mats.slateMat,
       collide: false,
     });
 
-    const coreMinH = suspendedForBoss ? 6.0 : 0.8;
-    const coreH = wallHeight - 0.8 - coreMinH;
+    const coreMinH = suspended ? 9.5 : 0.8;
+    const coreH = Math.max(4.0, wallHeight - 0.8 - coreMinH);
+    const coreMidY = by + coreMinH + coreH * 0.5;
 
+    // Recessed glowing violet plasma core framed by 4 heavy dark brushed-gunmetal containment spines
     this._addBox({
       x: cx,
-      y: by + coreMinH + coreH * 0.5,
+      y: coreMidY,
       z: rz,
-      w: 1.35,
+      w: 0.76,
       h: coreH,
-      d: 1.35,
+      d: 0.76,
       material: mats.neonPureMat,
-      collide: !suspendedForBoss,
+      collide: !suspended,
     });
+    for (const [sx, sz] of [
+      [-0.68, -0.68],
+      [0.68, -0.68],
+      [-0.68, 0.68],
+      [0.68, 0.68],
+    ]) {
+      this._addBox({
+        x: cx + sx,
+        y: coreMidY,
+        z: rz + sz,
+        w: 0.42,
+        h: coreH + 0.4,
+        d: 0.42,
+        material: mats.alloyMat,
+        collide: false,
+      });
+    }
 
     const rings = [];
-    const ringHeights = suspendedForBoss ? [6.5, 8.0, 9.5] : [3.2, 5.8, 8.4];
+    const ringHeights = suspended ? [11.2, 14.5, 17.8] : [4.5, 9.5, 14.5];
     ringHeights.forEach((rh, idx) => {
       const grp = new THREE.Group();
       grp.position.set(cx, by + rh, rz);
       const segs = 12;
-      const radius = 2.25 + (idx === 1 ? 0.35 : 0);
+      const radius = 2.6 + (idx === 1 ? 0.45 : 0);
       for (let i = 0; i < segs; i++) {
         const ang = (i / segs) * Math.PI * 2;
-        const g = new THREE.BoxGeometry(0.85, 0.32, 0.36);
+        const g = new THREE.BoxGeometry(0.95, 0.36, 0.42);
         this._disposableGeometries.add(g);
-        const m = new THREE.Mesh(g, i % 2 === 0 ? mats.slateMat : mats.neonPureMat);
+        const m = new THREE.Mesh(g, i % 2 === 0 ? mats.alloyMat : mats.neonPureMat);
         m.position.set(Math.cos(ang) * radius, 0, Math.sin(ang) * radius);
         m.rotation.y = -ang;
         grp.add(m);
@@ -4205,10 +4867,6 @@ export class VoxelWorld {
     });
   }
 
-  /**
-   * Reveals the pre-built Cyber-Forge Anvil + Exit Rift Portal(s) in the FINAL Chamber
-   * once all threats across all connected rooms in the sector are defeated.
-   */
   spawnRoomClearPortals(depth) {
     if (this._roomExitSpawned) return;
     this._roomExitSpawned = true;
@@ -4243,7 +4901,7 @@ export class VoxelWorld {
 
       unit.portalRig.root.visible = true;
       unit.sign.sprite.visible = true;
-      unit.pl.intensity = 1.4;
+      unit.pl.intensity = 1.2;
 
       const portalCtrl = {
         active: false,
@@ -4276,16 +4934,12 @@ export class VoxelWorld {
     ]);
   }
 
-  /**
-   * Pre-builds the room-clear Forge + Exit Portal rigs, signs and lights hidden (lights at
-   * intensity 0) on the North Citadel Mezzanine of the FINAL chamber.
-   */
   _prepareRoomClearSet(depth) {
     const mats = this._activeMats;
-    const finalRm = this.finalRoom || { x: 0, y: 0, z: 0, d: 46 };
+    const finalRm = this.finalRoom || { x: 0, y: 0, z: 0, d: 38 };
     const mezX = finalRm.x;
     const northY = finalRm.y + 2.4;
-    const mezZ = finalRm.z - finalRm.d * 0.5 + 6.8;
+    const mezZ = finalRm.z - finalRm.d * 0.5 + 8.6;
     const hasExtractOption = depth % 3 === 0 || depth % 5 === 0;
 
     const addHidden = (obj) => {
@@ -4303,26 +4957,26 @@ export class VoxelWorld {
     };
 
     const fx = mezX + (hasExtractOption ? 0.0 : -3.4);
-    const fz = mezZ + (hasExtractOption ? 1.8 : 0.8);
+    const fz = mezZ + (hasExtractOption ? 1.6 : 0.7);
     const forgeGold = new THREE.Color('#ffb800');
     const forgeCyan = new THREE.Color('#00f2ff');
 
-    const anvilDarkMat = this._trackMaterial(createGunmetalMaterial(0x4a5568));
-    const anvilCarbonMat = this._trackMaterial(createCarbonMaterial(0x1b2230));
+    const anvilDarkMat = this._trackMaterial(createGunmetalMaterial(0x3b4659));
+    const anvilCarbonMat = this._trackMaterial(createCarbonMaterial(0x181e2a));
     const forgeGlowMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         color: forgeGold,
         emissive: forgeGold,
-        emissiveIntensity: 1.95,
-        roughness: 0.2,
+        emissiveIntensity: 1.9,
+        roughness: 0.24,
       })
     );
     const holoCrystalMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         color: forgeCyan,
         emissive: forgeCyan,
-        emissiveIntensity: 2.1,
-        roughness: 0.15,
+        emissiveIntensity: 2.05,
+        roughness: 0.18,
       })
     );
     const haloMat = this._trackMaterial(
@@ -4346,8 +5000,8 @@ export class VoxelWorld {
     forgeRig.root.position.set(fx, northY, fz);
     addHidden(forgeRig.root);
 
-    const forgeLight = this._takeRoomClearLight('forge', forgeGold, 0, 14, 1.45);
-    forgeLight.position.set(fx, northY + 2.1, fz + 0.4);
+    const forgeLight = this._takeRoomClearLight('forge', forgeGold, 0, 13, 1.5);
+    forgeLight.position.set(fx, northY + 2.2, fz + 0.4);
 
     const forgeSign = makeSign(
       ['CYBER-FORGE ANVIL // READY', '[E] DRAFT 1 OF 3 BLESSINGS'],
@@ -4366,9 +5020,9 @@ export class VoxelWorld {
 
     const specs = [
       {
-        x: mezX + (hasExtractOption ? -5.0 : 2.6),
+        x: mezX + (hasExtractOption ? -4.8 : 2.6),
         y: northY,
-        z: mezZ - 1.6,
+        z: mezZ - 1.4,
         primaryHex: isNextBoss ? '#ff3d57' : nextBiome.accentColor,
         secondaryHex: '#ffffff',
         id: 'NEXT_DEPTH_PORTAL',
@@ -4382,9 +5036,9 @@ export class VoxelWorld {
     ];
     if (hasExtractOption) {
       specs.push({
-        x: mezX + 5.0,
+        x: mezX + 4.8,
         y: northY,
-        z: mezZ - 1.6,
+        z: mezZ - 1.4,
         primaryHex: '#ffb800',
         secondaryHex: '#00f2ff',
         id: 'EXTRACT_HUB_PORTAL',
@@ -4414,7 +5068,7 @@ export class VoxelWorld {
 
       const sign = makeSign(spec.standbySignLines, '#6e85ad', x, y + 4.1, z + 0.2);
 
-      const pl = this._takeRoomClearLight('portal', new THREE.Color(spec.primaryHex), 0, 15, 1.5);
+      const pl = this._takeRoomClearLight('portal', new THREE.Color(spec.primaryHex), 0, 14, 1.5);
       pl.position.set(x, y + 2.1, z + 0.6);
 
       return { spec, portalRig, sign, pl };
@@ -4519,7 +5173,7 @@ export class VoxelWorld {
     const forgeRig = forge.rig;
     forgeRig.root.visible = true;
     forge.sign.sprite.visible = true;
-    forge.light.intensity = 7.5;
+    forge.light.intensity = 4.6;
 
     const interactEntry = {
       id: 'CYBER_FORGE_PEDESTAL',
@@ -4555,7 +5209,7 @@ export class VoxelWorld {
 
       fc.holoGroup.visible = false;
       fc.forgeGlowMat.emissiveIntensity = 0.28;
-      fc.forgeLight.intensity = 1.1;
+      fc.forgeLight.intensity = 0.9;
     }
 
     if (readyCount >= totalCount) {
@@ -4608,7 +5262,7 @@ export class VoxelWorld {
       pc.matA.emissiveIntensity = 1.95;
       pc.matB.emissiveIntensity = 1.88;
       pc.discMat.opacity = 0.34;
-      pc.pl.intensity = 7.2;
+      pc.pl.intensity = 4.5;
       pc.sign.updateLines(pc.activeSignLines, pc.primaryHex);
       if (!this.interactables.includes(pc.interactEntry)) {
         this.interactables.push(pc.interactEntry);
@@ -4659,10 +5313,9 @@ export class VoxelWorld {
     for (let i = 0; i < this._pointLights.length; i++) {
       const entry = this._pointLights[i];
       entry.light.intensity =
-        entry.baseIntensity * (0.94 + 0.06 * Math.sin(this.elapsed * 3.2 + i * 1.4));
+        entry.baseIntensity * (0.95 + 0.05 * Math.sin(this.elapsed * 2.8 + i * 1.4));
     }
 
-    // Decay dynamic chromatic aberration & edge vignette boost smoothly
     if (this._aberrationPulse > 0.00002 || this._vignettePulse > 0.0005) {
       const decay = Math.exp(-dt * 8.5);
       this._aberrationPulse *= decay;
@@ -4675,7 +5328,7 @@ export class VoxelWorld {
       this.vignettePass.uniforms.uVignetteBoost.value = this._vignettePulse;
     }
 
-    // Texel-snapped player-following directional shadow frustum across multi-room sectors
+    // Texel-snapped player-following directional shadow frustum across multi-story vertical atriums
     if (this.currentLayoutType === 'COMBAT' && this.dirLight.castShadow) {
       const snap = 2.0;
       const tx = Math.round(this.camera.position.x / snap) * snap;
