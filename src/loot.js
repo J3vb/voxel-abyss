@@ -5,8 +5,9 @@
  *   (Weapons, Ability Modules, Armor Cores) with tall vertical rarity light beams:
  *   White = Common, Cyan/Blue = Rare, Purple = Epic, Gold = Legendary.
  * - Currency auto-magnetizes to the player within 5.2m with a clean audio chime.
- * - Walking near an Encrypted Gear Core surfaces a floating HUD comparison payload
- *   supporting `[E] Equip Now` or `[F] Send to Hub Stash`.
+ * - Walking near an Encrypted Gear Core surfaces a floating HUD comparison payload.
+ *   Mid-run, `[E]` and `[F]` both collect it into the Run Stash (gear is only equipped at Nexus Station).
+ * - The Rift difficulty tier (`setDifficultyTier`) scales Scrap, gear drop chance, rarity and Data Cores.
  * - Run Inventory tracks all loot collected during the current run so extracting or dying
  *   permanently banks Scrap, Data Cores, and Stashed Gear into `src/gear.js` (`localStorage`).
  * Visual pass: rarity beams are layered additive-blended translucent cylinders (`depthWrite: false`)
@@ -14,7 +15,8 @@
  */
 
 import * as THREE from 'three';
-import { generateGearItem } from './gear.js';
+import { generateGearItem, rollRarity, RARITY_ORDER } from './gear.js';
+import { getDifficultyTier } from './config.js';
 import { buildLightBeam, animateRig, disposeRig } from './models.js';
 
 export const BEAM_COLORS = Object.freeze({
@@ -36,6 +38,7 @@ export class LootManager {
     this.drops = [];
     this.nearestGearDrop = null;
     this.gearDropsThisRoom = 0;
+    this.difficulty = getDifficultyTier('STANDARD');
 
     // Run Inventory tracking current dungeon delve
     this.runInventory = {
@@ -67,6 +70,25 @@ export class LootManager {
       bossesDefeated: 0,
       maxDepthReached: startDepth,
     };
+  }
+
+  setDifficultyTier(tierId = 'STANDARD') {
+    this.difficulty = getDifficultyTier(tierId);
+    return this.difficulty;
+  }
+
+  /**
+   * Rolls a gear rarity, then gives the difficulty tier a chance to bump it one step
+   * (capped at the tier's `maxUpgradeRarity`).
+   */
+  _rollTierRarity(forcedRarity = null) {
+    const base = rollRarity(forcedRarity);
+    const tier = this.difficulty;
+    if (tier.rarityUpgradeChance <= 0 || Math.random() >= tier.rarityUpgradeChance) return base;
+    const idx = RARITY_ORDER.indexOf(base);
+    const capIdx = RARITY_ORDER.indexOf(tier.maxUpgradeRarity);
+    if (idx < 0 || idx >= capIdx) return base;
+    return RARITY_ORDER[idx + 1];
   }
 
   clearGroundDrops() {
@@ -107,6 +129,7 @@ export class LootManager {
     this.runInventory.maxDepthReached = Math.max(this.runInventory.maxDepthReached, depth);
 
     const mult = Math.max(1, dropMultiplier);
+    const tier = this.difficulty;
 
     // 1. Scrap Cubes (doubled when Overclock Pylon is active; huge shower on Sector Bosses)
     const baseScrapClusters = isBoss
@@ -118,20 +141,24 @@ export class LootManager {
 
     for (let i = 0; i < scrapClusters; i++) {
       const amount = Math.round(
-        (10 + Math.random() * 10 + depth * 4) * (isBoss ? 1.8 : isElite ? 1.4 : 1)
+        (10 + Math.random() * 10 + depth * 4) * (isBoss ? 1.8 : isElite ? 1.4 : 1) * tier.scrapMult
       );
       this.spawnCurrencyDrop('SCRAP', amount, position);
     }
 
     // 2. Data Cores (Bosses burst 3-5 bonus Data Cores; Elites drop 1-2; Grunts 12% * mult)
     if (isBoss) {
-      const bossCoreCount = 3 + Math.min(3, Math.floor(depth / 5));
+      const bossCoreCount =
+        3 + Math.min(3, Math.floor(depth / 5)) + (tier.bonusCoreChance > 0 ? Math.round(tier.bonusCoreChance * 10) : 0);
       for (let c = 0; c < bossCoreCount; c++) {
         this.spawnCurrencyDrop('DATA_CORE', 1, position);
       }
     } else if (isElite || Math.random() < 0.12 * mult) {
       const cores = (isElite && depth >= 4 ? 2 : 1) * (mult > 1 ? 2 : 1);
       this.spawnCurrencyDrop('DATA_CORE', cores, position);
+    }
+    if (!isBoss && tier.bonusCoreChance > 0 && Math.random() < tier.bonusCoreChance * (isElite ? 2 : 1)) {
+      this.spawnCurrencyDrop('DATA_CORE', 1, position);
     }
 
     // 3. Diablo-style Encrypted Gear Core drops
@@ -143,17 +170,17 @@ export class LootManager {
     if (isBoss) {
       // Guaranteed Epic/Legendary Gear Core drop (+ second Epic/Legendary core at Depth 10+)
       const primaryRarity =
-        depth >= 10 || Math.random() < 0.42 ? 'LEGENDARY' : 'EPIC';
+        depth >= 10 || Math.random() < 0.42 + tier.bossLegendaryBonus ? 'LEGENDARY' : 'EPIC';
       this.spawnGearDrop(generateGearItem(rollRandomSlot(), depth + 1, primaryRarity), position);
 
       if (depth >= 10 || Math.random() < 0.5) {
-        const secondaryRarity = Math.random() < 0.35 ? 'LEGENDARY' : 'EPIC';
+        const secondaryRarity = Math.random() < 0.35 + tier.bossLegendaryBonus ? 'LEGENDARY' : 'EPIC';
         this.spawnGearDrop(generateGearItem(rollRandomSlot(), depth, secondaryRarity), position);
       }
       return;
     }
 
-    const totalGearChance = (isElite ? 1.0 : 0.38) * mult;
+    const totalGearChance = (isElite ? 1.0 : 0.38) * mult * tier.gearDropMult;
     const guaranteedDrops = Math.floor(totalGearChance);
     const remainderChance = totalGearChance - guaranteedDrops;
     let dropsToSpawn = guaranteedDrops + (Math.random() < remainderChance ? 1 : 0);
@@ -167,7 +194,7 @@ export class LootManager {
         const r = Math.random();
         forcedRarity = r < 0.46 ? 'RARE' : r < 0.84 ? 'EPIC' : 'LEGENDARY';
       }
-      const gearItem = generateGearItem(rollRandomSlot(), depth, forcedRarity);
+      const gearItem = generateGearItem(rollRandomSlot(), depth, this._rollTierRarity(forcedRarity));
       this.spawnGearDrop(gearItem, position);
     }
   }
@@ -287,10 +314,12 @@ export class LootManager {
   }
 
   /**
-   * `[E] Equip Now` on the nearest dropped Encrypted Gear Core.
+   * Equips the nearest dropped Encrypted Gear Core. While gear is locked (mid-run) this
+   * collects it into the Run Stash instead, like `stashNearestGearDrop()`.
    */
   equipNearestGearDrop() {
     if (!this.nearestGearDrop) return null;
+    if (this.gear.isEquipLocked()) return this.stashNearestGearDrop();
     const drop = this.nearestGearDrop;
     const item = drop.item;
 
@@ -302,7 +331,7 @@ export class LootManager {
   }
 
   /**
-   * `[F] Send to Hub Stash` on the nearest dropped Encrypted Gear Core.
+   * `[E]` / `[F]` Collect to Run Stash (banked into the Hub Stash on extraction or defeat).
    */
   stashNearestGearDrop() {
     if (!this.nearestGearDrop) return null;

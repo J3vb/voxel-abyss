@@ -640,7 +640,7 @@ export function buildNexusHub(world, mats) {
   world.envGroup.add(portalRig.root);
 
   const portalSign = createWorldLabelSprite(
-    ['RIFT LAUNCH PORTAL', '[E] DEPLOY TO ABYSS // DEPTH 1'],
+    ['RIFT LAUNCH PORTAL', '[E] CHOOSE DEPTH // DIFFICULTY'],
     '#00f2ff',
     420,
     104
@@ -656,7 +656,7 @@ export function buildNexusHub(world, mats) {
 
   world.interactables.push({
     id: 'RIFT_PORTAL',
-    label: 'ENTER RIFT PORTAL // DEPTH 1',
+    label: 'RIFT DEPLOYMENT // CHOOSE DEPTH & DIFFICULTY',
     position: new THREE.Vector3(prtX, prtY + 1.4, prtZ + 1.2),
     radius: 4.2,
   });
