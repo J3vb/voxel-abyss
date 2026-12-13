@@ -21,9 +21,9 @@
 4. **No Mid-Combat Light-Count Changes or Shader Compiles**
    - Adding or removing a `THREE.Light` (or toggling its `visible`) changes the scene's light count, which makes Three.js recompile every lit shader on the next frame (~1s freeze). Only do this during room loads. To "spawn" a light mid-combat, pre-add it at `intensity = 0` and raise the intensity later.
    - `VoxelWorld.loadDungeonRoom()` pre-builds the room-clear Cyber-Forge + Exit/Extraction Portal rigs, signs and pool lights hidden (`_prepareRoomClearSet`), then runs `_prewarmRoom()` (`renderer.compile` against the composer's render target). `spawnRoomClearPortals(depth)` only adds colliders/interactables and reveals them with a short scale-up.
-5. **Sweet-Spot Lighting & HDR Bloom Calibration**
-   - `VoxelWorld` uses `ACESFilmicToneMapping` (`toneMappingExposure = 1.05`), `GTAOPass` (on `HIGH` quality, excluding transparent/Sprite/Points FX from its normal/depth G-buffer), `UnrealBloomPass` calibrated to `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`, `OutputPass`, and a final `ShaderPass` (`VignetteAberrationShader`).
-   - Architectural slate/charcoal surfaces keep `emissiveIntensity <= 1.05` (with `#000000` emissive base outside circuit veins) and matte `roughness ~0.9` against reflective `roughness ~0.3 / metalness ~0.85` metallic grates, railings, and trims so only true neon conduits, visors, projectiles, portals, and Diablo loot beams (`emissiveIntensity >= 1.25–2.45`) bloom.
+5. **Sweet-Spot Lighting, Global Bounce-Light & HDR Bloom Calibration**
+   - `VoxelWorld` uses `ACESFilmicToneMapping` (`toneMappingExposure = 1.35`), balanced `RoomEnvironment` PMREM IBL (`scene.environmentIntensity = 0.85`), strong biome-specific `HemisphereLight(skyColor, groundBounceColor, intensity)` (`1.48–1.58`), a steep main skylight `DirectionalLight` (`intensity: 1.98–2.14`), `GTAOPass` (on `HIGH` quality, excluding transparent/Sprite/Points FX from its normal/depth G-buffer), `UnrealBloomPass` calibrated to `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`, `OutputPass`, and a final `ShaderPass` (`VignetteAberrationShader`).
+   - Mid-tone procedural biome surfaces (`#2a3544` to `#422e25` range) reflect light cleanly while keeping `emissiveIntensity <= 1.02` (with `#000000` emissive base outside carved veins/slits) and satin floor roughness (`0.68–0.82`) so only true neon conduits, visors, projectiles, holo glass, lava rivers, plasma columns, portals, and Diablo loot beams (`emissiveIntensity >= 1.25–2.45`) bloom.
 
 ---
 
@@ -97,16 +97,17 @@ voxel-abyss/
     - `reset()`, `onChange(fn)` -> unsubscribe function
 
 #### `src/textures.js`
-- **Role**: Procedural 3-map PBR `<canvas>` texture generator returning `{ map, emissiveMap, bumpMap, roughnessMap }` sets (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse/emissive, linear grayscale on structural `bumpMap` & `roughnessMap`). Standard wall, pillar, stone, alloy, and floor-grate textures are `100%` non-emissive (`#000000` `emissiveMap`) with weathered dark charcoal/obsidian concrete (`roughness: 0.78–0.92`) and brushed gunmetal (`roughness: 0.38–0.50`); emissive glow is reserved for physical 3D recessed trims, molten channels, and skylights.
+- **Role**: Procedural 3-map PBR + selective emissive `<canvas>` texture generator returning `{ map, emissiveMap?, bumpMap, roughnessMap }` sets (`THREE.CanvasTexture`, `NearestFilter`, `RepeatWrapping`, `SRGBColorSpace` on diffuse/emissive, linear grayscale on structural `bumpMap` & `roughnessMap`) with distinct mid-tone material sets for all 5 biomes (`DATA_VAULT` steel-blue server panels & raised grid floors, `ALIEN_SANCTUM` carved weathered jade/moss-stone masonry & emerald circuit-veins, `SLAG_FOUNDRY` oxidized rust-brown/bronze iron plating, hazard stripes & white-hot/orange magma, `REACTOR_CORE` gunmetal-silver & royal-violet ribbed titanium plating, and `NEXUS_HUB` obsidian-and-gold/cyan command deck plating).
 - **Imports**: `* as THREE from 'three'`
 - **Public Exports**:
-  - `createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY = 1)`
-  - `createObsidianStoneTextures(wallHex = '#141a24', repeatX = 1, repeatY = 1)`
-  - `createBrushedAlloyTextures(metalHex = '#3e4c63', repeatX = 1, repeatY = 1)`
-  - `createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repeatY = 1)`
-  - `createEmissiveTrimTextures(accentHex, darkHex = '#171d29', repeatX = 1, repeatY = 1)`
+  - `createCyberWallTextures(wallHex, accentHex, repeatX = 1, repeatY = 1, biomeId = null)`
+  - `createObsidianStoneTextures(wallHex = '#2a3544', repeatX = 1, repeatY = 1, biomeId = null, accentHex = null)`
+  - `createBrushedAlloyTextures(metalHex = '#485970', repeatX = 1, repeatY = 1, biomeId = null)`
+  - `createHazardStripeTextures(repeatX = 1, repeatY = 1)`
+  - `createFloorGrateTextures(floorHex, accentHex, repeatX = 1, repeatY = 1, biomeId = null)`
+  - `createEmissiveTrimTextures(accentHex, darkHex = '#2a3544', repeatX = 1, repeatY = 1, biomeId = null)`
   - `createMoltenLavaTextures(repeatX = 4, repeatY = 1)`
-  - `createStarfieldSkylightTextures(accentHex = '#00f2ff', repeatX = 1, repeatY = 1)`
+  - `createStarfieldSkylightTextures(accentHex = '#00f2ff', repeatX = 1, repeatY = 1, biomeId = null)`
 
 #### `src/audio.js`
 - **Role**: Real-time Web Audio API synthesizer with master `DynamicsCompressorNode` limiter. Lazily resumes `AudioContext` on first user gesture.
@@ -179,7 +180,7 @@ voxel-abyss/
 - **Cross-Module Contract with `VoxelWorld`**: Uses `world.envGroup`, `world.colliders`, `world.targetMeshes`, `world.interactables`, `world._addBox(...)`, `world._trackMaterial(...)`, `world._trackRig(...)`, `world._disposableGeometries`, `world._disposableMaterials`, and `world._disposableTextures`. **Do not rename or remove these `VoxelWorld` members** without updating `src/hub.js`.
 
 #### `src/world.js`
-- **Role**: Owns the `THREE.WebGLRenderer` (`ACESFilmicToneMapping`, `toneMappingExposure = 1.05`), `THREE.Scene` (with dark-tinted `RoomEnvironment` PMREM assigned to `scene.environment` at `scene.environmentIntensity = 0.45`), `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `0.5x` half-res `GTAOPass` on `HIGH` quality + sweet-spot `UnrealBloomPass` + `OutputPass` + final `VignetteAberrationShader` `ShaderPass`), texel-snapped player-following directional shadow rig, biome-tinted `THREE.FogExp2` & `HemisphereLight` atmosphere, AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes`, `stairLinks`, deterministic multi-room vertical atrium sector generator (`2–4` interconnected `38–42m x 38–42m` chambers with `24m–26m` vaulted ceilings, `Y = -3.5` sunken pits/channels bridged at `Y = 0`, `2.5m`-deep 3D recessed wall alcoves, `Y = +5.5` walkable `4.5m`-wide perimeter catwalks & central cross-bridges with `1.2m` Warren under-trusses, `InstancedMesh` 3D railings & 30° staircases, and `Y = +12..+26` Gothic/industrial skylight arch ribs), custom `THREE.ShaderMaterial` Fresnel-faded volumetric skylight shafts, batched `THREE.InstancedMesh` scenery + animated props, deterministic **Destructible Hazard Canisters**, pooled 250-particle GPU `THREE.Points` biome motes, Optional Overclock Pylon, Supply Cache Shrine, and Final-Chamber Cyber-Forge Anvil + Exit/Extraction Portals.
+- **Role**: Owns the `THREE.WebGLRenderer` (`ACESFilmicToneMapping`, `toneMappingExposure = 1.35`), `THREE.Scene` (with balanced `RoomEnvironment` PMREM assigned to `scene.environment` at `scene.environmentIntensity = 0.85`), `THREE.PerspectiveCamera`, `EffectComposer` (`RenderPass` + `0.5x` half-res `GTAOPass` on `HIGH` quality + sweet-spot `UnrealBloomPass` + `OutputPass` + final `VignetteAberrationShader` `ShaderPass`), texel-snapped player-following main skylight `DirectionalLight` (`intensity: 1.98–2.14`), biome-tinted `THREE.FogExp2` & strong sky/floor-bounce `HemisphereLight` (`intensity: 1.48–1.58`), AABB `colliders`, `hazardZones`, `raycastMeshes`, `targetMeshes`, `interactables`, `spawnNodes`, `stairLinks`, deterministic multi-room vertical atrium sector generator (`2–4` interconnected `38–42m x 38–42m` chambers with `24m–26m` vaulted ceilings, biome-distinct structural pillars, skylights, sunken channels/lava rivers, `2.5m`-deep 3D recessed wall alcoves with animated shrines, `Y = +5.5` walkable `4.5m`-wide perimeter catwalks & central cross-bridges with `1.2m` Warren under-trusses, `InstancedMesh` 3D railings & 30° staircases), custom `THREE.ShaderMaterial` Fresnel-faded volumetric skylight shafts, batched `THREE.InstancedMesh` scenery + animated props, deterministic **Destructible Hazard Canisters**, pooled 250-particle GPU `THREE.Points` biome motes, Optional Overclock Pylon, Supply Cache Shrine, and Final-Chamber Cyber-Forge Anvil + Exit/Extraction Portals.
 - **Imports**: `three`, `three/addons/environments/RoomEnvironment.js`, `three/addons/postprocessing/*`, `./config.js`, `./textures.js`, `./hub.js`, `./models.js`
 - **Public Exports**:
   - `createSeededRng(seedInt = 1337)` -> `() => number`
@@ -238,7 +239,7 @@ voxel-abyss/
     - `clearAll()`, `applyOverclockModifiers()`, `getActiveBoss()`
     - `setDifficultyTier(tierId = 'STANDARD')` -> tier; `manager.difficulty` multiplies enemy/boss HP (`enemyHpMult`, also Boss Pylons) and damage (`enemyDmgMult`), lowers the Elite affix start depth and raises affix chance / minimum affixed share
     - `getWaveStatus()` -> `{ currentWave, totalWaves, currentChamber, totalChambers, pendingWave2Count }`
-    - `spawnWaveForDepth(depth, biomeAccent = '#1e78ff', playerSpawnPos, biomeKeyOverride = null, playerCount = 1)` -> `number` (total sector enemy count across all chambers)
+    - `spawnWaveForDepth(depth, biomeAccent = '#24c8ff', playerSpawnPos, biomeKeyOverride = null, playerCount = 1)` -> `number` (total sector enemy count across all chambers)
     - `getAliveCount()` -> `number` (`enemies.length` + queued wave/chamber encounters)
     - `serializeSyncSnapshot()`, `applyHostSyncSnapshot(snapshot)`, `applyRemoteAttackFx(evt)`, `applyAuthoritativeDamageClaim(claim)`, `applyRemoteKill(payload)`
     - `spawnWarpInBeam`, `spawnMortarShell`, `spawnVolatileDeathBomb`, `spawnShockwaveRing`, `spawnEnemyProjectile`, `spawnShatterBurst`, `spawnRigShatter`, `handleEnemyKilled`, `harvestDeadEnemies`, `update(dt, elapsed, combat)`
@@ -251,7 +252,7 @@ voxel-abyss/
   - `equipNearestGearDrop()` collects to the Run Stash while gear is locked; `stashNearestGearDrop()` is `[E]`/`[F]` mid-run (banked on extraction/defeat)
 
 #### `src/models.js` *(Centralized Shared Procedural Voxel Rig Factory)*
-- **Role**: Canonical home for PBR material tiers, articulated enemy & Sector Boss rigs (`buildEnemyRig`), first-person & 3rd-person weapon rigs (`buildWeaponRig`), Hub target dummy/vendor rigs (`buildTargetDummyRig`, `buildVendorTerminalRig`), Rift Portals & Cyber-Forge Anvils (`buildRiftPortalRig`, `buildForgeAnvilRig`), loot light beams (`buildLightBeam`), 3rd-person Co-op Breacher Exosuit Avatars (`createPlayerAvatarRig`), cached merged `THREE.InstancedMesh` environmental scenery geometries (`getSceneryBatchGeometries()` covering 15 universal, animated & biome-specific prop archetypes), and procedural Destructible Hazard Canister rigs (`buildHazardCanisterRig('PYRO' | 'CRYO')`).
+- **Role**: Canonical home for PBR material tiers, articulated enemy & Sector Boss rigs (`buildEnemyRig`), first-person & 3rd-person weapon rigs (`buildWeaponRig`), Hub target dummy/vendor rigs (`buildTargetDummyRig`, `buildVendorTerminalRig`), Rift Portals & Cyber-Forge Anvils (`buildRiftPortalRig`, `buildForgeAnvilRig`), loot light beams (`buildLightBeam`), 3rd-person Co-op Breacher Exosuit Avatars (`createPlayerAvatarRig`), cached merged `THREE.InstancedMesh` environmental scenery geometries (`getSceneryBatchGeometries()` covering 15 universal, animated & biome-specific prop archetypes), and procedural Destructible Hazard Canisters (`buildHazardCanisterRig('PYRO' | 'CRYO')`).
 
 #### `src/network.js`
 - **Role**: Host-authoritative 2–4 Player Co-op Multiplayer Manager using PeerJS (`peerjs@1.5.5` loaded dynamically via `importmap`) with explicit STUN config + same-origin `BroadcastChannel` multi-tab P2P bridge. Synchronizes deterministic multi-room sector descriptors (`seed`, `roomCount`, `template`, `hasOverclockPylon`), `20Hz` player/enemy/Boss telemetry, `CANISTER_DETONATE` barrel explosions, `SUPPLY_CACHE_CLAIM` alcove shrine breaches, `DOWNED` `3.0m / 3.0s` revives, and `FORGE_SYNC` squad blessing drafts.
@@ -292,22 +293,25 @@ Each entry in `BIOMES` conforms to:
   id: 'DATA_VAULT',               // Matches object key in BIOMES & BIOME_ORDER
   name: 'DATA VAULT // ARCHIVE 04',
   subtitle: 'SUB-ZERO MAINFRAME',
-  wallColor: '#0b1426',           // Hex string
-  floorColor: '#060c18',          // Hex string
-  accentColor: '#1e78ff',         // Hex string (drives neon veins, lights & CSS --biome-accent)
-  fogColor: '#040914',            // Hex string
-  fogDensity: 0.019,              // Number (scaled by 0.64 in FogExp2)
-  lightColor: '#66a8ff',          // Hex string
+  wallColor: '#2c3b4e',           // Mid-tone base wall albedo hex
+  floorColor: '#273648',          // Mid-tone base floor albedo hex
+  accentColor: '#24c8ff',         // Hex string (drives neon veins, lights & CSS --biome-accent)
+  secondaryAccent: '#7ce4ff',     // Hex string (secondary highlight/trim)
+  fogColor: '#102338',            // Atmospheric FogExp2 hex
+  fogDensity: 0.0108,             // FogExp2 density
+  lightColor: '#b8ecff',          // Skylight & key tint hex
+  skyColor: '#8ad6ff',            // HemisphereLight sky downlight hex
+  groundBounceColor: '#315a80',   // HemisphereLight simulated floor-bounce hex
 }
 ```
 
-| Depth Range | Biome Key (`getBiomeKeyForDepth`) | Accent | Special Room Mechanics |
+| Depth Range | Biome Key (`getBiomeKeyForDepth`) | Accent | Special Room Mechanics & Architectural Identity |
 | :--- | :--- | :--- | :--- |
-| Hub (`depth = 0`) | `NEXUS_HUB` | `#00f2ff` | Armory, Augment Shrine, 2 Target Dummies, Rift Launch Portal |
-| Depth `1–3` | `DATA_VAULT` | `#1e78ff` | Elevated tactical decks, pillars, 50% Overclock Pylon |
-| Depth `4–6` | `ALIEN_SANCTUM` | `#00ff88` | Depth 5 spawns Sector Boss (`THE CORE WARDEN`); Depth 6+ spawns 2 Room Elites |
-| Depth `7–9` | `SLAG_FOUNDRY` | `#ff6a00` | 3 animated molten lava floor hazard channels (`22 DPS`, `BURN`) |
-| Depth `10+` | `REACTOR_CORE` | `#e100ff` | Central rotating 3-ring quantum reactor pillar (suspended overhead on Depth `10n` Boss rooms) |
+| Hub (`depth = 0`) | `NEXUS_HUB` | `#00f2ff` | Obsidian-and-gold/cyan command deck, Armory, Augment Shrine, 2 Target Dummies, Co-op Terminal, Rift Portal |
+| Depth `1–3` | `DATA_VAULT` | `#24c8ff` | Illuminated glass/holo server monolith columns & spires, suspended cooling ducts, cool blue skylight grid, 55% Overclock Pylon |
+| Depth `4–6` | `ALIEN_SANCTUM` | `#00ff88` | Open sunlit jade skylight wells, stepped Gothic arches, floating rotating crystal shrines; Depth 5 Boss (`THE CORE WARDEN`) |
+| Depth `7–9` | `SLAG_FOUNDRY` | `#ff6a00` | Wide blazing white-hot/orange sunken lava rivers (`22 DPS`, `BURN`), hydraulic piston pillars, hazard stripes, overhead pipes |
+| Depth `10+` | `REACTOR_CORE` | `#e100ff` | Massive floor-to-ceiling multi-ring central plasma column + radial upper wall power conduits (suspended + twin moat columns on Depth `10n` Boss rooms) |
 
 *Note*: Safe Extraction Beacons (`EXTRACT_HUB_PORTAL`) spawn alongside `NEXT_DEPTH_PORTAL` whenever `depth % 3 === 0 || depth % 5 === 0`.
 
