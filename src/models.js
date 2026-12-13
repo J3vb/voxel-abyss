@@ -286,18 +286,21 @@ export function createRigMaterials({
  * First-person weapon palette (element-tinted core is shared across all 3 weapon rigs).
  */
 export function createViewmodelMaterials() {
-  const glove = new THREE.MeshStandardMaterial({ color: 0x171b24, ...MATERIAL_TIERS.CARBON });
-  applyEnv(glove, 0.25);
-  const skin = new THREE.MeshStandardMaterial({ color: 0xd9a17c, roughness: 0.75, metalness: 0.05 });
+  const glove = new THREE.MeshStandardMaterial({ color: 0x141821, ...MATERIAL_TIERS.CARBON });
+  applyEnv(glove, 0.32);
+  const skin = new THREE.MeshStandardMaterial({ color: 0x1d2330, roughness: 0.72, metalness: 0.28 });
+  applyEnv(skin, 0.3);
   return {
-    carbon: createCarbonMaterial(0x1c222e),
-    gunmetal: createGunmetalMaterial(0x8996ad),
-    trim: createTrimMaterial(0xc9933b, 0.18, 0xc9933b),
+    carbon: createCarbonMaterial(0x1e2533),
+    carbonDark: createCarbonMaterial(0x11151e),
+    gunmetal: createGunmetalMaterial(0x909eb6),
+    steelDark: createGunmetalMaterial(0x505b70),
+    trim: createTrimMaterial(0xc9933b, 0.24, 0xc9933b),
     glove,
     skin,
-    core: createCoreMaterial('#00f2ff', 0.9),
-    sight: createCoreMaterial('#ffaa00', 0.92),
-    holo: createHoloMaterial('#7ff6ff', 0.2),
+    core: createCoreMaterial('#00f2ff', 1.18),
+    sight: createCoreMaterial('#ffaa00', 1.32),
+    holo: createHoloMaterial('#7ff6ff', 0.22),
   };
 }
 
@@ -626,26 +629,61 @@ function buildAegisOrb(rig, m) {
   const spinner = piv(rig, rig.root, 'crystal', 0, 0, 0);
   const octa = cachedGeom('octa0.44', () => new THREE.OctahedronGeometry(0.44, 0));
   rig.meta.crystalMesh = meshPart(rig, spinner, octa, 0, 0, 0, m.core, { weak: true, size: [0.62, 0.88, 0.62] });
-
-  for (const yOff of [-0.46, 0.46]) {
-    part(rig, rig.root, 0.56, 0.12, 0.56, 0, yOff, 0, m.carbon);
-    part(rig, rig.root, 0.36, 0.06, 0.36, 0, yOff + Math.sign(yOff) * 0.08, 0, m.gunmetal);
-    part(rig, rig.root, 0.12, 0.1, 0.12, 0, yOff + Math.sign(yOff) * 0.15, 0, m.core, { noHit: true });
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU + Math.PI * 0.25;
+    part(rig, spinner, 0.09, 0.16, 0.09, Math.cos(a) * 0.34, 0, Math.sin(a) * 0.34, m.trim, {
+      ry: -a,
+      weak: true,
+    });
   }
+
+  // Upper & lower armored projector spire caps
+  for (const yOff of [-0.5, 0.5]) {
+    const dir = Math.sign(yOff);
+    part(rig, rig.root, 0.54, 0.11, 0.54, 0, yOff, 0, m.carbon);
+    part(rig, rig.root, 0.4, 0.07, 0.4, 0, yOff + dir * 0.08, 0, m.gunmetal, { ry: 0.785 });
+    part(rig, rig.root, 0.28, 0.04, 0.28, 0, yOff + dir * 0.13, 0, m.trim);
+    part(rig, rig.root, 0.13, 0.14, 0.13, 0, yOff + dir * 0.2, 0, m.core, { noHit: true });
+  }
+
+  // 4-pillar magnetic containment shell
   const shell = piv(rig, rig.root, 'shell', 0, 0, 0);
   for (let i = 0; i < 4; i++) {
     const a = (i / 4) * TAU;
-    const px = Math.cos(a) * 0.4;
-    const pz = Math.sin(a) * 0.4;
-    part(rig, shell, 0.08, 0.62, 0.22, px, 0, pz, m.gunmetal, { ry: -a });
-    part(rig, shell, 0.04, 0.4, 0.05, Math.cos(a) * 0.45, 0, Math.sin(a) * 0.45, m.trim, { ry: -a, noHit: true });
-    part(rig, shell, 0.1, 0.06, 0.26, px * 0.92, 0.33, pz * 0.92, m.carbon, { ry: -a });
-    part(rig, shell, 0.1, 0.06, 0.26, px * 0.92, -0.33, pz * 0.92, m.carbon, { ry: -a });
+    const px = Math.cos(a) * 0.42;
+    const pz = Math.sin(a) * 0.42;
+    part(rig, shell, 0.09, 0.68, 0.22, px, 0, pz, m.gunmetal, { ry: -a });
+    part(rig, shell, 0.05, 0.46, 0.06, Math.cos(a) * 0.48, 0, Math.sin(a) * 0.48, m.trim, {
+      ry: -a,
+      noHit: true,
+    });
+    part(rig, shell, 0.11, 0.07, 0.26, px * 0.92, 0.36, pz * 0.92, m.carbon, { ry: -a });
+    part(rig, shell, 0.11, 0.07, 0.26, px * 0.92, -0.36, pz * 0.92, m.carbon, { ry: -a });
   }
+
+  // Multi-ring gyroscopic orbiting shield halos (3 orthogonal counter-rotating rings)
   const orbit = piv(rig, rig.root, 'orbit', 0, 0, 0);
   orbit.rotation.x = Math.PI * 0.5;
   setRest(orbit);
-  voxelRing(rig, orbit, 0.68, 0.05, 0.05, 10, m.core, m.gunmetal, { noHit: true, fill: 0.55 });
+  voxelRing(rig, orbit, 0.74, 0.055, 0.06, 12, m.core, m.gunmetal, { noHit: true, fill: 0.68 });
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * TAU;
+    part(rig, orbit, 0.12, 0.11, 0.11, Math.cos(a) * 0.76, Math.sin(a) * 0.76, 0, m.core, {
+      rz: a,
+      noHit: true,
+    });
+  }
+
+  const orbitInner = piv(rig, rig.root, 'orbitInner', 0, 0, 0);
+  orbitInner.rotation.set(0.92, 0.35, 0);
+  setRest(orbitInner);
+  voxelRing(rig, orbitInner, 0.58, 0.045, 0.048, 10, m.core, m.trim, { noHit: true, fill: 0.64 });
+
+  const orbitVert = piv(rig, rig.root, 'orbitVert', 0, 0, 0);
+  orbitVert.rotation.set(0.28, 0, 0.42);
+  setRest(orbitVert);
+  voxelRing(rig, orbitVert, 0.66, 0.042, 0.045, 10, m.core, m.carbon, { noHit: true, fill: 0.58 });
+
   rig.meta.coreMats.push(m.core);
 }
 
@@ -812,90 +850,172 @@ function buildHeavyGolem(rig, m) {
 }
 
 function buildSectorBoss(rig, m, opts) {
+  const carbonDeep = createCarbonMaterial(0x0c0f17);
+  rig.ownedMaterials.push(carbonDeep);
+
+  // Heavy articulated lower limbs: layered thigh cuisses, hydraulic pistons, knee-rams & 3-clawed sabatons
   for (const side of [-1, 1]) {
     const s = side < 0 ? 'L' : 'R';
-    const hip = piv(rig, rig.root, `hip${s}`, side * 0.66, 1.45, 0);
-    part(rig, hip, 0.62, 0.72, 0.72, 0, -0.35, 0, m.gunmetal);
-    part(rig, hip, 0.7, 0.14, 0.78, 0, -0.5, 0.02, m.trim);
+    const hip = piv(rig, rig.root, `hip${s}`, side * 0.68, 1.46, 0);
+    part(rig, hip, 0.64, 0.72, 0.74, 0, -0.35, 0, m.gunmetal);
+    part(rig, hip, 0.52, 0.56, 0.8, 0, -0.32, 0.03, m.carbon);
+    part(rig, hip, 0.16, 0.58, 0.62, side * 0.36, -0.3, 0, m.carbon, { rz: side * -0.14 });
+    part(rig, hip, 0.12, 0.52, 0.14, side * 0.34, -0.34, -0.26, m.gunmetal);
+    part(rig, hip, 0.72, 0.13, 0.8, 0, -0.52, 0.02, m.trim);
+    part(rig, hip, 0.22, 0.08, 0.06, 0, -0.22, 0.42, m.core, { noHit: true });
+
     const knee = piv(rig, hip, `knee${s}`, 0, -0.72, 0);
-    part(rig, knee, 0.5, 0.25, 0.2, 0, 0.02, 0.4, m.trim);
-    part(rig, knee, 0.58, 0.55, 0.66, 0, -0.3, 0, m.carbon);
-    part(rig, knee, 0.86, 0.24, 1.0, 0, -0.6, 0.1, m.gunmetal);
-    for (const tx of [-0.22, 0.22]) {
-      part(rig, knee, 0.18, 0.12, 0.3, tx, -0.66, 0.66, m.carbon);
+    part(rig, knee, 0.54, 0.28, 0.22, 0, 0.03, 0.42, m.gunmetal, { rx: -0.16 });
+    part(rig, knee, 0.58, 0.1, 0.24, 0, 0.14, 0.43, m.trim, { rx: -0.16 });
+    part(rig, knee, 0.28, 0.06, 0.06, 0, 0.02, 0.53, m.core, { noHit: true });
+    part(rig, knee, 0.62, 0.56, 0.68, 0, -0.3, 0, m.carbon);
+    part(rig, knee, 0.68, 0.36, 0.52, 0, -0.34, -0.08, m.gunmetal);
+    part(rig, knee, 0.26, 0.08, 0.05, 0, -0.24, 0.36, m.core, { noHit: true });
+    // Heavy siege sabaton foot with 3 armored front claws & rear stabilizer spur
+    part(rig, knee, 0.88, 0.24, 1.04, 0, -0.61, 0.1, m.gunmetal);
+    part(rig, knee, 0.8, 0.1, 0.78, 0, -0.48, 0.08, m.carbon);
+    for (const tx of [-0.27, 0, 0.27]) {
+      part(rig, knee, 0.17, 0.13, 0.32, tx, -0.66, 0.68, tx === 0 ? m.trim : m.carbon);
     }
-    part(rig, knee, 0.24, 0.06, 0.04, 0, -0.2, 0.34, m.core, { noHit: true });
+    part(rig, knee, 0.36, 0.14, 0.26, 0, -0.65, -0.48, m.carbon);
   }
 
+  // Massive dreadnought torso, armored waist tassets, layered pectoral plates & recessed furnace crucible
   const torso = piv(rig, rig.root, 'torso', 0, 1.62, 0);
-  part(rig, torso, 1.58, 0.44, 0.98, 0, 0, 0, m.gunmetal);
-  part(rig, torso, 1.3, 0.4, 0.9, 0, 0.38, 0, m.carbon);
-  part(rig, torso, 2.2, 1.3, 1.3, 0, 1.05, 0, m.carbon);
-  part(rig, torso, 2.3, 0.16, 1.38, 0, 1.66, 0, m.trim);
-  part(rig, torso, 0.74, 0.72, 0.2, 0, 1.0, 0.62, m.core, { weak: true });
-  part(rig, torso, 0.94, 0.12, 0.16, 0, 1.42, 0.62, m.gunmetal);
-  part(rig, torso, 0.94, 0.12, 0.16, 0, 0.58, 0.62, m.gunmetal);
+  part(rig, torso, 1.62, 0.44, 1.02, 0, 0, 0, m.gunmetal);
+  part(rig, torso, 0.52, 0.38, 1.08, 0, -0.04, 0.04, m.carbon);
+  part(rig, torso, 0.44, 0.1, 1.1, 0, 0.14, 0.04, m.trim);
   for (const side of [-1, 1]) {
-    part(rig, torso, 0.12, 0.84, 0.16, side * 0.47, 1.0, 0.62, m.gunmetal);
-    part(rig, torso, 0.18, 0.9, 0.12, side * 0.72, 1.0, 0.66, m.gunmetal);
-    part(rig, torso, 0.18, 0.9, 0.12, side * 0.95, 1.0, 0.6, m.gunmetal);
+    part(rig, torso, 0.24, 0.44, 0.84, side * 0.88, -0.1, 0.02, m.carbon, { rz: side * 0.24 });
+    part(rig, torso, 0.26, 0.08, 0.86, side * 0.9, 0.1, 0.02, m.trim, { rz: side * 0.24 });
   }
+
+  part(rig, torso, 1.38, 0.44, 0.94, 0, 0.38, 0, m.carbon);
+  part(rig, torso, 1.48, 0.12, 0.98, 0, 0.5, 0, m.gunmetal);
+  part(rig, torso, 2.32, 1.32, 1.32, 0, 1.08, -0.02, m.carbon);
+  part(rig, torso, 2.4, 0.16, 1.4, 0, 1.7, -0.02, m.trim);
+  part(rig, torso, 1.54, 0.22, 1.12, 0, 1.84, -0.04, m.gunmetal);
+
+  // Deep recessed chest furnace cavity + layered angled pectoral blast-shutter plates
+  part(rig, torso, 1.04, 0.94, 0.28, 0, 1.04, 0.54, carbonDeep);
+  part(rig, torso, 1.08, 0.14, 0.26, 0, 1.5, 0.62, m.gunmetal, { rx: 0.22 });
+  part(rig, torso, 1.08, 0.14, 0.26, 0, 0.58, 0.62, m.gunmetal, { rx: -0.22 });
+  part(rig, torso, 0.88, 0.07, 0.28, 0, 1.58, 0.63, m.trim);
+  part(rig, torso, 0.88, 0.07, 0.28, 0, 0.5, 0.63, m.trim);
+
+  for (const side of [-1, 1]) {
+    // Layered outer pectoral armor slabs & 3 angled rib-cage containment shutters
+    part(rig, torso, 0.64, 1.12, 0.24, side * 0.88, 1.08, 0.58, m.carbon, { ry: side * -0.22 });
+    part(rig, torso, 0.54, 0.86, 0.18, side * 0.94, 1.1, 0.66, m.gunmetal, { ry: side * -0.24 });
+    part(rig, torso, 0.56, 0.1, 0.2, side * 0.92, 1.54, 0.65, m.trim, { ry: side * -0.22 });
+    for (const ry of [0.78, 1.04, 1.3]) {
+      part(rig, torso, 0.26, 0.11, 0.18, side * 0.54, ry, 0.66, m.gunmetal, { ry: side * -0.28 });
+    }
+    part(rig, torso, 0.08, 0.78, 0.08, side * 1.16, 1.08, 0.52, m.core, { noHit: true });
+  }
+
+  // Recessed pulsing molten/plasma heart & rotating containment ring (critical weakpoint)
+  const coreHeart = piv(rig, torso, 'coreHeart', 0, 1.04, 0.58);
+  const bossCoreOcta = cachedGeom('octa0.42', () => new THREE.OctahedronGeometry(0.42, 0));
+  meshPart(rig, coreHeart, bossCoreOcta, 0, 0, 0.04, m.core, {
+    weak: true,
+    size: [0.64, 0.64, 0.42],
+  });
+  part(rig, coreHeart, 0.58, 0.58, 0.16, 0, 0, -0.02, m.core, { weak: true });
+
+  const coreRing = piv(rig, torso, 'coreRing', 0, 1.04, 0.66);
+  voxelRing(rig, coreRing, 0.42, 0.075, 0.09, 10, m.trim, m.core, { fill: 0.82 });
+
+  // Dorsal forge-reactor pack & 3 armored thermal exhaust stacks
+  part(rig, torso, 1.56, 1.06, 0.46, 0, 1.12, -0.82, carbonDeep);
+  part(rig, torso, 1.38, 0.88, 0.34, 0, 1.14, -0.94, m.gunmetal);
   for (let i = 0; i < 3; i++) {
-    const x = (i - 1) * 0.42;
-    part(rig, torso, 0.12, 0.9, 0.6, x, 1.25, -0.88, m.carbon);
-    part(rig, torso, 0.04, 0.7, 0.06, x, 1.25, -1.19, m.core, { noHit: true });
+    const x = (i - 1) * 0.46;
+    part(rig, torso, 0.22, 1.02, 0.36, x, 1.42, -1.02, m.carbon);
+    part(rig, torso, 0.26, 0.12, 0.4, x, 1.88, -1.02, m.trim);
+    part(rig, torso, 0.1, 0.78, 0.08, x, 1.36, -1.21, m.core, { noHit: true });
   }
 
+  // Monumental 3-tier articulated shoulder pauldrons
   for (const side of [-1, 1]) {
-    part(rig, torso, 0.85, 0.84, 1.18, side * 1.52, 1.5, 0, m.gunmetal);
-    part(rig, torso, 0.92, 0.18, 1.24, side * 1.52, 1.96, 0, m.trim);
-    part(rig, torso, 0.24, 0.56, 0.28, side * 1.72, 2.28, -0.1, m.core);
-    part(rig, torso, 0.9, 0.1, 0.1, side * 1.52, 1.2, 0.6, m.core, { noHit: true });
+    const s = side < 0 ? 'L' : 'R';
+    const pauldron = piv(rig, torso, `pauldron${s}`, side * 1.54, 1.54, 0);
+    part(rig, pauldron, 0.94, 0.54, 1.24, 0, -0.14, 0, m.carbon, { rz: side * -0.12 });
+    part(rig, pauldron, 0.92, 0.56, 1.2, side * -0.04, 0.2, 0, m.gunmetal, { rz: side * -0.08 });
+    part(rig, pauldron, 0.98, 0.16, 1.28, side * -0.04, 0.48, 0, m.trim, { rz: side * -0.08 });
+    part(rig, pauldron, 0.66, 0.22, 0.92, side * -0.1, 0.62, 0, m.carbon);
+    part(rig, pauldron, 0.22, 0.58, 0.26, side * 0.2, 0.78, -0.08, m.core, { rz: side * -0.18 });
+    part(rig, pauldron, 0.16, 0.38, 0.2, side * 0.04, 0.74, -0.34, m.gunmetal, { rz: side * -0.14 });
+    part(rig, pauldron, 0.86, 0.09, 0.1, 0, -0.08, 0.63, m.core, { noHit: true });
+    part(rig, pauldron, 0.86, 0.09, 0.1, 0, -0.08, -0.63, m.core, { noHit: true });
   }
 
-  const head = piv(rig, torso, 'head', 0, 2.14, 0.06);
-  part(rig, head, 0.96, 0.74, 0.88, 0, 0, 0, m.carbon, { weak: true });
-  part(rig, head, 0.76, 0.18, 0.1, 0, 0.04, 0.45, m.core, { weak: true });
-  part(rig, head, 0.7, 0.2, 0.2, 0, -0.26, 0.4, m.gunmetal, { weak: true });
-  part(rig, head, 1.06, 0.16, 0.92, 0, 0.42, 0, m.trim, { weak: true });
+  // Sovereign crowned dreadnought helmet (critical weakpoint)
+  const head = piv(rig, torso, 'head', 0, 2.16, 0.08);
+  part(rig, head, 0.98, 0.74, 0.9, 0, 0, 0, m.carbon, { weak: true });
+  part(rig, head, 0.86, 0.32, 0.16, 0, 0.04, 0.42, carbonDeep, { weak: true });
+  part(rig, head, 0.82, 0.16, 0.1, 0, 0.07, 0.48, m.core, { weak: true });
+  part(rig, head, 0.18, 0.28, 0.1, 0, -0.02, 0.48, m.core, { weak: true });
+  part(rig, head, 0.92, 0.14, 0.26, 0, 0.22, 0.42, m.gunmetal, { rx: 0.2, weak: true });
+  part(rig, head, 0.74, 0.22, 0.24, 0, -0.26, 0.4, m.gunmetal, { weak: true });
+  for (const side of [-1, 1]) {
+    part(rig, head, 0.16, 0.48, 0.54, side * 0.52, -0.04, 0.04, m.gunmetal, { weak: true });
+  }
+  part(rig, head, 1.08, 0.16, 0.94, 0, 0.42, 0, m.trim, { weak: true });
   if (opts.variant === 1) {
     for (const side of [-1, 1]) {
-      part(rig, head, 0.14, 0.5, 0.14, side * 0.46, 0.6, -0.1, m.gunmetal, { rz: side * -0.45, noHit: true });
-      part(rig, head, 0.1, 0.24, 0.1, side * 0.62, 0.9, -0.1, m.core, { rz: side * -0.7, noHit: true });
+      part(rig, head, 0.16, 0.56, 0.16, side * 0.48, 0.64, -0.08, m.gunmetal, {
+        rz: side * -0.45,
+        noHit: true,
+      });
+      part(rig, head, 0.11, 0.3, 0.11, side * 0.68, 0.96, -0.08, m.core, {
+        rz: side * -0.72,
+        noHit: true,
+      });
     }
   } else {
-    for (const x of [-0.32, 0, 0.32]) {
-      part(rig, head, 0.12, x === 0 ? 0.42 : 0.28, 0.12, x, 0.62, 0, m.core, { noHit: true });
+    for (const x of [-0.34, 0, 0.34]) {
+      part(rig, head, 0.14, x === 0 ? 0.48 : 0.32, 0.14, x, 0.64, 0.02, m.core, { noHit: true });
+      part(rig, head, 0.18, 0.1, 0.18, x, 0.48, 0.02, m.gunmetal, { noHit: true });
     }
   }
 
+  // Heavy articulated upper arms + elbow-jointed twin forearm plasma siege cannons + dorsal pylon wings
   for (const side of [-1, 1]) {
     const s = side < 0 ? 'L' : 'R';
-    const arm = piv(rig, torso, `arm${s}`, side * 1.55, 1.23, 0.15);
-    part(rig, arm, 0.6, 0.7, 0.6, 0, -0.2, 0, m.gunmetal);
-    part(rig, arm, 0.58, 0.6, 1.2, 0, -0.45, 0.45, m.carbon);
-    part(rig, arm, 0.66, 0.2, 0.9, 0, -0.1, 0.5, m.gunmetal);
-    for (const bx of [-0.13, 0.13]) {
-      part(rig, arm, 0.16, 0.16, 0.5, bx, -0.5, 1.2, m.gunmetal);
-    }
-    part(rig, arm, 0.34, 0.34, 0.1, 0, -0.45, 1.42, m.core);
-    for (const z of [0.2, 0.4, 0.6]) {
-      part(rig, arm, 0.7, 0.06, 0.08, 0, -0.78, z, m.carbon);
-    }
-    part(rig, arm, 0.06, 0.1, 0.9, side * 0.3, -0.45, 0.45, m.core, { noHit: true });
+    const arm = piv(rig, torso, `arm${s}`, side * 1.58, 1.24, 0.08);
+    part(rig, arm, 0.58, 0.62, 0.58, 0, -0.2, 0, m.gunmetal);
+    part(rig, arm, 0.64, 0.42, 0.48, side * 0.04, -0.18, 0, m.carbon);
+    part(rig, arm, 0.66, 0.12, 0.64, 0, -0.44, 0, m.trim);
 
-    const wing = piv(rig, torso, `wing${s}`, side * 0.72, 1.55, -0.72);
-    wing.rotation.z = side * -0.35;
+    const elbow = piv(rig, arm, `elbow${s}`, 0, -0.44, 0.12);
+    part(rig, elbow, 0.62, 0.58, 1.18, 0, -0.04, 0.48, m.carbon);
+    part(rig, elbow, 0.7, 0.18, 0.94, 0, 0.26, 0.44, m.gunmetal);
+    part(rig, elbow, 0.68, 0.14, 0.22, 0, 0.28, 0.06, m.trim);
+    for (let c = 0; c < 4; c++) {
+      const cz = 0.2 + c * 0.22;
+      part(rig, elbow, 0.66, 0.24, 0.09, 0, -0.02, cz, m.core, { noHit: true });
+      part(rig, elbow, 0.68, 0.08, 0.08, 0, -0.35, cz, m.gunmetal);
+    }
+    for (const bx of [-0.14, 0.14]) {
+      part(rig, elbow, 0.18, 0.18, 0.48, bx, -0.06, 1.18, m.gunmetal);
+      part(rig, elbow, 0.22, 0.22, 0.08, bx, -0.06, 1.34, carbonDeep);
+    }
+    part(rig, elbow, 0.42, 0.24, 0.1, 0, -0.06, 1.38, m.core);
+
+    const wing = piv(rig, torso, `wing${s}`, side * 0.76, 1.58, -0.76);
+    wing.rotation.z = side * -0.36;
     setRest(wing);
-    part(rig, wing, 0.14, 1.2, 0.5, side * 0.1, 0.5, 0, m.gunmetal);
-    part(rig, wing, 0.1, 0.9, 0.36, side * 0.28, 0.35, -0.05, m.carbon);
-    part(rig, wing, 0.04, 1.0, 0.06, side * 0.18, 0.5, 0.26, m.core, { noHit: true });
-    part(rig, wing, 0.3, 0.2, 0.3, side * 0.12, -0.12, -0.05, m.gunmetal);
-    part(rig, wing, 0.2, 0.06, 0.2, side * 0.12, -0.25, -0.05, m.core, { noHit: true });
+    part(rig, wing, 0.16, 1.28, 0.52, side * 0.1, 0.54, 0, m.gunmetal);
+    part(rig, wing, 0.12, 0.96, 0.38, side * 0.28, 0.38, -0.05, m.carbon);
+    part(rig, wing, 0.18, 0.14, 0.56, side * 0.1, 1.16, 0, m.trim);
+    part(rig, wing, 0.05, 1.06, 0.08, side * 0.18, 0.54, 0.28, m.core, { noHit: true });
+    part(rig, wing, 0.32, 0.22, 0.32, side * 0.12, -0.12, -0.05, m.gunmetal);
+    part(rig, wing, 0.22, 0.07, 0.22, side * 0.12, -0.26, -0.05, m.core, { noHit: true });
   }
 
   rig.meta.coreMats.push(m.core);
-  attachContact(rig, 2.0, opts.accentHex, 0.62);
+  attachContact(rig, 2.15, opts.accentHex, 0.65);
 }
 
 function buildPhaseBlinker(rig, m) {
@@ -1058,187 +1178,454 @@ export function buildEnemyRig(type, mats, opts = {}) {
 }
 
 // ---------------------------------------------------------------------------
-// FIRST-PERSON WEAPON RIGS
+// FIRST-PERSON WEAPON RIGS (High-Detail Micro-Voxel Assemblies)
 // ---------------------------------------------------------------------------
 
-function buildGloveHand(rig, m, parent) {
+function buildGloveHand(rig, m, parent, mode = 'RIFLE') {
   const hand = piv(rig, parent, 'hand', 0, 0, 0);
-  const forearm = piv(rig, hand, 'forearm', -0.115, -0.175, -0.03);
-  forearm.rotation.set(0.42, 0.28, -0.32);
+
+  if (mode === 'REVOLVER') {
+    // Primary right dark-armored exo-forearm & gauntlet gripping the handcannon handle
+    const forearm = piv(rig, hand, 'forearm', 0.048, -0.215, 0.285);
+    forearm.rotation.set(0.62, -0.15, 0.12);
+    setRest(forearm);
+    part(rig, forearm, 0.088, 0.084, 0.165, 0, 0, 0.09, m.carbonDark);
+    part(rig, forearm, 0.094, 0.064, 0.13, 0, 0.008, 0.08, m.carbon);
+    part(rig, forearm, 0.076, 0.022, 0.125, 0, 0.048, 0.08, m.gunmetal);
+    part(rig, forearm, 0.018, 0.01, 0.096, 0, 0.061, 0.08, m.core);
+    part(rig, forearm, 0.092, 0.088, 0.038, 0, 0.002, -0.005, m.steelDark);
+    part(rig, forearm, 0.096, 0.018, 0.024, 0, 0.048, -0.005, m.trim);
+    part(rig, forearm, 0.082, 0.074, 0.082, -0.004, 0.004, -0.062, m.glove);
+    part(rig, forearm, 0.074, 0.02, 0.056, -0.004, 0.044, -0.06, m.gunmetal);
+
+    // Right gauntlet fingers & trigger finger wrapped around revolver grip
+    part(rig, hand, 0.016, 0.015, 0.048, 0.022, -0.066, 0.076, m.glove, { rx: 0.18, ry: -0.22 });
+    part(rig, hand, 0.014, 0.013, 0.026, 0.008, -0.068, 0.054, m.steelDark, { ry: -0.45 });
+    for (let f = 0; f < 3; f++) {
+      const fy = -0.086 - f * 0.022;
+      const fz = 0.106 + f * 0.012;
+      part(rig, hand, 0.074, 0.018, 0.026, 0.002, fy, fz, m.glove, { rx: 0.28 });
+      part(rig, hand, 0.022, 0.016, 0.022, 0.038, fy + 0.002, fz + 0.012, m.steelDark, { rx: 0.28 });
+    }
+    part(rig, hand, 0.022, 0.044, 0.032, -0.038, -0.068, 0.136, m.glove, { rz: -0.28 });
+
+    // Left armored support hand cupping the lower revolver frame
+    part(rig, hand, 0.056, 0.028, 0.082, -0.034, -0.146, 0.145, m.carbonDark, { rz: 0.22 });
+    part(rig, hand, 0.048, 0.016, 0.064, -0.042, -0.132, 0.145, m.gunmetal, { rz: 0.22 });
+    for (let s = 0; s < 3; s++) {
+      part(rig, hand, 0.058, 0.016, 0.02, -0.012, -0.094 - s * 0.02, 0.098 + s * 0.012, m.steelDark, {
+        rx: 0.26,
+      });
+    }
+    part(rig, hand, 0.02, 0.046, 0.034, -0.044, -0.052, 0.086, m.glove, { rx: -0.25, rz: -0.2 });
+    return hand;
+  }
+
+  // Long-gun Left Dark-Armored Support Forearm & Exo-Gauntlet cradling forward shroud/pump
+  const isScatter = mode === 'SCATTER';
+  const gripZ = isScatter ? -0.255 : -0.21;
+  const forearm = piv(rig, hand, 'forearm', -0.122, -0.176, -0.025);
+  forearm.rotation.set(0.43, 0.29, -0.33);
   setRest(forearm);
-  part(rig, forearm, 0.088, 0.086, 0.16, 0, 0, 0.12, m.carbon);
-  part(rig, forearm, 0.094, 0.026, 0.12, 0, 0.05, 0.1, m.gunmetal);
-  part(rig, forearm, 0.02, 0.01, 0.1, 0, 0.066, 0.1, m.core);
-  part(rig, forearm, 0.078, 0.076, 0.11, 0, 0, 0.0, m.skin);
-  part(rig, forearm, 0.084, 0.08, 0.095, 0.01, 0.01, -0.09, m.glove);
-  part(rig, forearm, 0.088, 0.02, 0.04, 0.01, 0.052, -0.12, m.gunmetal);
-  part(rig, hand, 0.032, 0.058, 0.048, -0.064, -0.025, -0.19, m.skin);
-  part(rig, hand, 0.075, 0.034, 0.088, -0.015, -0.058, -0.21, m.glove);
-  part(rig, hand, 0.034, 0.026, 0.078, 0.032, -0.054, -0.21, m.skin);
-  part(rig, hand, 0.016, 0.03, 0.08, 0.052, -0.05, -0.21, m.gunmetal);
+
+  part(rig, forearm, 0.09, 0.086, 0.17, 0, 0, 0.125, m.carbonDark);
+  part(rig, forearm, 0.096, 0.062, 0.135, 0, 0.006, 0.115, m.carbon);
+  part(rig, forearm, 0.078, 0.024, 0.13, 0, 0.05, 0.11, m.gunmetal);
+  part(rig, forearm, 0.018, 0.011, 0.104, 0, 0.064, 0.11, m.core);
+  part(rig, forearm, 0.094, 0.086, 0.04, 0.004, 0.004, 0.02, m.steelDark);
+  part(rig, forearm, 0.098, 0.018, 0.024, 0.004, 0.05, 0.02, m.trim);
+  part(rig, forearm, 0.086, 0.078, 0.098, 0.01, 0.008, -0.052, m.glove);
+  part(rig, forearm, 0.076, 0.022, 0.068, 0.01, 0.05, -0.056, m.carbon);
+  part(rig, forearm, 0.082, 0.018, 0.032, 0.012, 0.054, -0.098, m.gunmetal);
+
+  // Left support armored thumb & 4 staggered fingers wrapping forward handguard
+  part(rig, hand, 0.026, 0.054, 0.042, -0.066, -0.024, gripZ + 0.018, m.glove, { rz: -0.22 });
+  part(rig, hand, 0.022, 0.024, 0.032, -0.062, 0.006, gripZ + 0.006, m.steelDark, { rz: -0.35 });
+  part(rig, hand, 0.082, 0.028, 0.094, -0.014, -0.062, gripZ, m.carbonDark);
+  for (let f = 0; f < 4; f++) {
+    const fz = gripZ + 0.033 - f * 0.022;
+    part(rig, hand, 0.036, 0.02, 0.018, 0.032, -0.056, fz, m.glove);
+    part(rig, hand, 0.018, 0.032, 0.017, 0.052, -0.044, fz, m.steelDark);
+  }
+
+  // Right Dark-Armored Firing Gauntlet gripping rear pistol grip + index finger on trigger
+  const rGripZ = isScatter ? 0.138 : 0.118;
+  part(rig, hand, 0.076, 0.076, 0.068, 0.014, -0.108, rGripZ + 0.018, m.carbonDark, { rx: 0.22 });
+  part(rig, hand, 0.02, 0.068, 0.058, 0.046, -0.104, rGripZ + 0.016, m.gunmetal, { rx: 0.22 });
+  part(rig, hand, 0.016, 0.015, 0.048, 0.026, -0.088, rGripZ - 0.042, m.glove, { ry: -0.24 });
+  part(rig, hand, 0.014, 0.014, 0.024, 0.01, -0.09, rGripZ - 0.062, m.steelDark, { ry: -0.48 });
+  for (let f = 0; f < 3; f++) {
+    const fy = -0.102 - f * 0.022;
+    const fz = rGripZ - 0.022 + f * 0.007;
+    part(rig, hand, 0.068, 0.018, 0.022, 0.002, fy, fz, m.glove, { rx: 0.22 });
+  }
   return hand;
 }
 
-function buildHoloSight(rig, m, parent, x, y, z, width = 0.066) {
+function buildHoloSight(rig, m, parent, x, y, z, width = 0.072, style = 'RIFLE') {
   const sight = piv(rig, parent, 'sight', x, y, z);
-  part(rig, sight, width - 0.006, 0.014, 0.07, 0, 0, 0, m.carbon);
-  for (const side of [-1, 1]) {
-    part(rig, sight, 0.01, 0.05, 0.012, side * (width * 0.5 - 0.005), 0.03, -0.02, m.gunmetal);
+  const halfW = width * 0.5;
+
+  // Picatinny rail-clamp mount, locking cross-bolts & emitter deck
+  part(rig, sight, width - 0.004, 0.014, 0.082, 0, 0, 0, m.carbonDark);
+  part(rig, sight, width + 0.004, 0.008, 0.056, 0, 0.006, -0.004, m.carbon);
+  part(rig, sight, 0.008, 0.01, 0.062, halfW + 0.003, 0.002, -0.004, m.trim);
+  for (const bz of [-0.022, 0.018]) {
+    part(rig, sight, width + 0.01, 0.008, 0.009, 0, 0.0, bz, m.gunmetal);
   }
-  part(rig, sight, width, 0.01, 0.012, 0, 0.056, -0.02, m.gunmetal);
-  part(rig, sight, width - 0.02, 0.04, 0.003, 0, 0.032, -0.02, m.holo, { keep: true });
-  part(rig, sight, 0.006, 0.006, 0.004, 0, 0.032, -0.023, m.sight, { keep: true });
-  part(rig, sight, 0.03, 0.02, 0.02, 0, 0.012, 0.03, m.gunmetal);
+  // Projector hood & glowing emitter slit
+  part(rig, sight, width * 0.58, 0.016, 0.028, 0, 0.012, 0.024, m.steelDark, { rx: -0.18 });
+  part(rig, sight, width * 0.34, 0.005, 0.01, 0, 0.016, 0.006, m.core);
+
+  // Chamfered protective side pillars & top armored hood arch
+  for (const side of [-1, 1]) {
+    part(rig, sight, 0.009, 0.044, 0.036, side * (halfW - 0.004), 0.028, -0.016, m.gunmetal);
+    part(rig, sight, 0.006, 0.036, 0.026, side * (halfW + 0.002), 0.026, -0.016, m.carbonDark);
+    part(rig, sight, 0.012, 0.016, 0.034, side * (halfW - 0.009), 0.052, -0.016, m.carbon, {
+      rz: side * 0.62,
+    });
+  }
+  part(rig, sight, width - 0.01, 0.009, 0.038, 0, 0.059, -0.016, m.gunmetal);
+  part(rig, sight, width * 0.56, 0.006, 0.028, 0, 0.065, -0.016, m.trim);
+
+  // Translucent holographic sight glass window
+  const lensW = width - 0.018;
+  const lensH = 0.042;
+  const lensY = 0.033;
+  const lensZ = -0.018;
+  part(rig, sight, lensW, lensH, 0.0024, 0, lensY, lensZ, m.holo, { keep: true });
+
+  // Crisp projected glowing reticle suspended on the holographic lens plane
+  const retZ = lensZ - 0.0022;
+  part(rig, sight, 0.0042, 0.0042, 0.0026, 0, lensY, retZ, m.sight, { keep: true });
+
+  if (style === 'SCATTER') {
+    // Wide breacher spread ring brackets + center dot
+    const rx = lensW * 0.27;
+    const ry = 0.011;
+    for (const sx of [-1, 1]) {
+      part(rig, sight, 0.0026, 0.011, 0.0024, sx * rx, lensY, retZ, m.sight, { keep: true });
+      for (const sy of [-1, 1]) {
+        part(rig, sight, 0.007, 0.0024, 0.0024, sx * (rx - 0.003), lensY + sy * ry, retZ, m.core, {
+          keep: true,
+        });
+      }
+    }
+  } else if (style === 'REVOLVER') {
+    // Precision rail-chevron & horizontal stadia ticks
+    for (const sx of [-1, 1]) {
+      part(rig, sight, 0.0075, 0.0022, 0.0024, sx * 0.011, lensY, retZ, m.core, { keep: true });
+      part(rig, sight, 0.0065, 0.0022, 0.0024, sx * 0.0038, lensY - 0.0075, retZ, m.sight, {
+        keep: true,
+        rz: sx * -0.68,
+      });
+    }
+  } else {
+    // Tactical assault crosshair ticks + outer rangefinder bars
+    for (const sx of [-1, 1]) {
+      part(rig, sight, 0.008, 0.0022, 0.0024, sx * 0.0105, lensY, retZ, m.sight, { keep: true });
+      part(rig, sight, 0.0022, 0.013, 0.0024, sx * (lensW * 0.36), lensY, retZ, m.core, { keep: true });
+    }
+    for (const sy of [-1, 1]) {
+      part(rig, sight, 0.0022, 0.0065, 0.0024, 0, lensY + sy * 0.0095, retZ, m.sight, { keep: true });
+    }
+  }
+
   return sight;
 }
 
 function buildPulseRifle(rig, m) {
   const body = piv(rig, rig.root, 'body', 0, 0, 0);
-  part(rig, body, 0.104, 0.112, 0.26, 0, 0.012, 0.03, m.carbon);
-  part(rig, body, 0.088, 0.095, 0.16, 0, -0.008, 0.2, m.carbon);
-  part(rig, body, 0.07, 0.12, 0.04, 0, -0.01, 0.29, m.gunmetal);
-  part(rig, body, 0.116, 0.052, 0.28, 0, -0.044, 0.02, m.gunmetal);
-  part(rig, body, 0.044, 0.024, 0.22, 0, 0.068, 0.03, m.core);
-  for (let i = 0; i < 5; i++) {
-    part(rig, body, 0.1, 0.018, 0.022, 0, 0.074, -0.07 + i * 0.05, m.gunmetal);
-  }
+
+  // Upper & lower chamfered dark-carbon receiver + skeletal tactical buttstock
+  part(rig, body, 0.102, 0.098, 0.265, 0, 0.016, 0.032, m.carbon);
+  part(rig, body, 0.112, 0.048, 0.282, 0, -0.042, 0.022, m.gunmetal);
+  part(rig, body, 0.096, 0.036, 0.115, 0, -0.056, -0.048, m.carbonDark); // Flared magwell skirt
+  part(rig, body, 0.088, 0.086, 0.155, 0, 0.002, 0.205, m.carbon);
+  part(rig, body, 0.078, 0.026, 0.135, 0, 0.052, 0.205, m.carbonDark); // Cheek riser
+  part(rig, body, 0.046, 0.024, 0.145, 0, -0.054, 0.215, m.steelDark, { rx: 0.14 }); // Lower stock strut
+  part(rig, body, 0.076, 0.128, 0.034, 0, -0.008, 0.295, m.carbonDark);
+  part(rig, body, 0.068, 0.118, 0.014, 0, -0.008, 0.316, m.gunmetal);
+
+  // 45-degree longitudinal receiver chamfer bevels & side vents
   for (const side of [-1, 1]) {
+    part(rig, body, 0.022, 0.022, 0.255, side * 0.048, 0.062, 0.032, m.carbonDark, { rz: 0.785 });
+    part(rig, body, 0.008, 0.036, 0.13, side * 0.057, -0.02, 0.125, m.trim);
+    part(rig, body, 0.012, 0.012, 0.012, side * 0.057, -0.042, -0.02, m.gunmetal);
+    part(rig, body, 0.012, 0.012, 0.012, side * 0.057, -0.042, 0.07, m.gunmetal);
     for (let g = 0; g < 3; g++) {
-      part(rig, body, 0.012, 0.026, 0.02, side * 0.053, 0.016, g * 0.038, m.core);
+      const gz = -0.038 + g * 0.038;
+      part(rig, body, 0.012, 0.026, 0.02, side * 0.052, 0.018, gz, m.core);
+      part(rig, body, 0.015, 0.032, 0.008, side * 0.053, 0.018, gz + 0.017, m.steelDark);
     }
-    part(rig, body, 0.008, 0.04, 0.12, side * 0.057, -0.02, 0.13, m.trim);
   }
-  part(rig, body, 0.02, 0.012, 0.07, 0, -0.1, 0.06, m.gunmetal);
-  part(rig, body, 0.064, 0.135, 0.076, 0, -0.115, 0.12, m.glove, { rx: 0.22 });
-  part(rig, body, 0.068, 0.06, 0.02, 0, -0.1, 0.16, m.gunmetal, { rx: 0.22 });
 
-  buildHoloSight(rig, m, body, 0, 0.088, 0.1);
+  // Brushed metallic Picatinny top rail spine + 8 staggered rail teeth + glowing plasma bus
+  part(rig, body, 0.046, 0.018, 0.255, 0, 0.071, 0.03, m.core);
+  part(rig, body, 0.062, 0.012, 0.268, 0, 0.079, 0.03, m.steelDark);
+  for (let i = 0; i < 8; i++) {
+    part(rig, body, 0.074, 0.01, 0.018, 0, 0.087, -0.086 + i * 0.033, m.gunmetal);
+  }
 
+  // Reciprocating bolt carrier & right-side charging handle
+  const bolt = piv(rig, body, 'bolt', 0, 0.024, 0.035);
+  part(rig, bolt, 0.014, 0.028, 0.078, 0.049, 0, 0, m.gunmetal);
+  part(rig, bolt, 0.028, 0.014, 0.018, 0.062, 0.004, -0.024, m.steelDark);
+
+  // Trigger guard, curved match trigger & ribbed ergonomic dark-carbon pistol grip
+  part(rig, body, 0.02, 0.01, 0.074, 0, -0.098, 0.058, m.gunmetal);
+  part(rig, body, 0.02, 0.038, 0.01, 0, -0.082, 0.024, m.gunmetal, { rx: -0.25 });
+  part(rig, body, 0.01, 0.028, 0.012, 0, -0.078, 0.064, m.trim, { rx: 0.32 });
+  part(rig, body, 0.062, 0.138, 0.074, 0, -0.116, 0.118, m.glove, { rx: 0.22 });
+  part(rig, body, 0.066, 0.056, 0.018, 0, -0.102, 0.156, m.gunmetal, { rx: 0.22 });
+  part(rig, body, 0.068, 0.016, 0.082, 0, -0.18, 0.134, m.carbonDark, { rx: 0.22 });
+
+  buildHoloSight(rig, m, body, 0, 0.092, 0.086, 0.072, 'RIFLE');
+
+  // Chamfered Dark-Carbon Barrel Shroud & Recessed Glowing Elemental Cooling Coils
   const shroud = piv(rig, rig.root, 'shroud', 0, 0, 0);
-  part(rig, shroud, 0.108, 0.104, 0.26, 0, 0.01, -0.22, m.gunmetal);
-  part(rig, shroud, 0.092, 0.088, 0.16, 0, 0.012, -0.41, m.carbon);
-  part(rig, shroud, 0.118, 0.024, 0.045, 0, 0.056, -0.13, m.trim);
-  part(rig, shroud, 0.118, 0.024, 0.045, 0, -0.036, -0.28, m.trim);
+  part(rig, shroud, 0.078, 0.076, 0.34, 0, 0.014, -0.265, m.carbonDark); // Deep recessed coil core bay
+  part(rig, shroud, 0.108, 0.026, 0.35, 0, 0.058, -0.265, m.carbon); // Upper chamfered hood
+  part(rig, shroud, 0.104, 0.028, 0.34, 0, -0.034, -0.26, m.carbon); // Lower handguard tray
+  part(rig, shroud, 0.094, 0.086, 0.075, 0, 0.014, -0.455, m.carbonDark); // Front nose block
+  part(rig, shroud, 0.118, 0.028, 0.038, 0, 0.056, -0.118, m.trim); // Rear rarity collar
+  part(rig, shroud, 0.112, 0.024, 0.034, 0, -0.036, -0.405, m.trim); // Front rarity collar
+
+  // 4 octagonal 45-degree chamfer edge strips + forward brushed-gunmetal Picatinny rail
   for (const side of [-1, 1]) {
-    part(rig, shroud, 0.014, 0.038, 0.19, side * 0.054, 0.014, -0.21, m.core);
-    for (let r = 0; r < 4; r++) {
-      part(rig, shroud, 0.02, 0.052, 0.018, side * 0.055, 0.014, -0.14 - r * 0.046, m.carbon);
-    }
+    part(rig, shroud, 0.022, 0.022, 0.345, side * 0.049, 0.055, -0.265, m.gunmetal, { rz: 0.785 });
+    part(rig, shroud, 0.02, 0.02, 0.33, side * 0.047, -0.028, -0.26, m.steelDark, { rz: 0.785 });
   }
-  part(rig, shroud, 0.042, 0.042, 0.13, 0, 0.024, -0.52, m.gunmetal);
-  part(rig, shroud, 0.06, 0.052, 0.04, 0, 0.024, -0.585, m.carbon);
-  part(rig, shroud, 0.064, 0.01, 0.012, 0, 0.024, -0.585, m.core);
-  part(rig, shroud, 0.036, 0.032, 0.1, 0, -0.02, -0.5, m.carbon);
-  part(rig, shroud, 0.026, 0.032, 0.03, 0, 0.072, -0.43, m.carbon);
-  part(rig, shroud, 0.014, 0.018, 0.016, 0, 0.085, -0.43, m.sight);
+  part(rig, shroud, 0.056, 0.01, 0.29, 0, 0.076, -0.26, m.steelDark);
+  for (let t = 0; t < 6; t++) {
+    part(rig, shroud, 0.068, 0.009, 0.018, 0, 0.083, -0.14 - t * 0.046, m.gunmetal);
+  }
 
-  const mag = piv(rig, rig.root, 'mag', 0, -0.115, -0.05);
-  part(rig, mag, 0.062, 0.135, 0.078, 0, 0, 0, m.carbon);
-  part(rig, mag, 0.068, 0.075, 0.024, 0, -0.01, -0.01, m.core);
-  part(rig, mag, 0.07, 0.02, 0.086, 0, -0.075, 0, m.gunmetal);
+  // 6 Staggered Recessed Elemental Cooling Coils & dark-carbon fin dividers
+  for (let c = 0; c < 6; c++) {
+    const cz = -0.145 - c * 0.046;
+    part(rig, shroud, 0.098, 0.042, 0.022, 0, 0.014, cz, m.core);
+    part(rig, shroud, 0.11, 0.054, 0.014, 0, 0.014, cz - 0.023, m.carbon);
+  }
+  // Underbarrel rail & angled handstop
+  part(rig, shroud, 0.044, 0.012, 0.22, 0, -0.052, -0.24, m.gunmetal);
+  part(rig, shroud, 0.038, 0.028, 0.032, 0, -0.066, -0.33, m.carbonDark, { rx: -0.35 });
 
-  buildGloveHand(rig, m, rig.root);
-  rig.meta.muzzle = new THREE.Vector3(0, 0.024, -0.61);
+  // Heavy fluted bull barrel, 3-port slotted muzzle brake & front tritium post
+  part(rig, shroud, 0.044, 0.044, 0.14, 0, 0.022, -0.53, m.gunmetal);
+  part(rig, shroud, 0.034, 0.032, 0.11, 0, -0.022, -0.51, m.steelDark);
+  part(rig, shroud, 0.062, 0.056, 0.058, 0, 0.022, -0.595, m.carbonDark);
+  for (const bz of [-0.578, -0.606]) {
+    part(rig, shroud, 0.068, 0.06, 0.012, 0, 0.022, bz, m.gunmetal);
+  }
+  part(rig, shroud, 0.068, 0.012, 0.036, 0, 0.022, -0.594, m.core);
+  part(rig, shroud, 0.024, 0.024, 0.012, 0, 0.022, -0.625, m.core);
+  part(rig, shroud, 0.026, 0.028, 0.028, 0, 0.076, -0.455, m.carbonDark);
+  part(rig, shroud, 0.01, 0.018, 0.012, 0, 0.094, -0.458, m.sight);
+
+  // Detachable angled pulse cell magazine
+  const mag = piv(rig, rig.root, 'mag', 0, -0.118, -0.052);
+  mag.rotation.x = -0.1;
+  setRest(mag);
+  part(rig, mag, 0.062, 0.142, 0.078, 0, 0, 0, m.carbon);
+  part(rig, mag, 0.066, 0.12, 0.024, 0, 0.004, 0.022, m.carbonDark);
+  part(rig, mag, 0.068, 0.088, 0.018, 0, -0.006, -0.012, m.core);
+  for (const ry of [-0.036, 0, 0.036]) {
+    part(rig, mag, 0.07, 0.01, 0.082, 0, ry, 0, m.steelDark);
+  }
+  part(rig, mag, 0.074, 0.022, 0.09, 0, -0.078, -0.002, m.gunmetal);
+
+  buildGloveHand(rig, m, rig.root, 'RIFLE');
+  rig.meta.muzzle = new THREE.Vector3(0, 0.022, -0.63);
 }
 
 function buildArcScattergun(rig, m) {
   const body = piv(rig, rig.root, 'body', 0, 0, 0);
-  part(rig, body, 0.13, 0.12, 0.24, 0, 0.01, 0.04, m.carbon);
-  part(rig, body, 0.03, 0.03, 0.16, 0, 0.03, 0.22, m.gunmetal);
-  part(rig, body, 0.03, 0.03, 0.16, 0, -0.04, 0.22, m.gunmetal);
-  part(rig, body, 0.08, 0.12, 0.04, 0, -0.005, 0.31, m.carbon);
-  part(rig, body, 0.14, 0.05, 0.24, 0, -0.05, 0.03, m.gunmetal);
-  for (let i = 0; i < 6; i++) {
-    part(rig, body, 0.14, 0.03, 0.016, 0, 0.085, -0.05 + i * 0.03, m.gunmetal);
+
+  // Wide chunky breacher receiver, chamfered shoulders & dual hydraulic recoil-rod stock
+  part(rig, body, 0.138, 0.116, 0.248, 0, 0.012, 0.038, m.carbon);
+  part(rig, body, 0.148, 0.048, 0.252, 0, -0.048, 0.032, m.gunmetal);
+  part(rig, body, 0.124, 0.034, 0.095, 0, 0.058, 0.195, m.carbonDark);
+  for (const sy of [0.028, -0.038]) {
+    part(rig, body, 0.034, 0.028, 0.165, 0, sy, 0.228, m.gunmetal);
   }
-  part(rig, body, 0.06, 0.02, 0.18, 0, 0.074, 0.03, m.core);
   for (const side of [-1, 1]) {
+    part(rig, body, 0.026, 0.026, 0.242, side * 0.064, 0.064, 0.038, m.carbonDark, { rz: 0.785 });
+    part(rig, body, 0.016, 0.024, 0.15, side * 0.034, 0.028, 0.225, m.steelDark);
     for (let i = 0; i < 4; i++) {
-      part(rig, body, 0.016, 0.03, 0.02, side * 0.072, -0.012, 0.07 + i * 0.032, m.trim);
+      part(rig, body, 0.018, 0.03, 0.022, side * 0.076, -0.014, 0.058 + i * 0.034, m.trim);
     }
-    part(rig, body, 0.008, 0.05, 0.1, side * 0.068, 0.025, -0.02, m.core);
+    part(rig, body, 0.012, 0.046, 0.118, side * 0.072, 0.024, -0.022, m.core);
+    part(rig, body, 0.016, 0.052, 0.016, side * 0.073, 0.024, -0.022, m.carbonDark);
   }
-  part(rig, body, 0.02, 0.012, 0.07, 0, -0.1, 0.07, m.gunmetal);
-  part(rig, body, 0.07, 0.14, 0.08, 0, -0.12, 0.14, m.glove, { rx: 0.24 });
-  part(rig, body, 0.074, 0.06, 0.02, 0, -0.1, 0.18, m.gunmetal, { rx: 0.24 });
+  part(rig, body, 0.094, 0.134, 0.042, 0, -0.004, 0.314, m.carbonDark);
+  part(rig, body, 0.086, 0.122, 0.016, 0, -0.004, 0.338, m.gunmetal);
 
-  buildHoloSight(rig, m, body, 0, 0.098, 0.1, 0.086);
+  // Top vented heat-sink spine over recessed glowing plasma manifold
+  part(rig, body, 0.072, 0.022, 0.21, 0, 0.074, 0.032, m.core);
+  for (let i = 0; i < 7; i++) {
+    part(rig, body, 0.128, 0.024, 0.016, 0, 0.084, -0.066 + i * 0.032, m.gunmetal);
+  }
 
+  // Trigger guard & heavy angled breacher grip
+  part(rig, body, 0.024, 0.01, 0.076, 0, -0.1, 0.07, m.gunmetal);
+  part(rig, body, 0.012, 0.03, 0.014, 0, -0.082, 0.074, m.trim, { rx: 0.3 });
+  part(rig, body, 0.072, 0.144, 0.08, 0, -0.12, 0.14, m.glove, { rx: 0.24 });
+  part(rig, body, 0.076, 0.062, 0.02, 0, -0.102, 0.18, m.gunmetal, { rx: 0.24 });
+  part(rig, body, 0.078, 0.018, 0.088, 0, -0.186, 0.158, m.carbonDark, { rx: 0.24 });
+
+  buildHoloSight(rig, m, body, 0, 0.098, 0.096, 0.092, 'SCATTER');
+
+  // Twin Heavy Scatter Barrels, Chamfered Heat-Shroud & Recessed Arc Cooling Coils
   const shroud = piv(rig, rig.root, 'shroud', 0, 0, 0);
-  for (const bx of [-0.028, 0.028]) {
-    part(rig, shroud, 0.046, 0.046, 0.3, bx, 0.02, -0.3, m.gunmetal);
-    part(rig, shroud, 0.03, 0.03, 0.01, bx, 0.02, -0.482, m.core);
+  for (const bx of [-0.032, 0.032]) {
+    part(rig, shroud, 0.048, 0.048, 0.36, bx, 0.022, -0.285, m.gunmetal);
+    part(rig, shroud, 0.03, 0.03, 0.014, bx, 0.022, -0.504, m.core);
   }
-  for (const z of [-0.2, -0.4]) {
-    part(rig, shroud, 0.118, 0.066, 0.03, 0, 0.02, z, m.trim);
-  }
-  part(rig, shroud, 0.13, 0.07, 0.04, 0, 0.02, -0.46, m.carbon);
-  for (const z of [-0.25, -0.31, -0.37]) {
-    part(rig, shroud, 0.11, 0.012, 0.02, 0, 0.052, z, m.core);
-    part(rig, shroud, 0.11, 0.012, 0.02, 0, -0.012, z, m.core);
-    part(rig, shroud, 0.012, 0.064, 0.02, -0.058, 0.02, z, m.core);
-    part(rig, shroud, 0.012, 0.064, 0.02, 0.058, 0.02, z, m.core);
-  }
-  part(rig, shroud, 0.03, 0.03, 0.04, 0, 0.066, -0.44, m.sight);
+  part(rig, shroud, 0.038, 0.038, 0.33, 0, -0.022, -0.265, m.steelDark); // Underbarrel pump guide tube
 
-  const pump = piv(rig, rig.root, 'pump', 0, -0.045, -0.27);
-  part(rig, pump, 0.1, 0.05, 0.14, 0, 0, 0, m.carbon);
-  for (const z of [-0.04, 0, 0.04]) {
-    part(rig, pump, 0.104, 0.012, 0.016, 0, -0.026, z, m.gunmetal);
+  // Perforated chamfered dark-carbon outer barrel shroud & Picatinny top ribs
+  part(rig, shroud, 0.128, 0.02, 0.33, 0, 0.062, -0.265, m.carbon);
+  part(rig, shroud, 0.096, 0.056, 0.31, 0, 0.022, -0.265, m.carbonDark);
+  for (const side of [-1, 1]) {
+    part(rig, shroud, 0.022, 0.022, 0.325, side * 0.061, 0.054, -0.265, m.steelDark, { rz: 0.785 });
+  }
+  for (let t = 0; t < 5; t++) {
+    part(rig, shroud, 0.078, 0.01, 0.018, 0, 0.075, -0.135 - t * 0.052, m.gunmetal);
+  }
+  for (const z of [-0.145, -0.415]) {
+    part(rig, shroud, 0.138, 0.072, 0.028, 0, 0.022, z, m.trim);
   }
 
-  const mag = piv(rig, rig.root, 'mag', 0, -0.1, -0.02);
-  part(rig, mag, 0.07, 0.09, 0.09, 0, 0, 0, m.carbon);
-  part(rig, mag, 0.074, 0.04, 0.05, 0, -0.005, 0, m.core);
-  part(rig, mag, 0.078, 0.016, 0.098, 0, -0.05, 0, m.gunmetal);
+  // 5 Recessed Glowing Elemental Arc Coils interleaved with dark-carbon cooling baffles
+  for (let c = 0; c < 5; c++) {
+    const cz = -0.185 - c * 0.048;
+    part(rig, shroud, 0.126, 0.054, 0.022, 0, 0.022, cz, m.core);
+    part(rig, shroud, 0.136, 0.064, 0.012, 0, 0.022, cz - 0.024, m.carbon);
+  }
 
-  buildGloveHand(rig, m, rig.root);
-  rig.meta.muzzle = new THREE.Vector3(0, 0.02, -0.5);
+  // Aggressive rectangular breacher muzzle crown with 4 stand-off breaching teeth
+  part(rig, shroud, 0.142, 0.078, 0.046, 0, 0.022, -0.475, m.carbonDark);
+  part(rig, shroud, 0.148, 0.02, 0.024, 0, 0.022, -0.485, m.gunmetal);
+  for (const sx of [-0.056, 0.056]) {
+    for (const sy of [-0.022, 0.064]) {
+      part(rig, shroud, 0.018, 0.016, 0.026, sx, sy, -0.506, m.gunmetal);
+    }
+  }
+  part(rig, shroud, 0.028, 0.024, 0.032, 0, 0.072, -0.465, m.carbon);
+  part(rig, shroud, 0.014, 0.014, 0.014, 0, 0.086, -0.47, m.sight);
+
+  // Ribbed dark-carbon sliding pump forend
+  const pump = piv(rig, rig.root, 'pump', 0, -0.046, -0.27);
+  part(rig, pump, 0.108, 0.052, 0.156, 0, 0, 0, m.carbonDark);
+  part(rig, pump, 0.116, 0.034, 0.142, 0, 0.004, 0, m.carbon);
+  for (const side of [-1, 1]) {
+    part(rig, pump, 0.008, 0.014, 0.132, side * 0.059, 0.014, 0, m.trim);
+  }
+  for (let r = 0; r < 5; r++) {
+    part(rig, pump, 0.114, 0.012, 0.015, 0, -0.027, -0.056 + r * 0.028, m.gunmetal);
+  }
+
+  // Under-receiver Arc Capacitor Drum/Box Cell
+  const mag = piv(rig, rig.root, 'mag', 0, -0.104, -0.022);
+  part(rig, mag, 0.082, 0.094, 0.094, 0, 0, 0, m.carbon);
+  part(rig, mag, 0.088, 0.022, 0.082, 0, 0.022, 0, m.carbonDark);
+  for (const cz of [-0.02, 0.02]) {
+    part(rig, mag, 0.088, 0.036, 0.02, 0, -0.008, cz, m.core);
+  }
+  part(rig, mag, 0.09, 0.018, 0.102, 0, -0.052, 0, m.gunmetal);
+
+  buildGloveHand(rig, m, rig.root, 'SCATTER');
+  rig.meta.muzzle = new THREE.Vector3(0, 0.022, -0.515);
 }
 
 function buildRailRevolver(rig, m) {
   const body = piv(rig, rig.root, 'body', 0, 0, 0);
-  part(rig, body, 0.07, 0.1, 0.16, 0, 0.02, 0.06, m.carbon);
-  part(rig, body, 0.06, 0.02, 0.22, 0, 0.078, 0.0, m.gunmetal);
-  part(rig, body, 0.064, 0.03, 0.06, 0, -0.035, -0.04, m.gunmetal);
-  part(rig, body, 0.02, 0.012, 0.06, 0, -0.08, 0.07, m.gunmetal);
-  part(rig, body, 0.06, 0.15, 0.07, 0, -0.1, 0.15, m.glove, { rx: 0.32 });
-  for (const side of [-1, 1]) {
-    part(rig, body, 0.008, 0.1, 0.05, side * 0.033, -0.095, 0.15, m.trim, { rx: 0.32 });
-    part(rig, body, 0.008, 0.03, 0.1, side * 0.037, 0.03, 0.06, m.core);
+
+  // Heavy handcannon receiver frame, top optic bridge, blast shield & contoured grip
+  part(rig, body, 0.074, 0.102, 0.165, 0, 0.02, 0.064, m.carbon);
+  part(rig, body, 0.078, 0.068, 0.034, 0, 0.022, 0.036, m.steelDark); // Cylinder recoil shield
+  part(rig, body, 0.058, 0.018, 0.245, 0, 0.079, -0.006, m.gunmetal); // Top strap bridge
+  for (let t = 0; t < 5; t++) {
+    part(rig, body, 0.064, 0.008, 0.016, 0, 0.09, -0.098 + t * 0.032, m.steelDark);
   }
-  part(rig, body, 0.05, 0.04, 0.02, 0, 0.0, 0.15, m.gunmetal);
+  part(rig, body, 0.068, 0.032, 0.115, 0, -0.036, -0.028, m.gunmetal); // Lower crane frame
+  part(rig, body, 0.052, 0.044, 0.024, 0, 0.004, 0.152, m.gunmetal);
 
-  const hammer = piv(rig, body, 'hammer', 0, 0.07, 0.15);
-  part(rig, hammer, 0.02, 0.04, 0.03, 0, 0.015, 0, m.gunmetal, { rx: -0.3 });
+  // Octagonal trigger guard, match trigger & contoured grip with rarity inlays
+  part(rig, body, 0.022, 0.01, 0.066, 0, -0.082, 0.068, m.gunmetal);
+  part(rig, body, 0.022, 0.036, 0.01, 0, -0.064, 0.038, m.gunmetal, { rx: -0.24 });
+  part(rig, body, 0.01, 0.028, 0.012, 0, -0.062, 0.068, m.trim, { rx: 0.34 });
+  part(rig, body, 0.062, 0.152, 0.072, 0, -0.104, 0.152, m.glove, { rx: 0.32 });
+  part(rig, body, 0.056, 0.142, 0.02, 0, -0.096, 0.184, m.carbonDark, { rx: 0.32 });
+  part(rig, body, 0.07, 0.018, 0.082, 0, -0.172, 0.176, m.gunmetal, { rx: 0.32 });
+  for (const side of [-1, 1]) {
+    part(rig, body, 0.009, 0.104, 0.048, side * 0.034, -0.098, 0.152, m.trim, { rx: 0.32 });
+    part(rig, body, 0.009, 0.028, 0.108, side * 0.039, 0.03, 0.064, m.core);
+    part(rig, body, 0.018, 0.018, 0.16, side * 0.034, 0.068, 0.062, m.carbonDark, { rz: 0.785 });
+  }
 
-  const cylinder = piv(rig, rig.root, 'cylinder', 0, 0.02, -0.02);
-  part(rig, cylinder, 0.08, 0.08, 0.09, 0, 0, 0, m.gunmetal);
+  // Articulated spurred rail-hammer
+  const hammer = piv(rig, body, 'hammer', 0, 0.07, 0.148);
+  part(rig, hammer, 0.022, 0.038, 0.028, 0, 0.014, 0, m.gunmetal, { rx: -0.28 });
+  part(rig, hammer, 0.018, 0.012, 0.026, 0, 0.032, 0.014, m.trim, { rx: -0.42 });
+  part(rig, hammer, 0.012, 0.01, 0.01, 0, 0.02, -0.014, m.core);
+
+  // 8-Sided Fluted 6-Chamber Revolving Capacitor Cylinder
+  const cylinder = piv(rig, rig.root, 'cylinder', 0, 0.022, -0.02);
+  part(rig, cylinder, 0.082, 0.082, 0.094, 0, 0, 0, m.gunmetal);
+  part(rig, cylinder, 0.08, 0.08, 0.09, 0, 0, 0, m.steelDark, { rz: 0.785 });
+  part(rig, cylinder, 0.064, 0.064, 0.102, 0, 0, 0, m.carbonDark);
+  part(rig, cylinder, 0.024, 0.024, 0.122, 0, 0, -0.01, m.gunmetal);
   for (let k = 0; k < 6; k++) {
     const a = (k / 6) * TAU;
-    part(rig, cylinder, 0.018, 0.018, 0.092, Math.cos(a) * 0.03, Math.sin(a) * 0.03, 0, m.core);
+    part(
+      rig,
+      cylinder,
+      0.019,
+      0.019,
+      0.098,
+      Math.cos(a) * 0.031,
+      Math.sin(a) * 0.031,
+      0,
+      m.core
+    );
   }
-  part(rig, cylinder, 0.03, 0.03, 0.1, 0, 0, 0, m.carbon);
 
+  // Twin Magnetic Accelerator Rails, Chamfered Cowling & Recessed Induction Coils
   const shroud = piv(rig, rig.root, 'shroud', 0, 0, 0);
   for (const side of [-1, 1]) {
-    part(rig, shroud, 0.016, 0.03, 0.44, side * 0.024, 0.03, -0.3, m.gunmetal);
+    part(rig, shroud, 0.018, 0.026, 0.455, side * 0.027, 0.042, -0.305, m.gunmetal);
+    part(rig, shroud, 0.016, 0.022, 0.445, side * 0.025, 0.01, -0.3, m.steelDark);
+    part(rig, shroud, 0.016, 0.016, 0.41, side * 0.036, 0.056, -0.295, m.carbonDark, { rz: 0.785 });
   }
-  part(rig, shroud, 0.012, 0.018, 0.42, 0, 0.03, -0.3, m.core);
-  part(rig, shroud, 0.05, 0.04, 0.36, 0, -0.005, -0.28, m.carbon);
-  for (const z of [-0.16, -0.26, -0.36, -0.46]) {
-    part(rig, shroud, 0.07, 0.075, 0.014, 0, 0.02, z, m.gunmetal);
-    part(rig, shroud, 0.074, 0.01, 0.016, 0, 0.06, z, m.trim);
-  }
-  part(rig, shroud, 0.07, 0.06, 0.04, 0, 0.02, -0.53, m.carbon);
-  part(rig, shroud, 0.03, 0.03, 0.01, 0, 0.03, -0.552, m.core);
-  part(rig, shroud, 0.014, 0.016, 0.016, 0, 0.072, -0.5, m.sight);
+  // Open glowing central magnetic plasma channel + dark-carbon lower counterweight pod
+  part(rig, shroud, 0.016, 0.022, 0.445, 0, 0.028, -0.305, m.core);
+  part(rig, shroud, 0.058, 0.038, 0.39, 0, -0.016, -0.285, m.carbon);
+  part(rig, shroud, 0.044, 0.022, 0.28, 0, -0.042, -0.265, m.carbonDark);
 
-  buildHoloSight(rig, m, body, 0, 0.096, -0.02, 0.058);
+  // 5 Staggered Recessed Elemental Cooling Coils & Brushed Yoke Clamps
+  for (let c = 0; c < 5; c++) {
+    const cz = -0.145 - c * 0.082;
+    part(rig, shroud, 0.068, 0.052, 0.022, 0, 0.026, cz, m.core);
+    part(rig, shroud, 0.078, 0.08, 0.015, 0, 0.02, cz - 0.028, m.gunmetal);
+    part(rig, shroud, 0.082, 0.012, 0.018, 0, 0.064, cz - 0.028, m.trim);
+  }
+
+  // Slotted 4-prong magnetic rail-crown muzzle & front tritium sight blade
+  part(rig, shroud, 0.076, 0.068, 0.042, 0, 0.024, -0.542, m.carbonDark);
+  for (const side of [-1, 1]) {
+    part(rig, shroud, 0.014, 0.056, 0.026, side * 0.026, 0.026, -0.568, m.gunmetal);
+  }
+  part(rig, shroud, 0.032, 0.032, 0.014, 0, 0.028, -0.566, m.core);
+  part(rig, shroud, 0.018, 0.02, 0.022, 0, 0.068, -0.53, m.carbon);
+  part(rig, shroud, 0.009, 0.016, 0.012, 0, 0.082, -0.532, m.sight);
+
+  buildHoloSight(rig, m, body, 0, 0.093, -0.018, 0.06, 'REVOLVER');
 
   rig.pivots.mag = cylinder;
-  buildGloveHand(rig, m, rig.root);
-  rig.meta.muzzle = new THREE.Vector3(0, 0.03, -0.56);
+  buildGloveHand(rig, m, rig.root, 'REVOLVER');
+  rig.meta.muzzle = new THREE.Vector3(0, 0.028, -0.575);
 }
 
 /**
@@ -1254,10 +1641,12 @@ export function buildWeaponRig(archetypeId = 'PULSE_RIFLE', mats = createViewmod
   rig.meta.isWeapon = true;
   const m = {
     carbon: mats.carbon,
+    carbonDark: mats.carbonDark || mats.glove || mats.carbon,
     gunmetal: mats.gunmetal,
+    steelDark: mats.steelDark || mats.gunmetal,
     trim: mats.trim,
     glove: mats.glove || mats.carbon,
-    skin: mats.skin || mats.carbon,
+    skin: mats.skin || mats.glove || mats.carbon,
     core: mats.core,
     sight: mats.sight || mats.core,
     holo: mats.holo || mats.core,
@@ -1276,6 +1665,7 @@ export function buildWeaponRig(archetypeId = 'PULSE_RIFLE', mats = createViewmod
     delete rig.pivots.forearm;
   }
   rig.meta.magRest = rig.pivots.mag ? rig.pivots.mag.position.clone() : null;
+  rig.meta.boltRestZ = rig.pivots.bolt ? rig.pivots.bolt.position.z : 0;
   rig.meta.coreMats.push(m.core);
   return finalizeRig(rig, { merge: opts.merge !== false });
 }
@@ -1825,10 +2215,18 @@ function animAegisOrb(rig, s, dt, time) {
   p.crystal.rotation.y = a.spin * 2.6;
   p.crystal.rotation.x = Math.sin(time * 1.7 + a.seed) * 0.2;
   p.shell.rotation.y = -a.spin * 0.9;
-  p.orbit.rotation.z = a.spin * 1.6;
+  p.orbit.rotation.z = a.spin * 1.75;
   p.orbit.rotation.y = Math.sin(time * 1.2 + a.seed) * 0.35;
+  if (p.orbitInner) {
+    p.orbitInner.rotation.z = -a.spin * 2.35;
+    p.orbitInner.rotation.x = rest(p.orbitInner).x + Math.sin(time * 1.6 + a.seed) * 0.28;
+  }
+  if (p.orbitVert) {
+    p.orbitVert.rotation.z = a.spin * 2.05;
+    p.orbitVert.rotation.y = Math.cos(time * 1.4 + a.seed) * 0.42;
+  }
   rig.root.rotation.x = -a.jolt;
-  pulseCores(rig, 1 + Math.sin(time * 4 + a.seed) * 0.12 + a.jolt * 2);
+  pulseCores(rig, 1 + Math.sin(time * 4.2 + a.seed) * 0.14 + a.jolt * 2);
 }
 
 function animHound(rig, s, dt, time) {
@@ -1916,18 +2314,41 @@ function animBoss(rig, s, dt, time) {
   p.torso.rotation.x = -a.jolt + a.slam * 0.16 - slamTele * 0.1;
   p.torso.rotation.y = Math.sin(ph) * 0.05 * w;
 
+  if (p.coreHeart) {
+    const heartPulse = 1 + Math.sin(time * 4.4 + a.seed) * 0.08 + slamTele * 0.16 + a.slam * 0.14;
+    p.coreHeart.scale.setScalar(heartPulse);
+    p.coreHeart.rotation.z = Math.sin(time * 1.8 + a.seed) * 0.25;
+  }
+  if (p.coreRing) {
+    a.spin += dt * (1.75 + slamTele * 4.2 + a.kick * 2.5);
+    p.coreRing.rotation.z = a.spin;
+  }
+  if (p.pauldronL && p.pauldronR) {
+    const flare = slamTele * 0.24 + Math.sin(time * 1.3 + a.seed) * 0.03 - a.slam * 0.1;
+    p.pauldronL.rotation.z = -flare;
+    p.pauldronR.rotation.z = flare;
+  }
+
   let armX;
   if (slamTele > 0) {
     armX = THREE.MathUtils.lerp(0, -1.55, slamTele);
   } else if (a.slam > 0) {
     armX = 0.42 * a.slam;
   } else {
-    armX = damp(p.armL.rotation.x, -a.kick * 0.2, 7, dt);
+    armX = damp(p.armL.rotation.x, -a.kick * 0.2 + Math.sin(ph + Math.PI) * 0.08 * w, 7, dt);
   }
   p.armL.rotation.x = armX;
   p.armR.rotation.x = armX;
   p.armL.rotation.z = -slamTele * 0.15;
   p.armR.rotation.z = slamTele * 0.15;
+
+  if (p.elbowL && p.elbowR) {
+    const elbowFlex = slamTele > 0 ? -0.34 * slamTele : a.slam > 0 ? 0.24 * a.slam : -a.kick * 0.28;
+    p.elbowL.rotation.x = elbowFlex;
+    p.elbowR.rotation.x = elbowFlex;
+    p.elbowL.position.z = 0.12 - a.kick * 0.14;
+    p.elbowR.position.z = 0.12 - a.kick * 0.14;
+  }
 
   p.wingL.rotation.z = rest(p.wingL).z + slamTele * 0.5 + Math.sin(time * 2 + a.seed) * 0.05;
   p.wingR.rotation.z = rest(p.wingR).z - slamTele * 0.5 - Math.sin(time * 2 + a.seed) * 0.05;
@@ -1941,7 +2362,8 @@ function animBoss(rig, s, dt, time) {
     c.userData.ring.material.opacity = c.userData.ring.material.userData.baseOpacity * (1 + slamTele * 1.6 + a.slam);
     c.scale.setScalar(1 + a.slam * 0.25);
   }
-  pulseCores(rig, 1 + slamTele * 0.7 + a.kick * 0.4 + a.slam * 0.6);
+  const heartBeat = 0.12 * Math.max(0, Math.sin(time * 4.4 + a.seed));
+  pulseCores(rig, 1 + heartBeat + slamTele * 0.75 + a.kick * 0.45 + a.slam * 0.6);
 }
 
 function animBlinker(rig, s, dt, time) {
@@ -1993,28 +2415,31 @@ function animWeapon(rig, s, dt) {
   const a = rig.anim;
   const p = rig.pivots;
   if (s.fireImpulse) {
-    a.heat = Math.min(1, a.heat + 0.12);
+    a.heat = Math.min(1, a.heat + 0.13);
     if (rig.kind === 'RAIL_REVOLVER') a.extra.cylTarget = (a.extra.cylTarget || 0) + TAU / 6;
   }
   a.heat = Math.max(0, a.heat - dt * 0.55);
   const reload = s.reload ?? -1;
   const arc = reload >= 0 ? Math.sin(clamp01(reload) * Math.PI) : 0;
 
-  if (p.shroud) p.shroud.position.z = a.kick * 0.022;
+  if (p.shroud) p.shroud.position.z = a.kick * 0.024;
+  if (p.bolt) {
+    p.bolt.position.z = (rig.meta.boltRestZ ?? 0.035) + Math.max(a.kick * 0.055, arc * 0.045);
+  }
   if (rig.meta.magRest && p.mag && rig.kind !== 'RAIL_REVOLVER') {
-    p.mag.position.y = rig.meta.magRest.y - arc * 0.08;
-    p.mag.rotation.x = arc * 0.25;
+    p.mag.position.y = rig.meta.magRest.y - arc * 0.085;
+    p.mag.rotation.x = (p.mag.userData.restRot ? p.mag.userData.restRot.x : 0) + arc * 0.26;
   }
   if (p.pump) {
-    p.pump.position.z = -0.27 + Math.max(a.kick, arc) * 0.06;
+    p.pump.position.z = -0.27 + Math.max(a.kick, arc) * 0.065;
   }
   if (p.cylinder) {
     a.extra.cyl = damp(a.extra.cyl || 0, a.extra.cylTarget || 0, 18, dt);
     p.cylinder.rotation.z = a.extra.cyl;
-    p.cylinder.position.x = -arc * 0.07;
-    p.cylinder.rotation.y = -arc * 0.6;
+    p.cylinder.position.x = -arc * 0.072;
+    p.cylinder.rotation.y = -arc * 0.62;
   }
-  if (p.hammer) p.hammer.rotation.x = -a.kick * 0.9;
+  if (p.hammer) p.hammer.rotation.x = -a.kick * 0.92;
   if (p.hand) {
     p.hand.position.y = -arc * 0.04;
     p.hand.rotation.x = arc * 0.3;
@@ -2022,10 +2447,10 @@ function animWeapon(rig, s, dt) {
   if (p.sight) {
     const holo = rig.mats && rig.mats.holo;
     if (holo && holo.userData.baseOpacity !== undefined) {
-      holo.opacity = holo.userData.baseOpacity * (0.85 + Math.random() * 0.15 * (1 - arc));
+      holo.opacity = holo.userData.baseOpacity * (0.88 + Math.random() * 0.12 * (1 - arc));
     }
   }
-  pulseCores(rig, 1 + a.heat * 0.9 + a.kick * 0.6);
+  pulseCores(rig, 1 + a.heat * 0.95 + a.kick * 0.65);
 }
 
 function animDummy(rig, s, dt, time) {
@@ -2155,15 +2580,23 @@ function animPlayerAvatar(rig, s, dt, time) {
   }
 
   const dashLean = isDashing ? -0.24 : 0;
+  const breathe = Math.sin(time * 2.1 + a.seed) * 0.012 * (1 - w);
   p.torso.rotation.x = damp(p.torso.rotation.x, dashLean - db * 0.48 + pitch * 0.18, 12, dt);
   p.torso.rotation.y = Math.sin(ph) * 0.05 * w * (1 - db);
+
+  if (p.pauldronL && p.pauldronR) {
+    const pLift = (isDashing ? 0.14 : 0) + Math.max(0, pitch) * 0.1 + breathe * 1.8;
+    p.pauldronL.rotation.z = pLift;
+    p.pauldronR.rotation.z = -pLift;
+  }
 
   p.head.rotation.x = damp(p.head.rotation.x, pitch * 0.68 + db * 0.25, 14, dt);
   p.head.rotation.y = Math.sin(time * 1.2 + a.seed) * 0.04 * (1 - w);
 
   const armAim = isDowned ? -0.45 : pitch * 0.82 + a.kick * 0.22;
   p.gunArms.rotation.x = damp(p.gunArms.rotation.x, armAim, 16, dt);
-  p.gunArms.position.z = a.kick * 0.06;
+  p.gunArms.position.y = 0.49 + breathe * 0.4;
+  p.gunArms.position.z = a.kick * 0.065;
 
   pulseCores(rig, isDashing ? 1.65 : isDowned ? 0.55 + Math.sin(time * 7) * 0.25 : 1.0 + a.kick * 0.45);
 }
@@ -2219,87 +2652,131 @@ const AVATAR_WEAPONS = ['PULSE_RIFLE', 'ARC_SCATTERGUN', 'RAIL_REVOLVER'];
 
 /**
  * Builds a detailed 3D cyber-voxel Breacher character model for remote co-op teammates:
- * - Articulated walking legs, armored torso + dorsal dash thrusters, glowing visor helmet,
- *   and held 3D voxel weapon (`PULSE_RIFLE` | `ARC_SCATTERGUN` | `RAIL_REVOLVER`) facing `-Z`.
+ * - Articulated walking legs, armored torso + 3-tier shoulder pauldrons + dorsal dash thrusters,
+ *   wraparound glowing visor helmet, and clean two-handed held 3D voxel weapon facing `-Z`.
  * - Includes floating overhead Nameplate + Shield/HP bar sprite and 3.0m 3D Downed/Revive ring.
  */
 export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE_RIFLE') {
   const carbon = createCarbonMaterial(0x1b2230);
-  const gunmetal = createGunmetalMaterial(0x637089);
-  const trim = createTrimMaterial(accentColor, 0.9, accentColor);
-  const visor = createCoreMaterial(accentColor, 2.05);
-  const core = createCoreMaterial(accentColor, 1.75);
+  const carbonDark = createCarbonMaterial(0x101520);
+  const gunmetal = createGunmetalMaterial(0x6b7994);
+  const trim = createTrimMaterial(accentColor, 0.95, accentColor);
+  const visor = createCoreMaterial(accentColor, 2.35);
+  const visorHotHex = new THREE.Color(accentColor).lerp(new THREE.Color(0xffffff), 0.52);
+  const visorHot = createCoreMaterial(visorHotHex, 2.55);
+  const core = createCoreMaterial(accentColor, 1.85);
   const glove = createCarbonMaterial(0x131720);
 
-  const mats = { carbon, gunmetal, trim, visor, core, glove };
+  const mats = { carbon, carbonDark, gunmetal, trim, visor, visorHot, core, glove };
   const rig = makeRig(RIG_KINDS.PLAYER_AVATAR, mats);
-  rig.ownedMaterials.push(carbon, gunmetal, trim, visor, core, glove);
+  rig.ownedMaterials.push(carbon, carbonDark, gunmetal, trim, visor, visorHot, core, glove);
 
-  // Pelvis & Articulated Armored Walking Legs (facing local -Z to match camera yaw)
+  // Pelvis, Tactical Utility Belt & Articulated Armored Walking Legs (facing local -Z)
   const hips = piv(rig, rig.root, 'hips', 0, 0.92, 0);
   part(rig, hips, 0.46, 0.18, 0.28, 0, 0, 0, carbon);
-  part(rig, hips, 0.24, 0.14, 0.31, 0, -0.02, 0, gunmetal);
+  part(rig, hips, 0.24, 0.15, 0.31, 0, -0.02, 0, gunmetal);
+  part(rig, hips, 0.14, 0.08, 0.04, 0, 0.02, -0.155, trim, { shadow: false });
+  for (const side of [-1, 1]) {
+    part(rig, hips, 0.08, 0.11, 0.14, side * 0.25, 0.02, -0.03, carbonDark);
+  }
 
   for (const side of [-1, 1]) {
     const tag = side < 0 ? 'L' : 'R';
     const hip = piv(rig, hips, `hip${tag}`, side * 0.16, -0.06, 0);
     part(rig, hip, 0.18, 0.42, 0.2, 0, -0.2, 0, gunmetal);
-    part(rig, hip, 0.2, 0.12, 0.22, 0, -0.38, -0.02, carbon);
-    part(rig, hip, 0.08, 0.08, 0.04, 0, -0.38, -0.13, trim, { shadow: false });
+    part(rig, hip, 0.05, 0.24, 0.14, side * 0.1, -0.18, 0, carbonDark);
+    part(rig, hip, 0.2, 0.13, 0.22, 0, -0.38, -0.02, carbon);
+    part(rig, hip, 0.1, 0.07, 0.04, 0, -0.38, -0.135, trim, { shadow: false });
 
     const knee = piv(rig, hip, `knee${tag}`, 0, -0.42, 0);
     part(rig, knee, 0.16, 0.38, 0.18, 0, -0.19, 0, carbon);
     part(rig, knee, 0.18, 0.22, 0.2, 0, -0.24, 0.01, gunmetal);
-    // Chunky Breacher Boot extending slightly toward -Z
-    part(rig, knee, 0.2, 0.12, 0.3, 0, -0.4, -0.04, glove);
-    part(rig, knee, 0.18, 0.04, 0.06, 0, -0.36, -0.19, trim, { shadow: false });
+    part(rig, knee, 0.12, 0.16, 0.04, 0, -0.2, -0.1, carbonDark);
+    // Chunky Breacher Combat Boot extending toward -Z
+    part(rig, knee, 0.2, 0.12, 0.31, 0, -0.4, -0.045, glove);
+    part(rig, knee, 0.18, 0.07, 0.12, 0, -0.39, -0.15, gunmetal);
+    part(rig, knee, 0.16, 0.036, 0.05, 0, -0.36, -0.205, trim, { shadow: false });
   }
 
-  // Armored Breacher Torso, Chest Reactor Core, Stepped Pauldrons & Dorsal Thruster Pack
+  // Armored Breacher Torso, Recessed Arc-Reactor Core, 3-Tier Pauldrons & Dorsal Jump Pack
   const torso = piv(rig, hips, 'torso', 0, 0.08, 0);
   part(rig, torso, 0.44, 0.22, 0.26, 0, 0.12, 0, carbon);
-  part(rig, torso, 0.56, 0.42, 0.34, 0, 0.42, 0, gunmetal);
-  part(rig, torso, 0.44, 0.26, 0.06, 0, 0.44, -0.18, carbon);
-  // Glowing front chest reactor cell & collar trim
-  part(rig, torso, 0.18, 0.14, 0.06, 0, 0.44, -0.2, core, { shadow: false });
-  part(rig, torso, 0.52, 0.06, 0.32, 0, 0.64, 0, trim);
-
-  // Dorsal Exo-Dash Jump Pack
-  part(rig, torso, 0.38, 0.38, 0.16, 0, 0.42, 0.22, carbon);
-  part(rig, torso, 0.32, 0.12, 0.18, 0, 0.54, 0.23, gunmetal);
+  part(rig, torso, 0.38, 0.16, 0.28, 0, 0.14, -0.01, carbonDark);
+  part(rig, torso, 0.56, 0.42, 0.34, 0, 0.43, 0, gunmetal);
+  part(rig, torso, 0.48, 0.3, 0.06, 0, 0.44, -0.17, carbonDark);
   for (const side of [-1, 1]) {
-    part(rig, torso, 0.1, 0.16, 0.1, side * 0.11, 0.24, 0.26, gunmetal);
-    part(rig, torso, 0.08, 0.06, 0.08, side * 0.11, 0.15, 0.26, core, { shadow: false });
-    // Stepped Shoulder Pauldrons
-    part(rig, torso, 0.22, 0.2, 0.32, side * 0.38, 0.54, 0, gunmetal);
-    part(rig, torso, 0.24, 0.05, 0.34, side * 0.38, 0.65, 0, trim, { shadow: false });
+    part(rig, torso, 0.15, 0.26, 0.06, side * 0.17, 0.45, -0.19, carbon, { ry: side * 0.16 });
+  }
+  // Recessed glowing chest arc-core & raised armored tactical collar gorget
+  part(rig, torso, 0.16, 0.14, 0.06, 0, 0.45, -0.195, core, { shadow: false });
+  part(rig, torso, 0.09, 0.08, 0.065, 0, 0.45, -0.205, visorHot, { shadow: false });
+  part(rig, torso, 0.52, 0.06, 0.32, 0, 0.65, 0, trim);
+  part(rig, torso, 0.36, 0.08, 0.28, 0, 0.69, 0.02, carbonDark);
+
+  // Dorsal Twin-Nozzle Exo-Dash Jump Pack
+  part(rig, torso, 0.4, 0.38, 0.16, 0, 0.43, 0.22, carbonDark);
+  part(rig, torso, 0.34, 0.14, 0.18, 0, 0.55, 0.23, gunmetal);
+  part(rig, torso, 0.06, 0.24, 0.05, 0, 0.44, 0.31, core, { shadow: false });
+  for (const side of [-1, 1]) {
+    part(rig, torso, 0.11, 0.18, 0.11, side * 0.12, 0.24, 0.26, gunmetal, { rx: 0.16 });
+    part(rig, torso, 0.08, 0.06, 0.08, side * 0.12, 0.14, 0.27, core, { shadow: false });
+
+    // Distinct 3-Tier Articulated Shoulder Pauldrons
+    const tag = side < 0 ? 'L' : 'R';
+    const pauldron = piv(rig, torso, `pauldron${tag}`, side * 0.38, 0.56, 0);
+    part(rig, pauldron, 0.22, 0.14, 0.32, 0, -0.06, 0, carbonDark, { rz: side * -0.14 });
+    part(rig, pauldron, 0.25, 0.17, 0.35, side * 0.02, 0.03, 0, gunmetal, { rz: side * -0.1 });
+    part(rig, pauldron, 0.27, 0.045, 0.37, side * 0.02, 0.125, 0, trim, {
+      rz: side * -0.1,
+      shadow: false,
+    });
+    part(rig, pauldron, 0.18, 0.04, 0.24, side * -0.02, 0.16, 0, carbon);
+    part(rig, pauldron, 0.16, 0.035, 0.04, side * 0.02, 0.02, -0.18, core, { shadow: false });
   }
 
-  // Tactical Breacher Helmet & Glowing Panoramic Visor (facing -Z)
-  const head = piv(rig, torso, 'head', 0, 0.72, 0);
-  part(rig, head, 0.18, 0.1, 0.18, 0, 0.04, 0, carbon);
-  part(rig, head, 0.34, 0.32, 0.36, 0, 0.22, 0, gunmetal);
-  part(rig, head, 0.36, 0.08, 0.38, 0, 0.36, 0, carbon);
-  // Glowing Panoramic Visor across -Z helmet face
-  part(rig, head, 0.28, 0.11, 0.05, 0, 0.22, -0.18, visor, { shadow: false });
+  // Tactical Breacher Helmet & High-Luminance Panoramic Wraparound Visor (facing -Z)
+  const head = piv(rig, torso, 'head', 0, 0.73, 0);
+  part(rig, head, 0.19, 0.11, 0.19, 0, 0.04, 0, carbonDark);
+  part(rig, head, 0.35, 0.32, 0.37, 0, 0.22, 0, gunmetal);
+  part(rig, head, 0.37, 0.07, 0.39, 0, 0.36, 0, carbon);
+  part(rig, head, 0.16, 0.05, 0.34, 0, 0.405, 0.01, carbonDark); // Crown ridge
+  part(rig, head, 0.34, 0.05, 0.1, 0, 0.3, -0.17, gunmetal, { rx: 0.22 }); // Brow visor hood
+  part(rig, head, 0.28, 0.09, 0.12, 0, 0.1, -0.15, carbonDark); // Armored mandible chin
+  // Recessed bezel + wraparound glowing panoramic visor + hot optic core scanbar
+  part(rig, head, 0.32, 0.14, 0.05, 0, 0.22, -0.165, carbonDark);
+  part(rig, head, 0.3, 0.11, 0.055, 0, 0.22, -0.182, visor, { shadow: false });
+  part(rig, head, 0.24, 0.042, 0.058, 0, 0.225, -0.19, visorHot, { shadow: false });
   for (const side of [-1, 1]) {
-    part(rig, head, 0.06, 0.14, 0.14, side * 0.19, 0.22, 0.02, carbon);
+    part(rig, head, 0.045, 0.095, 0.11, side * 0.162, 0.22, -0.125, visor, { shadow: false });
+    part(rig, head, 0.065, 0.15, 0.15, side * 0.195, 0.21, 0.03, carbon);
   }
+  part(rig, head, 0.14, 0.04, 0.04, 0, 0.24, 0.19, trim, { shadow: false });
   // Right-side comms whip antenna
-  part(rig, head, 0.03, 0.24, 0.03, 0.17, 0.46, 0.1, gunmetal, { shadow: false });
-  part(rig, head, 0.05, 0.05, 0.05, 0.17, 0.58, 0.1, core, { shadow: false });
+  part(rig, head, 0.028, 0.24, 0.028, 0.18, 0.46, 0.1, gunmetal, { shadow: false });
+  part(rig, head, 0.05, 0.05, 0.05, 0.18, 0.58, 0.1, core, { shadow: false });
 
-  // Dual Arms & Held 3D Weapon Mount (pitches cleanly with remote player's aimPitch)
-  const gunArms = piv(rig, torso, 'gunArms', 0, 0.48, 0);
-  // Right firing arm
-  part(rig, gunArms, 0.14, 0.28, 0.14, 0.34, -0.12, -0.04, carbon, { rx: 0.55 });
-  part(rig, gunArms, 0.13, 0.13, 0.26, 0.26, -0.18, -0.24, glove, { ry: 0.18 });
-  // Left support arm reaching across to barrel shroud
-  part(rig, gunArms, 0.14, 0.28, 0.14, -0.34, -0.12, -0.06, carbon, { rx: 0.65 });
-  part(rig, gunArms, 0.13, 0.13, 0.32, -0.14, -0.18, -0.34, glove, { ry: -0.38 });
+  // Articulated Two-Handed Weapon-Holding Posture (pitches cleanly with remote player's aimPitch)
+  const gunArms = piv(rig, torso, 'gunArms', 0, 0.49, 0);
+  // Right firing arm: shoulder -> elbow pad -> inward forearm -> gauntlet gripping pistol grip
+  part(rig, gunArms, 0.13, 0.25, 0.14, 0.32, -0.09, -0.02, carbon, { rx: 0.16, rz: -0.2 });
+  part(rig, gunArms, 0.14, 0.11, 0.14, 0.29, -0.2, -0.04, gunmetal);
+  part(rig, gunArms, 0.12, 0.12, 0.19, 0.225, -0.23, -0.095, carbonDark, { rx: -0.32, ry: 0.78 });
+  part(rig, gunArms, 0.125, 0.04, 0.15, 0.225, -0.19, -0.095, gunmetal, { rx: -0.32, ry: 0.78 });
+  part(rig, gunArms, 0.11, 0.11, 0.12, 0.15, -0.26, -0.16, glove);
+
+  // Left support arm: upper arm -> elbow pivot -> forearm dynamically meeting barrel shroud or pistol grip
+  part(rig, gunArms, 0.13, 0.13, 0.27, -0.295, -0.075, -0.09, carbon, { rx: 0.72, ry: -0.38 });
+  part(rig, gunArms, 0.14, 0.11, 0.14, -0.25, -0.17, -0.18, gunmetal);
+  const supportForearm = piv(rig, gunArms, 'supportForearm', -0.25, -0.17, -0.18);
+  supportForearm.rotation.order = 'YXZ';
+  part(rig, supportForearm, 0.12, 0.12, 0.4, 0, 0, -0.22, carbonDark);
+  part(rig, supportForearm, 0.126, 0.036, 0.32, 0, 0.048, -0.21, gunmetal);
+  part(rig, supportForearm, 0.03, 0.016, 0.22, 0, 0.066, -0.21, core, { shadow: false });
+  part(rig, supportForearm, 0.12, 0.1, 0.13, 0, 0.012, -0.46, glove);
+  part(rig, supportForearm, 0.124, 0.03, 0.08, 0, 0.052, -0.45, gunmetal);
 
   attachContact(rig, 0.72, accentColor, 0.52);
-  rig.meta.coreMats.push(core, visor);
+  rig.meta.coreMats.push(core, visor, visorHot);
   finalizeRig(rig);
 
   // Attach swappable 3rd-person weapon rigs onto gunArms
@@ -2307,8 +2784,8 @@ export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE
   weaponMats.core.color.set(accentColor);
   weaponMats.core.emissive.set(accentColor);
   const weaponMount = new THREE.Group();
-  weaponMount.position.set(0.18, -0.14, -0.38);
-  weaponMount.scale.setScalar(1.52);
+  weaponMount.position.set(0.15, -0.11, -0.34);
+  weaponMount.scale.setScalar(1.42);
   gunArms.add(weaponMount);
 
   const weaponRigs = {};
@@ -2320,7 +2797,7 @@ export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE
   }
 
   const muzzleTip = new THREE.Object3D();
-  muzzleTip.position.set(0, 0.025, -0.58);
+  muzzleTip.position.set(0, 0.025, -0.62);
   weaponMount.add(muzzleTip);
 
   // 3.0m Co-op Downed / Revive Floor Ring (hidden unless downed === true)
@@ -2383,6 +2860,21 @@ export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE
     currentWeaponId = resolved;
     for (const arch of AVATAR_WEAPONS) {
       weaponRigs[arch].root.visible = arch === resolved;
+    }
+    const activeWRig = weaponRigs[resolved];
+    if (activeWRig && activeWRig.meta.muzzle) {
+      muzzleTip.position.copy(activeWRig.meta.muzzle);
+    }
+    // Align left support hand onto forward rifle/scattergun shroud or two-handed revolver grip
+    if (resolved === 'RAIL_REVOLVER') {
+      supportForearm.rotation.set(-0.26, -1.52, 0);
+      supportForearm.scale.set(1, 1, 0.8);
+    } else if (resolved === 'ARC_SCATTERGUN') {
+      supportForearm.rotation.set(-0.04, -0.73, 0);
+      supportForearm.scale.set(1, 1, 1.14);
+    } else {
+      supportForearm.rotation.set(-0.02, -0.77, 0);
+      supportForearm.scale.set(1, 1, 1.1);
     }
   };
 
@@ -2478,6 +2970,9 @@ export function createPlayerAvatarRig(accentColor = '#00f2ff', weaponId = 'PULSE
           : stateOrDt || {};
       const dt = typeof stateOrDt === 'number' ? stateOrDt : dtOrElapsed;
       animateRig(rig, state, dt);
+      if (currentWeaponId && weaponRigs[currentWeaponId]) {
+        animateRig(weaponRigs[currentWeaponId], { fireImpulse: state.fireImpulse || 0 }, dt);
+      }
       const isDowned = Boolean(state.downed);
       reviveGroup.visible = isDowned;
       if (isDowned) {
