@@ -395,8 +395,10 @@ export class CombatController {
         ? '#d500f9'
         : this.weapon.rarity === 'RARE'
         ? '#38b6ff'
-        : '#8fa3bf';
-    this.matBronzeTrim.color.set(rarityTint);
+        : '#5d6a7c';
+    // Darkened albedo (rarity hue preserved via the low emissive tint) so bright floor channels &
+    // skylight reflections never bleach the collar trim into a pale-gray stripe.
+    this.matBronzeTrim.color.set(rarityTint).multiplyScalar(0.5);
     this.matBronzeTrim.emissive.set(rarityTint);
 
     // Dedicated rig per archetype (Pulse Rifle / Arc Scattergun / Rail Revolver)

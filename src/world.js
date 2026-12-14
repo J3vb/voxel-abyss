@@ -1,7 +1,8 @@
 /**
  * src/world.js
  * Monumental Vertical Atrium Architecture, Dark Stone/Gunmetal PBR Massing,
- * RoomEnvironment PMREM IBL (scene.environmentIntensity = 0.45), Soft Fresnel
+ * Contrast-Calibrated ACES Exposure (1.0), RoomEnvironment PMREM IBL (scene.environmentIntensity = 0.55),
+ * Tamed Bloom (threshold 0.94 / strength 0.32 / radius 0.35), Dark Smoky Biome FogExp2, Soft Fresnel
  * Volumetric God-Ray ShaderMaterial, and Pre-Warmed Frozen-Light Dungeon Sectors.
  *
  * Architectural Enforcements:
@@ -41,6 +42,9 @@ import {
   createFloorGrateTextures,
   createEmissiveTrimTextures,
   createMoltenLavaTextures,
+  createConduitVeinTextures,
+  createLightPanelTextures,
+  createRivetedIronBandTextures,
   createStarfieldSkylightTextures,
 } from './textures.js';
 import { buildNexusHub } from './hub.js';
@@ -60,68 +64,76 @@ const SURFACE_BUMP_SCALE = 0.034;
 const STONE_BUMP_SCALE = 0.052;
 const POOLED_MOTE_COUNT = 250;
 
-// Biome-matched FogExp2 atmospheric haze, strong HemisphereLight sky/floor-bounce colors,
-// and main skylight DirectionalLight calibration per biome
+// Contrast calibration (Lighting Calibration, Bloom Taming & Surface Crust Pass):
+// ACES exposure 1.0 keeps dark gunmetal & weathered walls rich instead of washing out to pale gray,
+// and the tamed bloom only catches true white-hot cores & thin energy cracks (never floors, fog or the gun).
+const SCENE_TONE_EXPOSURE = 1.0;
+const SCENE_ENV_INTENSITY = 0.55;
+const BLOOM_CALIBRATION = Object.freeze({ strength: 0.32, radius: 0.35, threshold: 0.94 });
+
+// Contrast-calibrated biome atmosphere: dark smoky FogExp2 (moody depth, never milky glowing haze),
+// moderate HemisphereLight sky/floor-bounce (0.75–0.90), and a 1.15–1.35 main skylight DirectionalLight
+// so weathered walls and dark gunmetal weapons keep deep, rich shadows at toneMappingExposure 1.0.
 const BIOME_ATMOS_PALETTE = Object.freeze({
   NEXUS_HUB: Object.freeze({
-    fogHex: '#122030',
-    fogDensity: 0.0098,
-    hemiSky: '#94ecff',
-    hemiGround: '#5e5038',
-    hemiIntensity: 1.48,
-    dirColor: '#eefaff',
-    dirIntensity: 1.98,
-    fillColor: '#6d98c4',
+    fogHex: '#0c1219',
+    fogDensity: 0.0115,
+    hemiSky: '#8fc6dc',
+    hemiGround: '#3a3426',
+    hemiIntensity: 0.86,
+    dirColor: '#eef6ff',
+    dirIntensity: 1.3,
+    fillColor: '#4f6f90',
     beamHex: '#9ee8ff',
-    beamOpacity: 0.17,
+    beamOpacity: 0.12,
   }),
   DATA_VAULT: Object.freeze({
-    fogHex: '#102438',
-    fogDensity: 0.0102,
-    hemiSky: '#8ed8ff',
-    hemiGround: '#396894',
-    hemiIntensity: 1.5,
-    dirColor: '#dff5ff',
-    dirIntensity: 2.04,
-    fillColor: '#5c93c9',
+    fogHex: '#0c131d',
+    fogDensity: 0.0122,
+    hemiSky: '#86bedc',
+    hemiGround: '#22405e',
+    hemiIntensity: 0.87,
+    dirColor: '#dceefc',
+    dirIntensity: 1.28,
+    fillColor: '#46709a',
     beamHex: '#80dcff',
-    beamOpacity: 0.19,
+    beamOpacity: 0.13,
   }),
   ALIEN_SANCTUM: Object.freeze({
-    fogHex: '#102a21',
-    fogDensity: 0.0105,
-    hemiSky: '#94ffe0',
-    hemiGround: '#357d5e',
-    hemiIntensity: 1.56,
-    dirColor: '#dbfff0',
-    dirIntensity: 2.14,
-    fillColor: '#52b08d',
+    fogHex: '#0a1511',
+    fogDensity: 0.0124,
+    hemiSky: '#8ad6bc',
+    hemiGround: '#1f4a38',
+    hemiIntensity: 0.88,
+    dirColor: '#dcf5e8',
+    dirIntensity: 1.35,
+    fillColor: '#3d8068',
     beamHex: '#7dffca',
-    beamOpacity: 0.25,
+    beamOpacity: 0.16,
   }),
   SLAG_FOUNDRY: Object.freeze({
-    fogHex: '#2a150b',
-    fogDensity: 0.0108,
-    hemiSky: '#ffbd7d',
-    hemiGround: '#d95816', // blazing molten-orange bounce lighting undersides of catwalks & girders!
-    hemiIntensity: 1.58,
-    dirColor: '#ffe1b5',
-    dirIntensity: 2.0,
-    fillColor: '#cc6e35',
-    beamHex: '#ffc582',
-    beamOpacity: 0.19,
+    fogHex: '#160d09',
+    fogDensity: 0.0128,
+    hemiSky: '#d6a27a',
+    hemiGround: '#7a3412', // smoky molten-orange bounce under catwalks & girders (no longer blown out)
+    hemiIntensity: 0.88,
+    dirColor: '#ffe2c0',
+    dirIntensity: 1.3,
+    fillColor: '#8a4f2c',
+    beamHex: '#ffb978',
+    beamOpacity: 0.12,
   }),
   REACTOR_CORE: Object.freeze({
-    fogHex: '#1d1130',
-    fogDensity: 0.0104,
-    hemiSky: '#e2b0ff',
-    hemiGround: '#8834c2',
-    hemiIntensity: 1.54,
-    dirColor: '#f6dfff',
-    dirIntensity: 2.05,
-    fillColor: '#9b63cf',
+    fogHex: '#120b1c',
+    fogDensity: 0.0124,
+    hemiSky: '#c3a2dc',
+    hemiGround: '#4c2070',
+    hemiIntensity: 0.86,
+    dirColor: '#f1e2fc',
+    dirIntensity: 1.25,
+    fillColor: '#6d4a94',
     beamHex: '#e39eff',
-    beamOpacity: 0.2,
+    beamOpacity: 0.13,
   }),
 });
 
@@ -428,7 +440,7 @@ export class VoxelWorld {
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.35;
+    this.renderer.toneMappingExposure = SCENE_TONE_EXPOSURE;
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
@@ -438,7 +450,7 @@ export class VoxelWorld {
     this.scene = new THREE.Scene();
     this._envTexture = this._buildDarkRoomEnvironment();
     this.scene.environment = this._envTexture;
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = SCENE_ENV_INTENSITY;
 
     this.camera = new THREE.PerspectiveCamera(
       76,
@@ -516,12 +528,12 @@ export class VoxelWorld {
       this.gtaoPass = null;
     }
 
-    // Rule-mandated HDR bloom sweet spot
+    // Tamed HDR bloom: high threshold so only true white-hot cores & thin energy cracks bloom
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(window.innerWidth, window.innerHeight),
-      0.36, // sweet-spot strength
-      0.38, // sweet-spot radius
-      0.92  // sweet-spot HDR threshold
+      BLOOM_CALIBRATION.strength,
+      BLOOM_CALIBRATION.radius,
+      BLOOM_CALIBRATION.threshold
     );
     this.composer.addPass(this.bloomPass);
 
@@ -538,13 +550,13 @@ export class VoxelWorld {
     this._biomeMotesMat = null;
     this._initPooledBiomeMotes(dpr);
 
-    // Persistent dynamic lights calibrated for vibrant, high-contrast vertical atriums:
-    // - Strong biome HemisphereLight (1.48–1.58) simulating skylight downlight & floor/lava bounce
-    // - Main skylight DirectionalLight (1.98–2.14) angled steeply down through the ceiling skylight wells
-    this.ambientLight = new THREE.AmbientLight(0x3a495e, 0.92);
-    this.hemiLight = new THREE.HemisphereLight(0x8ed8ff, 0x396894, 1.5);
+    // Persistent dynamic lights calibrated for readable, high-contrast vertical atriums with rich shadows:
+    // - Moderate biome HemisphereLight (0.75–0.90) simulating skylight downlight & floor/lava bounce
+    // - Main skylight DirectionalLight (1.15–1.35) angled steeply down through the ceiling skylight wells
+    this.ambientLight = new THREE.AmbientLight(0x3a495e, 0.36);
+    this.hemiLight = new THREE.HemisphereLight(0x86bedc, 0x22405e, 0.84);
     this._sunOffset = new THREE.Vector3(9, 44, 11);
-    this.dirLight = new THREE.DirectionalLight(0xe6f4ff, 2.02);
+    this.dirLight = new THREE.DirectionalLight(0xe6f4ff, 1.28);
     this.dirLight.position.copy(this._sunOffset);
     this.dirLight.castShadow = true;
     this.dirLight.shadow.mapSize.set(2048, 2048);
@@ -559,11 +571,11 @@ export class VoxelWorld {
     this.dirLight.shadow.normalBias = 0.026;
     this.dirLight.shadow.radius = 2.8;
 
-    this.fillDirLight = new THREE.DirectionalLight(0x6d98c4, 0.94);
+    this.fillDirLight = new THREE.DirectionalLight(0x6d98c4, 0.48);
     this.fillDirLight.position.set(-16, 22, -14);
     this.scene.add(this.fillDirLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x94c8fa, 0.96);
+    this.rimLight = new THREE.DirectionalLight(0x94c8fa, 0.5);
     this.rimLight.position.set(-6, 12, -30);
     this.scene.add(this.rimLight);
 
@@ -646,7 +658,7 @@ export class VoxelWorld {
 
   /**
    * Generates a balanced studio-atrium RoomEnvironment via THREE.PMREMGenerator for `scene.environment`
-   * (`scene.environmentIntensity = 0.85`) so brushed steel, jade masonry, bronze girders, titanium ribs,
+   * (`scene.environmentIntensity = 0.55`) so brushed steel, jade masonry, bronze girders, titanium ribs,
    * and weapon rigs catch crisp 3D ambient reflections everywhere without floor glare.
    */
   _buildDarkRoomEnvironment() {
@@ -675,7 +687,7 @@ export class VoxelWorld {
           obj.material.color.setHex(tint);
           obj.material.emissive.setHex(tint);
           if (typeof obj.material.emissiveIntensity === 'number') {
-            obj.material.emissiveIntensity = Math.min(obj.material.emissiveIntensity, 2.35);
+            obj.material.emissiveIntensity = Math.min(obj.material.emissiveIntensity, 1.6);
           }
         }
       }
@@ -1419,7 +1431,7 @@ export class VoxelWorld {
     }
 
     if (bId === 'SLAG_FOUNDRY') {
-      // Heavy Industrial Hydraulic Piston Pillar with hazard-striped base & reciprocating ram
+      // Heavy Industrial Hydraulic Piston Pillar with dark riveted iron base band & reciprocating ram
       this._addBox({ x: px, y: baseY + 0.32, z: pz, w: 3.4, h: 0.64, d: 3.4, material: mats.slateMat });
       this._addBox({
         x: px,
@@ -1428,7 +1440,7 @@ export class VoxelWorld {
         w: 2.95,
         h: 0.46,
         d: 2.95,
-        material: mats.hazardMat,
+        material: mats.ironBandMat,
       });
       // Solid collider core (heavy lower cylinder + upper housing + cage collider)
       this._addBox({
@@ -1487,7 +1499,7 @@ export class VoxelWorld {
       const glowGeom = new THREE.BoxGeometry(2.42, 0.34, 2.42);
       this._disposableGeometries.add(colGeom);
       this._disposableGeometries.add(glowGeom);
-      const colMesh = new THREE.Mesh(colGeom, mats.hazardMat);
+      const colMesh = new THREE.Mesh(colGeom, mats.ironBandMat);
       const glowMesh = new THREE.Mesh(glowGeom, mats.neonPureMat);
       glowMesh.position.y = -0.78;
       pistonGroup.add(colMesh);
@@ -2000,7 +2012,7 @@ export class VoxelWorld {
         w: 2.6,
         h: 0.95,
         d: 3.2,
-        material: mats.hazardMat,
+        material: mats.ironBandMat,
         collide: false,
         raycast: false,
         castShadow: false,
@@ -2154,7 +2166,7 @@ export class VoxelWorld {
       w: isXWall ? 1.25 : 2.9,
       h: 0.48,
       d: isXWall ? 2.9 : 1.25,
-      material: biomeId === 'SLAG_FOUNDRY' ? mats.hazardMat : mats.slateMat,
+      material: biomeId === 'SLAG_FOUNDRY' ? mats.ironBandMat : mats.slateMat,
       collide: true,
     });
 
@@ -2296,7 +2308,7 @@ export class VoxelWorld {
     }
 
     if (biomeId === 'SLAG_FOUNDRY') {
-      // Blazing White-Hot/Orange Smeltery Furnace Mouth + Iron Louvers & Hazard Curb
+      // Cooling-Crust Magma Furnace Mouth (glowing cracks, no solid white sheet) + Iron Louvers & Hazard Curb
       this._addBox({
         x: x - nx * 0.16,
         y: y + 2.2,
@@ -2304,7 +2316,7 @@ export class VoxelWorld {
         w: isXWall ? 0.18 : 1.75,
         h: 3.3,
         d: isXWall ? 1.75 : 0.18,
-        material: mats.hotCoreMat,
+        material: mats.furnaceMat,
         collide: false,
         raycast: false,
         castShadow: false,
@@ -3005,7 +3017,7 @@ export class VoxelWorld {
             w: 0.28,
             h: 0.12,
             d: pitHalfZ * 2,
-            material: mats.hazardMat,
+            material: mats.ironBandMat,
             collide: false,
             raycast: false,
           });
@@ -3097,20 +3109,27 @@ export class VoxelWorld {
 
     // 4. Biome-Specific Glowing Sunken Rivers / Plasma Channels / Cryo Buses / Crystal Trenches at Y = -3.5
     if (isFoundry) {
-      // Wide, blazing-bright sunken white-hot/orange lava rivers illuminating the whole foundry from below!
-      const lavaTex = this._trackTexturePair(createMoltenLavaTextures(5, 2));
-      const lavaMat = this._trackMaterial(
-        new THREE.MeshStandardMaterial({
-          map: lavaTex.map,
-          emissive: new THREE.Color(0xffffff),
-          emissiveMap: lavaTex.emissiveMap,
-          bumpMap: lavaTex.bumpMap,
-          bumpScale: SURFACE_BUMP_SCALE,
-          roughnessMap: lavaTex.roughnessMap,
-          roughness: 0.72,
-          emissiveIntensity: 2.05,
-        })
-      );
+      // Wide sunken magma rivers: ~70% dark basalt cooling crust (non-emissive) laced with ~30%
+      // jagged red-orange → yellow-orange glowing cracks (emissiveIntensity 1.1, never a solid white sheet).
+      // River top-face UVs: U across the river (X), V along its length (Z) → repeat (1, 3) keeps cells square.
+      const makeLavaMat = (tex) =>
+        this._trackMaterial(
+          new THREE.MeshStandardMaterial({
+            map: tex.map,
+            emissive: new THREE.Color(0xffffff),
+            emissiveMap: tex.emissiveMap,
+            bumpMap: tex.bumpMap,
+            bumpScale: 0.04,
+            roughnessMap: tex.roughnessMap,
+            roughness: 0.85,
+            metalness: 0.0,
+            emissiveIntensity: 1.1,
+          })
+        );
+      const lavaTex = this._trackTexturePair(createMoltenLavaTextures(1, 3));
+      const lavaMat = makeLavaMat(lavaTex);
+      const feederTex = this._trackTexturePair(createMoltenLavaTextures(6, 1));
+      const feederMat = makeLavaMat(feederTex);
 
       const riverCentersX = isBossChamber
         ? [cx - (pitHalfX - 2.5), cx + (pitHalfX - 2.5)]
@@ -3149,20 +3168,34 @@ export class VoxelWorld {
           w: pitHalfX * 2 - 1.2,
           h: 0.16,
           d: 3.4,
-          material: lavaMat,
+          material: feederMat,
           collide: false,
           raycast: false,
           castShadow: false,
         });
       }
 
+      // Slow viscous UV-scroll: rivers creep along their length (V), the feeder flows across (U)
+      const scrollPair = (tex, axis, amount) => {
+        for (const t of [tex.map, tex.emissiveMap, tex.bumpMap, tex.roughnessMap]) {
+          if (t) t.offset[axis] = (t.offset[axis] + amount) % 1;
+        }
+      };
       this._animatedCallbacks.push((dt) => {
-        lavaTex.map.offset.x += dt * 0.14;
-        lavaTex.emissiveMap.offset.x += dt * 0.14;
-        lavaTex.bumpMap.offset.x += dt * 0.14;
-        if (lavaTex.roughnessMap) lavaTex.roughnessMap.offset.x += dt * 0.14;
+        scrollPair(lavaTex, 'y', dt * 0.035);
+        scrollPair(feederTex, 'x', dt * 0.05);
       });
     } else {
+      // Gentle flow along the conduit veins (guarded so multiple pits never double-speed the scroll)
+      const veinTex = mats.channelVeinTex;
+      if (veinTex && veinTex.emissiveMap && !veinTex.emissiveMap.userData.flowAnimated) {
+        veinTex.emissiveMap.userData.flowAnimated = true;
+        this._animatedCallbacks.push((dt) => {
+          for (const t of [veinTex.map, veinTex.emissiveMap, veinTex.bumpMap, veinTex.roughnessMap]) {
+            if (t) t.offset.y = (t.offset.y + dt * 0.06) % 1;
+          }
+        });
+      }
       const trenchCentersX = isBossChamber
         ? [cx - (pitHalfX - 2.3), cx + (pitHalfX - 2.3)]
         : [cx - 6.0, cx + 6.0];
@@ -3188,7 +3221,8 @@ export class VoxelWorld {
           w: biome.id === 'REACTOR_CORE' ? 1.55 : 1.05,
           h: 0.16,
           d: channelLen - 0.5,
-          material: biome.id === 'REACTOR_CORE' ? mats.hotCoreMat : mats.neonPureMat,
+          // Dark housing + thin crisp emissive veins (data lines / jade veins / plasma filaments)
+          material: mats.channelVeinMat,
           collide: false,
           raycast: false,
           castShadow: false,
@@ -3620,7 +3654,7 @@ export class VoxelWorld {
         map: floorTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: floorTex.emissiveMap,
-        emissiveIntensity: isStoneBiome ? 0.85 : 0.0,
+        emissiveIntensity: isStoneBiome ? 0.45 : 0.0,
         bumpMap: floorTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: floorTex.roughnessMap,
@@ -3637,7 +3671,7 @@ export class VoxelWorld {
         map: platTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: platTex.emissiveMap,
-        emissiveIntensity: isStoneBiome ? 0.8 : 0.0,
+        emissiveIntensity: isStoneBiome ? 0.42 : 0.0,
         bumpMap: platTex.bumpMap,
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: platTex.roughnessMap,
@@ -3647,7 +3681,7 @@ export class VoxelWorld {
     );
 
     // 2. Biome-specific perimeter walls, pillars & structural masonry/titanium blocks
-    //    (emissiveIntensity <= 0.95 so walls/stone never bloom, while embedded micro-veins read crisply)
+    //    (emissiveIntensity <= 0.6 so walls/stone never bloom, while embedded micro-veins stay thin & crisp)
     const wallRough = isStoneBiome ? 0.86 : isHighMetalBiome ? 0.52 : 0.66;
     const wallMetal = isStoneBiome ? 0.14 : bId === 'REACTOR_CORE' ? 0.62 : bId === 'SLAG_FOUNDRY' ? 0.52 : 0.48;
 
@@ -3659,7 +3693,7 @@ export class VoxelWorld {
         map: perimeterWallTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: perimeterWallTex.emissiveMap,
-        emissiveIntensity: 0.9,
+        emissiveIntensity: 0.55,
         bumpMap: perimeterWallTex.bumpMap,
         bumpScale: STONE_BUMP_SCALE,
         roughnessMap: perimeterWallTex.roughnessMap,
@@ -3676,7 +3710,7 @@ export class VoxelWorld {
         map: pillarTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: pillarTex.emissiveMap,
-        emissiveIntensity: 0.92,
+        emissiveIntensity: 0.58,
         bumpMap: pillarTex.bumpMap,
         bumpScale: STONE_BUMP_SCALE,
         roughnessMap: pillarTex.roughnessMap,
@@ -3693,7 +3727,7 @@ export class VoxelWorld {
         map: obsidianTex.map,
         emissive: new THREE.Color(0xffffff),
         emissiveMap: obsidianTex.emissiveMap,
-        emissiveIntensity: isStoneBiome ? 0.95 : 0.0,
+        emissiveIntensity: isStoneBiome ? 0.6 : 0.0,
         bumpMap: obsidianTex.bumpMap,
         bumpScale: STONE_BUMP_SCALE,
         roughnessMap: obsidianTex.roughnessMap,
@@ -3716,7 +3750,8 @@ export class VoxelWorld {
       })
     );
 
-    // Industrial Black & Yellow Hazard Stripe Material (signature SLAG_FOUNDRY trim)
+    // Industrial Black & Yellow Hazard Stripe Material — reserved ONLY for low cover barricades
+    // and pit-edge curb bumpers (pillar rings, collars & upper walls use `ironBandMat` instead).
     const hazardTex = this._trackTexturePair(createHazardStripeTextures(4, 1));
     const hazardMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
@@ -3729,16 +3764,35 @@ export class VoxelWorld {
       })
     );
 
-    // Translucent Illuminated Glass / Holo Material (signature DATA_VAULT server monoliths & REACTOR sheaths)
+    // Dark Riveted Iron Band Material (soot-gradient banding for pillar rings, piston collars,
+    // crane blocks & bridge edges — non-emissive so it never adds glare)
+    const ironBaseHex = `#${new THREE.Color('#2e2420').lerp(new THREE.Color(biome.wallColor), 0.3).getHexString()}`;
+    const ironBandTex = this._trackTexturePair(createRivetedIronBandTextures(ironBaseHex, 4, 1));
+    const ironBandMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        map: ironBandTex.map,
+        bumpMap: ironBandTex.bumpMap,
+        bumpScale: 0.03,
+        roughnessMap: ironBandTex.roughnessMap,
+        roughness: 0.78,
+        metalness: 0.55,
+      })
+    );
+
+    // Translucent Louvered Light-Panel Glass (signature DATA_VAULT server monoliths & REACTOR sheaths):
+    // a dim diffuser with thin LED strips so panels read as textured fixtures, not white rectangles.
+    const lightPanelTex = this._trackTexturePair(createLightPanelTextures(biome.accentColor, 1, 4, bId));
     const holoGlassMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
-        color: accentColor,
-        emissive: accentColor,
-        emissiveIntensity: 1.45,
-        roughness: 0.18,
-        metalness: 0.15,
+        map: lightPanelTex.map,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: lightPanelTex.emissiveMap,
+        emissiveIntensity: 0.75,
+        roughnessMap: lightPanelTex.roughnessMap,
+        roughness: 0.28,
+        metalness: 0.2,
         transparent: true,
-        opacity: 0.54,
+        opacity: 0.46,
         depthWrite: false,
       })
     );
@@ -3748,7 +3802,7 @@ export class VoxelWorld {
       new THREE.MeshStandardMaterial({
         color: new THREE.Color('#d9ab4a'),
         emissive: new THREE.Color('#ffb800'),
-        emissiveIntensity: 0.42,
+        emissiveIntensity: 0.3,
         roughness: 0.34,
         metalness: 0.84,
       })
@@ -3767,7 +3821,7 @@ export class VoxelWorld {
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: trimLongTex.roughnessMap,
         roughness: 0.42,
-        emissiveIntensity: 1.0,
+        emissiveIntensity: 0.75,
         metalness: 0.76,
       })
     );
@@ -3784,7 +3838,7 @@ export class VoxelWorld {
         bumpScale: SURFACE_BUMP_SCALE,
         roughnessMap: trimShortTex.roughnessMap,
         roughness: 0.42,
-        emissiveIntensity: 1.02,
+        emissiveIntensity: 0.75,
         metalness: 0.76,
       })
     );
@@ -3793,7 +3847,7 @@ export class VoxelWorld {
       new THREE.MeshStandardMaterial({
         color: accentColor,
         emissive: accentColor,
-        emissiveIntensity: 1.4,
+        emissiveIntensity: 0.78,
         roughness: 0.3,
         metalness: 0.16,
       })
@@ -3803,18 +3857,18 @@ export class VoxelWorld {
       new THREE.MeshStandardMaterial({
         color: accentColor,
         emissive: accentColor,
-        emissiveIntensity: 1.9,
+        emissiveIntensity: 0.92,
         roughness: 0.24,
         metalness: 0.1,
       })
     );
 
-    const hotCoreColor = new THREE.Color(biome.accentColor).lerp(new THREE.Color('#ffffff'), 0.58);
+    const hotCoreColor = new THREE.Color(biome.accentColor).lerp(new THREE.Color('#ffffff'), 0.45);
     const hotCoreMat = this._trackMaterial(
       new THREE.MeshStandardMaterial({
         color: hotCoreColor,
         emissive: hotCoreColor,
-        emissiveIntensity: 2.25,
+        emissiveIntensity: 1.5,
         roughness: 0.18,
         metalness: 0.05,
       })
@@ -3832,9 +3886,41 @@ export class VoxelWorld {
         bumpMap: skylightTex.bumpMap,
         bumpScale: 0.024,
         roughnessMap: skylightTex.roughnessMap,
-        emissiveIntensity: bId === 'ALIEN_SANCTUM' ? 1.2 : 1.05,
+        emissiveIntensity: bId === 'ALIEN_SANCTUM' ? 0.8 : 0.7,
         roughness: 0.4,
         metalness: 0.45,
+      })
+    );
+
+    // Sunken conduit "dark housing + thin crisp veins" (V runs along the channel length)
+    const channelVeinTex = this._trackTexturePair(createConduitVeinTextures(biome.accentColor, 1, 4, bId));
+    const channelVeinMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        map: channelVeinTex.map,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: channelVeinTex.emissiveMap,
+        emissiveIntensity: 1.1,
+        bumpMap: channelVeinTex.bumpMap,
+        bumpScale: SURFACE_BUMP_SCALE,
+        roughnessMap: channelVeinTex.roughnessMap,
+        roughness: 0.6,
+        metalness: 0.42,
+      })
+    );
+
+    // Furnace-mouth / small magma inserts: cooling crust + glowing cracks (never a solid hot sheet)
+    const furnaceTex = this._trackTexturePair(createMoltenLavaTextures(1, 2));
+    const furnaceMat = this._trackMaterial(
+      new THREE.MeshStandardMaterial({
+        map: furnaceTex.map,
+        emissive: new THREE.Color(0xffffff),
+        emissiveMap: furnaceTex.emissiveMap,
+        emissiveIntensity: 1.1,
+        bumpMap: furnaceTex.bumpMap,
+        bumpScale: 0.04,
+        roughnessMap: furnaceTex.roughnessMap,
+        roughness: 0.85,
+        metalness: 0.0,
       })
     );
 
@@ -3849,6 +3935,7 @@ export class VoxelWorld {
       railingMat,
       alloyMat: railingMat,
       hazardMat,
+      ironBandMat,
       holoGlassMat,
       goldTrimMat,
       trimLongMat,
@@ -3857,35 +3944,40 @@ export class VoxelWorld {
       neonPureMat,
       hotCoreMat,
       skylightMat,
+      channelVeinMat,
+      furnaceMat,
+      channelVeinTex,
     };
   }
 
   _applyBiomeAtmosphere(biome, isDungeon = false) {
     const atmos = BIOME_ATMOS_PALETTE[biome.id] || BIOME_ATMOS_PALETTE.DATA_VAULT;
-    const fogColor = new THREE.Color(biome.fogColor || atmos.fogHex);
+    // Calibrated palette is the source of truth for the dark smoky fog & bounce tints;
+    // config.js BIOMES values are only a fallback for biomes without a palette entry.
+    const fogColor = new THREE.Color(atmos.fogHex || biome.fogColor);
     const lightColor = new THREE.Color(biome.lightColor);
-    const skyCol = new THREE.Color(biome.skyColor || atmos.hemiSky);
-    const groundBounceCol = new THREE.Color(biome.groundBounceColor || atmos.hemiGround);
+    const skyCol = new THREE.Color(atmos.hemiSky || biome.skyColor);
+    const groundBounceCol = new THREE.Color(atmos.hemiGround || biome.groundBounceColor);
 
     this.scene.background = fogColor;
     this.scene.fog = new THREE.FogExp2(fogColor, atmos.fogDensity);
-    this.scene.environmentIntensity = 0.85;
+    this.scene.environmentIntensity = SCENE_ENV_INTENSITY;
 
-    this.ambientLight.color.copy(groundBounceCol).lerp(new THREE.Color(0x52647c), 0.52);
-    this.ambientLight.intensity = 0.94;
+    this.ambientLight.color.copy(groundBounceCol).lerp(new THREE.Color(0x3c4658), 0.55);
+    this.ambientLight.intensity = 0.36;
 
     this.hemiLight.color.copy(skyCol);
     this.hemiLight.groundColor.copy(groundBounceCol);
-    this.hemiLight.intensity = atmos.hemiIntensity || 1.5;
+    this.hemiLight.intensity = atmos.hemiIntensity || 0.84;
 
     this.dirLight.color.set(atmos.dirColor || '#e8f5ff').lerp(lightColor, 0.25);
-    this.dirLight.intensity = atmos.dirIntensity || 2.02;
+    this.dirLight.intensity = atmos.dirIntensity || 1.28;
 
     this.fillDirLight.color.set(atmos.fillColor || atmos.hemiSky).lerp(groundBounceCol, 0.28);
-    this.fillDirLight.intensity = 0.96;
+    this.fillDirLight.intensity = 0.48;
 
     this.rimLight.color.setHex(0xa2ceff).lerp(lightColor, 0.45);
-    this.rimLight.intensity = isDungeon ? 1.02 : 0.9;
+    this.rimLight.intensity = isDungeon ? 0.52 : 0.46;
 
     this._configureBiomeMotes(biome, isDungeon);
   }
@@ -4116,9 +4208,9 @@ export class VoxelWorld {
 
     // Clear Observatory skylight & command-deck workstation fill lights
     const lightSpots = [
-      { x: 0, y: 18.0, z: -1.5, color: biome.lightColor, intensity: 5.4, dist: 54 },
-      { x: -10.5, y: 8.5, z: 4.5, color: '#ffd278', intensity: 3.2, dist: 32 },
-      { x: 10.5, y: 8.5, z: 4.5, color: biome.accentColor, intensity: 3.2, dist: 32 },
+      { x: 0, y: 18.0, z: -1.5, color: biome.lightColor, intensity: 3.3, dist: 54 },
+      { x: -10.5, y: 8.5, z: 4.5, color: '#ffd278', intensity: 2.0, dist: 32 },
+      { x: 10.5, y: 8.5, z: 4.5, color: biome.accentColor, intensity: 2.0, dist: 32 },
     ];
     for (const ls of lightSpots) {
       const pl = new THREE.PointLight(new THREE.Color(ls.color), ls.intensity, ls.dist, 1.35);
@@ -4539,64 +4631,64 @@ export class VoxelWorld {
 
       if (biome.id === 'SLAG_FOUNDRY') {
         // Blazing molten-orange lava river under-glow illuminating bridges, trusses & iron pillars from below
-        const plLava = new THREE.PointLight(new THREE.Color('#ff7718'), 7.8, 40, 1.3);
+        const plLava = new THREE.PointLight(new THREE.Color('#ff7718'), 4.6, 40, 1.3);
         plLava.position.set(rm.x - 4.5, rm.y - 0.7, rm.z);
         this.envGroup.add(plLava);
-        this._pointLights.push({ light: plLava, baseIntensity: 7.8 });
+        this._pointLights.push({ light: plLava, baseIntensity: 4.6 });
 
-        const plSky = new THREE.PointLight(new THREE.Color(atmos.beamHex), 4.6, 48, 1.32);
+        const plSky = new THREE.PointLight(new THREE.Color(atmos.beamHex), 2.8, 48, 1.32);
         plSky.position.set(rm.x, rm.y + 17.5, rm.z);
         this.envGroup.add(plSky);
-        this._pointLights.push({ light: plSky, baseIntensity: 4.6 });
+        this._pointLights.push({ light: plSky, baseIntensity: 2.8 });
       } else if (biome.id === 'REACTOR_CORE') {
         // Central floor-to-ceiling plasma column acting as the primary room light source!
         const coreZ = !rm.isBossChamber && rm.isFinal ? rm.z + 2.4 : rm.z;
-        const plCoreLow = new THREE.PointLight(new THREE.Color('#f066ff'), 7.6, 46, 1.3);
+        const plCoreLow = new THREE.PointLight(new THREE.Color('#f066ff'), 4.6, 46, 1.3);
         plCoreLow.position.set(rm.x, rm.y + (rm.isBossChamber ? 9.5 : 4.2), coreZ);
         this.envGroup.add(plCoreLow);
-        this._pointLights.push({ light: plCoreLow, baseIntensity: 7.6 });
+        this._pointLights.push({ light: plCoreLow, baseIntensity: 4.6 });
 
-        const plCoreHigh = new THREE.PointLight(new THREE.Color('#d875ff'), 5.8, 50, 1.32);
+        const plCoreHigh = new THREE.PointLight(new THREE.Color('#d875ff'), 3.5, 50, 1.32);
         plCoreHigh.position.set(rm.x, rm.y + 15.8, coreZ);
         this.envGroup.add(plCoreHigh);
-        this._pointLights.push({ light: plCoreHigh, baseIntensity: 5.8 });
+        this._pointLights.push({ light: plCoreHigh, baseIntensity: 3.5 });
       } else if (biome.id === 'ALIEN_SANCTUM') {
         // Open sunlit jade skylight pouring bright misty daylight-emerald down into the temple
-        const plSunWell = new THREE.PointLight(new THREE.Color('#96ffe0'), 6.4, 54, 1.28);
+        const plSunWell = new THREE.PointLight(new THREE.Color('#96ffe0'), 3.9, 54, 1.28);
         plSunWell.position.set(rm.x, rm.y + 17.0, rm.z);
         this.envGroup.add(plSunWell);
-        this._pointLights.push({ light: plSunWell, baseIntensity: 6.4 });
+        this._pointLights.push({ light: plSunWell, baseIntensity: 3.9 });
 
-        const plCrystal = new THREE.PointLight(new THREE.Color('#1aff9c'), 4.2, 28, 1.4);
+        const plCrystal = new THREE.PointLight(new THREE.Color('#1aff9c'), 2.5, 28, 1.4);
         plCrystal.position.set(rm.x, rm.y - 1.5, rm.z);
         this.envGroup.add(plCrystal);
-        this._pointLights.push({ light: plCrystal, baseIntensity: 4.2 });
+        this._pointLights.push({ light: plCrystal, baseIntensity: 2.5 });
       } else {
         // DATA_VAULT: Cool ice-blue overhead skylight grid + illuminated holo-server monolith fill
-        const plGrid = new THREE.PointLight(new THREE.Color('#92e4ff'), 5.6, 52, 1.3);
+        const plGrid = new THREE.PointLight(new THREE.Color('#92e4ff'), 3.4, 52, 1.3);
         plGrid.position.set(rm.x, rm.y + 17.5, rm.z);
         this.envGroup.add(plGrid);
-        this._pointLights.push({ light: plGrid, baseIntensity: 5.6 });
+        this._pointLights.push({ light: plGrid, baseIntensity: 3.4 });
 
-        const plHolo = new THREE.PointLight(new THREE.Color('#28ccff'), 4.2, 28, 1.4);
+        const plHolo = new THREE.PointLight(new THREE.Color('#28ccff'), 2.5, 28, 1.4);
         plHolo.position.set(rm.x, rm.y + 2.4, rm.z);
         this.envGroup.add(plHolo);
-        this._pointLights.push({ light: plHolo, baseIntensity: 4.2 });
+        this._pointLights.push({ light: plHolo, baseIntensity: 2.5 });
       }
 
       if (rm.isFinal) {
         const mezZ = rm.z - rm.d * 0.5 + 8.6;
-        const plMez = new THREE.PointLight(mats.accentColor, 3.8, 24, 1.4);
+        const plMez = new THREE.PointLight(mats.accentColor, 2.3, 24, 1.4);
         plMez.position.set(rm.x, rm.y + 6.4, mezZ);
         this.envGroup.add(plMez);
-        this._pointLights.push({ light: plMez, baseIntensity: 3.8 });
+        this._pointLights.push({ light: plMez, baseIntensity: 2.3 });
       }
     }
     if (alcove) {
-      const plAlc = new THREE.PointLight(new THREE.Color('#ffc436'), 4.2, 24, 1.4);
+      const plAlc = new THREE.PointLight(new THREE.Color('#ffc436'), 2.5, 24, 1.4);
       plAlc.position.set(alcove.x, alcove.y + 6.2, alcove.z);
       this.envGroup.add(plAlc);
-      this._pointLights.push({ light: plAlc, baseIntensity: 4.2 });
+      this._pointLights.push({ light: plAlc, baseIntensity: 2.5 });
     }
 
     // 9. Pre-allocated Room-Clear Lights + Hidden Forge/Exit Portals in the FINAL Chamber
@@ -5132,10 +5224,10 @@ export class VoxelWorld {
         new THREE.Color('#2c3645').lerp(new THREE.Color(biome.wallColor), 0.42).getHex()
       )
     );
-    const propGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.55));
-    const pulseRingGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.65));
+    const propGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.0));
+    const pulseRingGlowMat = this._trackMaterial(createCoreMaterial(biome.accentColor, 1.1));
     const beaconGlowMat = this._trackMaterial(
-      createCoreMaterial(biome.id === 'SLAG_FOUNDRY' ? '#ffb300' : '#ff3d57', 1.75)
+      createCoreMaterial(biome.id === 'SLAG_FOUNDRY' ? '#ffb300' : '#ff3d57', 1.2)
     );
 
     const buildStaticBatch = (key, bodyMat, glowMat, castShadow = true) => {
@@ -5212,7 +5304,7 @@ export class VoxelWorld {
       this.envGroup.add(ringGlow);
 
       const updateRings = (_dt, elapsed) => {
-        pulseRingGlowMat.emissiveIntensity = 1.35 + Math.sin(elapsed * 3.0) * 0.38;
+        pulseRingGlowMat.emissiveIntensity = 0.95 + Math.sin(elapsed * 3.0) * 0.28;
         for (let i = 0; i < n; i++) {
           const r = animatedRings[i];
           const baseScale = r.scale || 1.0;
@@ -5287,7 +5379,7 @@ export class VoxelWorld {
       this._animatedCallbacks.push((_dt, elapsed) => {
         const wave = Math.sin(elapsed * 5.2);
         const flicker = Math.sin(elapsed * 23.0) > 0.92 ? 0.35 : 1.0;
-        beaconGlowMat.emissiveIntensity = (1.25 + Math.max(0, wave) * 0.85) * flicker;
+        beaconGlowMat.emissiveIntensity = (0.85 + Math.max(0, wave) * 0.55) * flicker;
       });
     }
   }

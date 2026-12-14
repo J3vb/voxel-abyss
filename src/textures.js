@@ -8,11 +8,15 @@
  *   - `ALIEN_SANCTUM`: Carved weathered jade/moss-stone masonry (#283d35), stepped temple reliefs,
  *                      interlocking jade/bronze flagstones, and glowing emerald circuit-veins.
  *   - `SLAG_FOUNDRY`:  Oxidized rust-brown & weathered bronze iron plating (#422e25), bolted steel
- *                      girders, black-and-yellow hazard stripe trims, and blazing white-hot/orange magma.
+ *                      girders, dark riveted iron bands with soot gradients, sparing black-and-yellow
+ *                      hazard stripes (low barricades & pit bumpers only), and Voronoi "cooling crust +
+ *                      glowing crack" magma (70% dark basalt crust, 30% red-orange/yellow-orange cracks).
  *   - `REACTOR_CORE`:  Sleek gunmetal-silver & deep royal-violet titanium plating (#352d47),
  *                      ribbed containment walls, and intense magenta-violet plasma slits.
  *   - `NEXUS_HUB`:     Crisp obsidian-and-gold/cyan command deck plating (#2a3544) with warm gold
  *                      & cyan architectural inlays.
+ * Sunken conduits use "dark housing + thin crisp emissive veins" (`createConduitVeinTextures`) and wall
+ * fixtures use louvered light panels (`createLightPanelTextures`) so nothing glows as a solid sheet.
  */
 
 import * as THREE from 'three';
@@ -59,6 +63,111 @@ function hash2D(x, y, seed = 17) {
   n = (n ^ (n >>> 13)) | 0;
   n = Math.imul(n, 1274126177) | 0;
   return ((n ^ (n >>> 16)) >>> 0) & 255;
+}
+
+/**
+ * Tileable smooth value noise in [0, 1] with integer `period` lattice cells across `size` pixels.
+ */
+function tileableValueNoise(x, y, size, period, seed = 31) {
+  const fx = (x / size) * period;
+  const fy = (y / size) * period;
+  const x0 = Math.floor(fx);
+  const y0 = Math.floor(fy);
+  const tx = fx - x0;
+  const ty = fy - y0;
+  const sx = tx * tx * (3 - 2 * tx);
+  const sy = ty * ty * (3 - 2 * ty);
+  const wrap = (v) => ((v % period) + period) % period;
+  const v00 = hash2D(wrap(x0), wrap(y0), seed) / 255;
+  const v10 = hash2D(wrap(x0 + 1), wrap(y0), seed) / 255;
+  const v01 = hash2D(wrap(x0), wrap(y0 + 1), seed) / 255;
+  const v11 = hash2D(wrap(x0 + 1), wrap(y0 + 1), seed) / 255;
+  const a = v00 + (v10 - v00) * sx;
+  const b = v01 + (v11 - v01) * sx;
+  return a + (b - a) * sy;
+}
+
+/**
+ * Computes a seamlessly tiling Voronoi (cellular) field over a `width x height` pixel grid with
+ * `cellsX x cellsY` jittered feature points. Returns per-pixel nearest distance (`f1`), second
+ * nearest distance (`f2`), and owning cell id (`id`) so callers can carve crisp crack networks
+ * where `f2 - f1` is small (cell borders) while shading each plate interior independently.
+ */
+function computeTileableVoronoi(width, height, cellsX, cellsY, seed = 97) {
+  const csx = width / cellsX;
+  const csy = height / cellsY;
+  const jx = new Float32Array(cellsX * cellsY);
+  const jy = new Float32Array(cellsX * cellsY);
+  for (let j = 0; j < cellsY; j++) {
+    for (let i = 0; i < cellsX; i++) {
+      jx[j * cellsX + i] = 0.12 + (hash2D(i, j, seed) / 255) * 0.76;
+      jy[j * cellsX + i] = 0.12 + (hash2D(i, j, seed + 7) / 255) * 0.76;
+    }
+  }
+
+  const count = width * height;
+  const f1 = new Float32Array(count);
+  const f2 = new Float32Array(count);
+  const id = new Int32Array(count);
+
+  for (let y = 0; y < height; y++) {
+    const cy = Math.floor((y + 0.5) / csy);
+    for (let x = 0; x < width; x++) {
+      const cx = Math.floor((x + 0.5) / csx);
+      let d1 = Infinity;
+      let d2 = Infinity;
+      let best = 0;
+      for (let dj = -2; dj <= 2; dj++) {
+        for (let di = -2; di <= 2; di++) {
+          const vi = cx + di;
+          const vj = cy + dj;
+          const ni = ((vi % cellsX) + cellsX) % cellsX;
+          const nj = ((vj % cellsY) + cellsY) % cellsY;
+          const k = nj * cellsX + ni;
+          const px = (vi + jx[k]) * csx;
+          const py = (vj + jy[k]) * csy;
+          const dx = x + 0.5 - px;
+          const dy = y + 0.5 - py;
+          const dist = Math.sqrt(dx * dx + dy * dy);
+          if (dist < d1) {
+            d2 = d1;
+            d1 = dist;
+            best = k;
+          } else if (dist < d2) {
+            d2 = dist;
+          }
+        }
+      }
+      const idx = y * width + x;
+      f1[idx] = d1;
+      f2[idx] = d2;
+      id[idx] = best;
+    }
+  }
+  return { f1, f2, id };
+}
+
+/**
+ * Writes Float RGB(A) pixel buffers into canvases via ImageData (fast per-pixel procedural fills).
+ */
+function putPixelBuffer(ctx, width, height, rgbBuffer) {
+  const img = ctx.createImageData(width, height);
+  const data = img.data;
+  for (let i = 0, p = 0; i < width * height; i++, p += 3) {
+    data[i * 4] = Math.max(0, Math.min(255, Math.round(rgbBuffer[p])));
+    data[i * 4 + 1] = Math.max(0, Math.min(255, Math.round(rgbBuffer[p + 1])));
+    data[i * 4 + 2] = Math.max(0, Math.min(255, Math.round(rgbBuffer[p + 2])));
+    data[i * 4 + 3] = 255;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+function lerpRgb(a, b, t) {
+  return {
+    r: a.r + (b.r - a.r) * t,
+    g: a.g + (b.g - a.g) * t,
+    b: a.b + (b.b - a.b) * t,
+  };
 }
 
 function inferBiomeId(biomeId, hexHint = '', accentHint = '') {
@@ -502,7 +611,7 @@ export function createCyberWallTextures(
     ectx.fillRect(59, 53, 10, 2);
   } else if (resolvedBiome === 'SLAG_FOUNDRY') {
     // Heavy Molten Industry: oxidized rust-brown & weathered bronze iron plating (#422e25 .. #634536),
-    // bolted steel I-beam girders, heat-soot gradients, and black-and-yellow hazard stripe trims
+    // bolted steel I-beam girders, heat-soot gradients, and dark riveted iron baseboards with soot gradients
     const rustBase = mixHex('#422e25', wallHex || '#422e25', 0.55);
     const bronzePlate = mixHex('#5c4132', rustBase, 0.35);
     const ironDark = '#3a322e';
@@ -561,8 +670,25 @@ export function createCyberWallTextures(
       bctx.fillRect(bx, 59, 3, 3);
     }
 
-    // Industrial black-and-yellow hazard warning stripe baseboard band at y = 116..128
-    paintHazardStripeBand(ctx, bctx, rctx, 0, 116, size, 12);
+    // Dark riveted iron baseboard band at y = 116..128 with weathered heat-soot gradient creeping up the
+    // plates (hazard stripes are reserved for low cover barricades & pit-edge bumpers only)
+    const sootGrad = ctx.createLinearGradient(0, 84, 0, 116);
+    sootGrad.addColorStop(0, 'rgba(12, 8, 6, 0)');
+    sootGrad.addColorStop(1, 'rgba(12, 8, 6, 0.55)');
+    ctx.fillStyle = sootGrad;
+    ctx.fillRect(0, 84, size, 32);
+    drawBeveledMetalPanel(ctx, bctx, rctx, 0, 116, size, 12, '#2c231f', {
+      roughGray: 222,
+      seed: 97,
+      brushAxis: 'H',
+      rivets: false,
+    });
+    for (let bx = 6; bx < size; bx += 12) {
+      ctx.fillStyle = '#5a4c43';
+      ctx.fillRect(bx, 121, 2, 2);
+      bctx.fillStyle = grayStr(236);
+      bctx.fillRect(bx, 121, 2, 2);
+    }
   } else if (resolvedBiome === 'REACTOR_CORE') {
     // High-Energy Containment: sleek gunmetal-silver (#50566b) & deep royal-violet titanium plating (#352d47 .. #4c3f68),
     // horizontal/vertical ribbed containment walls, and intense magenta-violet plasma glow slits
@@ -1157,17 +1283,29 @@ export function createEmissiveTrimTextures(
   rctx.fillRect(0, height - 5, width, 5);
 
   const filamentHot = adjustHex(accentHex, 1.0, 48);
+  const accentRgb = hexToRgb(accentHex);
+  const diffuserDim = rgbStr(accentRgb.r * 0.3, accentRgb.g * 0.3, accentRgb.b * 0.3);
+  const diffuserEm = rgbStr(accentRgb.r * 0.36, accentRgb.g * 0.36, accentRgb.b * 0.36);
   const clampMetal = resolvedBiome === 'NEXUS_HUB' ? '#cfa349' : adjustHex(railMetal, 1.18, 6);
   for (let x = 0; x < width; x += 32) {
-    ctx.fillStyle = accentHex;
-    ctx.fillRect(x + 3, 5, 24, 6);
+    // Dark recessed fixture housing with a dim frosted diffuser and a thin 1-2px hot filament,
+    // crossed by louver bars so the light reads as a textured industrial fixture.
+    ctx.fillStyle = diffuserDim;
+    ctx.fillRect(x + 3, 6, 24, 4);
+    ectx.fillStyle = diffuserEm;
+    ectx.fillRect(x + 3, 6, 24, 4);
     ctx.fillStyle = filamentHot;
-    ctx.fillRect(x + 4, 7, 22, 2);
-
+    ctx.fillRect(x + 4, 7, 22, 1);
     ectx.fillStyle = accentHex;
-    ectx.fillRect(x + 3, 5, 24, 6);
-    ectx.fillStyle = filamentHot;
     ectx.fillRect(x + 4, 7, 22, 2);
+    ectx.fillStyle = filamentHot;
+    ectx.fillRect(x + 6, 7, 18, 1);
+    for (let lx = x + 5; lx < x + 27; lx += 4) {
+      ctx.fillStyle = channelDark;
+      ctx.fillRect(lx, 6, 1, 4);
+      ectx.fillStyle = '#000000';
+      ectx.fillRect(lx, 6, 1, 4);
+    }
 
     bctx.fillStyle = grayStr(132);
     bctx.fillRect(x + 3, 5, 24, 6);
@@ -1191,73 +1329,384 @@ export function createEmissiveTrimTextures(
 }
 
 /**
- * Generates blazing white-hot / golden-yellow / molten-orange animated magma 3-map PBR + emissive
- * textures for wide sunken SLAG_FOUNDRY lava rivers.
+ * Generates "Cooling Crust + Glowing Cracks" SLAG_FOUNDRY magma 3-map PBR + emissive textures
+ * from a seamlessly tiling Voronoi plate field:
+ *   - ~70% dark charcoal/basalt cooling rock crust plates (`#1a110e`, 100% NON-emissive black
+ *     emissive texels, high bump domes, rough `~0.9`)
+ *   - ~30% jagged, width-varying molten crack rivers fading from deep red-orange (`#d93800`) at the
+ *     crack walls to bright yellow-orange (`#ff9922`) in the center, with tiny incandescent cores
+ *     only inside the widest rivers, plus faint red hairline fractures inside a few plates.
+ * Designed for `emissiveIntensity ~1.1` and slow UV scrolling so lava reads as crusted, moving magma
+ * instead of a uniform white-hot sheet.
  */
 export function createMoltenLavaTextures(repeatX = 4, repeatY = 1) {
-  const size = 64;
+  const size = 128;
   const { canvas: diffCanvas, ctx } = createCanvasPair(size, size);
   const { canvas: emCanvas, ctx: ectx } = createCanvasPair(size, size);
   const { canvas: bumpCanvas, ctx: bctx } = createCanvasPair(size, size);
   const { canvas: roughCanvas, ctx: rctx } = createCanvasPair(size, size);
 
-  // Blazing bright molten orange base
-  ctx.fillStyle = '#ff6200';
-  ctx.fillRect(0, 0, size, size);
-  ectx.fillStyle = '#ff6200';
-  ectx.fillRect(0, 0, size, size);
-  bctx.fillStyle = grayStr(64);
-  bctx.fillRect(0, 0, size, size);
-  rctx.fillStyle = grayStr(128);
-  rctx.fillRect(0, 0, size, size);
+  const major = computeTileableVoronoi(size, size, 5, 5, 509);
+  const minor = computeTileableVoronoi(size, size, 11, 11, 733);
 
-  // Flowing white-hot & golden magma veins with occasional floating dark slag islands
-  for (let y = 0; y < size; y += 2) {
-    for (let x = 0; x < size; x += 2) {
-      const flowWave = Math.sin((x * 0.22) + Math.sin(y * 0.26) * 1.8);
-      const h = hash2D(x, y, 509);
+  const crust = hexToRgb('#1a110e');
+  const crustWarm = hexToRgb('#2b1711'); // heat-tinted albedo near cracks (still non-emissive)
+  const magmaDeep = hexToRgb('#d93800');
+  const magmaHot = hexToRgb('#ff9922');
+  const magmaCore = hexToRgb('#ffc266');
 
-      if (flowWave > 0.58 || h < 22) {
-        // White-hot / incandescent yellow magma core vein
-        const isWhiteHot = flowWave > 0.82 || h < 9;
-        const col = isWhiteHot ? '#fff8d4' : '#ffcf38';
-        ctx.fillStyle = col;
-        ctx.fillRect(x, y, 2, 2);
-        ectx.fillStyle = col;
-        ectx.fillRect(x, y, 2, 2);
-        bctx.fillStyle = grayStr(38);
-        bctx.fillRect(x, y, 2, 2);
-        rctx.fillStyle = grayStr(104);
-        rctx.fillRect(x, y, 2, 2);
-      } else if (flowWave > 0.12 || h < 95) {
-        // Bright solar-orange magma current
-        ctx.fillStyle = '#ff9214';
-        ctx.fillRect(x, y, 2, 2);
-        ectx.fillStyle = '#ff9214';
-        ectx.fillRect(x, y, 2, 2);
-      } else if (flowWave < -0.68 && h > 165) {
-        // Craggy cooled bronze-basalt slag crust island
-        ctx.fillStyle = '#2d1a12';
-        ctx.fillRect(x, y, 4, 3);
-        ectx.fillStyle = '#240902';
-        ectx.fillRect(x, y, 4, 3);
-        bctx.fillStyle = grayStr(234);
-        bctx.fillRect(x, y, 4, 3);
-        rctx.fillStyle = grayStr(248);
-        rctx.fillRect(x, y, 4, 3);
-      } else if (h > 210) {
-        // Deep crimson-orange eddy
-        ctx.fillStyle = '#d93800';
-        ctx.fillRect(x, y, 2, 2);
-        ectx.fillStyle = '#d93800';
-        ectx.fillRect(x, y, 2, 2);
+  const count = size * size;
+  const diff = new Float32Array(count * 3);
+  const em = new Float32Array(count * 3);
+  const bump = new Float32Array(count * 3);
+  const rough = new Float32Array(count * 3);
+
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const idx = y * size + x;
+      const p = idx * 3;
+      const edge = major.f2[idx] - major.f1[idx];
+      const n = tileableValueNoise(x, y, size, 4, 611);
+      const n2 = tileableValueNoise(x, y, size, 8, 977);
+      const halfW = 1.15 + n * 3.7 + n2 * 0.8; // jagged, width-varying crack rivers
+
+      let heat = 0;
+      if (edge < halfW) {
+        heat = 1 - edge / halfW;
+      } else if (n2 > 0.62) {
+        const medge = minor.f2[idx] - minor.f1[idx];
+        if (medge < 1.15) heat = 0.32 * (1 - medge / 1.15); // faint red hairline fractures
+      }
+
+      const grain = (hash2D(x, y, 59) / 255 - 0.5) * 0.14;
+
+      if (heat > 0) {
+        let c;
+        if (heat < 0.62) {
+          c = lerpRgb(magmaDeep, magmaHot, heat / 0.62);
+        } else {
+          const coreT = ((heat - 0.62) / 0.38) * (halfW > 4.2 ? 0.85 : 0.3);
+          c = lerpRgb(magmaHot, magmaCore, coreT);
+        }
+        // Dim hairlines & crack walls toward deep red so only river centers carry real heat
+        const lum = 0.45 + heat * 0.55;
+        em[p] = c.r * lum;
+        em[p + 1] = c.g * lum;
+        em[p + 2] = c.b * lum;
+        diff[p] = c.r * 0.5 * lum;
+        diff[p + 1] = c.g * 0.5 * lum;
+        diff[p + 2] = c.b * 0.5 * lum;
+        const b = 26 + (1 - heat) * 46;
+        bump[p] = bump[p + 1] = bump[p + 2] = b;
+        const r = 112 + (1 - heat) * 40;
+        rough[p] = rough[p + 1] = rough[p + 2] = r;
+      } else {
+        const plateVar = (hash2D(major.id[idx], 3, 41) / 255 - 0.5) * 0.2;
+        const prox = Math.max(0, Math.min(1, 1 - (edge - halfW) / 5.5));
+        const base = lerpRgb(crust, crustWarm, prox * 0.75);
+        const k = 1 + plateVar + grain;
+        diff[p] = base.r * k;
+        diff[p + 1] = base.g * k;
+        diff[p + 2] = base.b * k;
+        em[p] = em[p + 1] = em[p + 2] = 0;
+        const dome = Math.max(0, Math.min(1, 1 - major.f1[idx] / 17));
+        const b = 150 + dome * 72 + grain * 160 - prox * 38;
+        bump[p] = bump[p + 1] = bump[p + 2] = b;
+        const r = 226 + grain * 60;
+        rough[p] = rough[p + 1] = rough[p + 2] = r;
       }
     }
   }
 
+  putPixelBuffer(ctx, size, size, diff);
+  putPixelBuffer(ectx, size, size, em);
+  putPixelBuffer(bctx, size, size, bump);
+  putPixelBuffer(rctx, size, size, rough);
+
   return {
     map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: configurePixelTexture(bumpCanvas, repeatX, repeatY, false),
+    roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
+  };
+}
+
+/**
+ * Generates "dark housing + thin crisp emissive veins" sunken conduit / channel textures
+ * (32 x 128 px, V axis runs along the channel length) for non-foundry sunken trenches:
+ *   - `DATA_VAULT`:    Dark steel cable trough with twin 1px ice-cyan data lines + dashed data packets
+ *   - `ALIEN_SANCTUM`: Dark jade riverbed stone with branching thin emerald Voronoi vein networks
+ *   - `REACTOR_CORE`:  Gunmetal coil housing with a weaving 2px magenta plasma filament + rung coils
+ *   - other:           Dark trough with a single thin accent filament
+ * Emissive texels cover only ~8–14% of the surface so channels read as lit conduits, never solid sheets.
+ */
+export function createConduitVeinTextures(accentHex = '#24c8ff', repeatX = 1, repeatY = 1, biomeId = null) {
+  const resolvedBiome = inferBiomeId(biomeId, '', accentHex);
+  const width = 32;
+  const height = 128;
+  const { canvas: diffCanvas, ctx } = createCanvasPair(width, height);
+  const { canvas: emCanvas, ctx: ectx } = createCanvasPair(width, height);
+  const { canvas: bumpCanvas, ctx: bctx } = createCanvasPair(width, height);
+  const { canvas: roughCanvas, ctx: rctx } = createCanvasPair(width, height);
+
+  const accent = hexToRgb(accentHex);
+  const hot = lerpRgb(accent, { r: 255, g: 255, b: 255 }, 0.45);
+  const dimAccent = lerpRgb({ r: 0, g: 0, b: 0 }, accent, 0.32);
+
+  const housingHex =
+    resolvedBiome === 'ALIEN_SANCTUM'
+      ? '#13221c'
+      : resolvedBiome === 'REACTOR_CORE'
+        ? '#1c1828'
+        : resolvedBiome === 'SLAG_FOUNDRY'
+          ? '#1f1511'
+          : '#141d28';
+  const housing = hexToRgb(housingHex);
+
+  const count = width * height;
+  const diff = new Float32Array(count * 3);
+  const em = new Float32Array(count * 3);
+  const bump = new Float32Array(count * 3);
+  const rough = new Float32Array(count * 3);
+
+  const setPx = (x, y, dc, ec, b, r) => {
+    const xx = ((x % width) + width) % width;
+    const yy = ((y % height) + height) % height;
+    const p = (yy * width + xx) * 3;
+    diff[p] = dc.r;
+    diff[p + 1] = dc.g;
+    diff[p + 2] = dc.b;
+    em[p] = ec ? ec.r : 0;
+    em[p + 1] = ec ? ec.g : 0;
+    em[p + 2] = ec ? ec.b : 0;
+    bump[p] = bump[p + 1] = bump[p + 2] = b;
+    rough[p] = rough[p + 1] = rough[p + 2] = r;
+  };
+
+  // Base dark housing with grain, beveled side rails & periodic clamp ribs
+  for (let y = 0; y < height; y++) {
+    for (let x = 0; x < width; x++) {
+      const grain = (hash2D(x, y, 211) / 255 - 0.5) * 0.18;
+      const isRail = x < 3 || x > width - 4;
+      const isRib = y % 32 < 3;
+      const k = (isRail ? 1.45 : isRib ? 1.3 : 1.0) + grain;
+      setPx(
+        x,
+        y,
+        { r: housing.r * k, g: housing.g * k, b: housing.b * k },
+        null,
+        isRail ? 214 : isRib ? 196 : 92 + grain * 80,
+        isRail ? 150 : 224 + grain * 40
+      );
+    }
+  }
+
+  if (resolvedBiome === 'ALIEN_SANCTUM') {
+    // Branching thin emerald vein network carved through dark jade riverbed stone
+    const vor = computeTileableVoronoi(width, height, 3, 10, 877);
+    for (let y = 0; y < height; y++) {
+      for (let x = 3; x < width - 3; x++) {
+        const idx = y * width + x;
+        const edge = vor.f2[idx] - vor.f1[idx];
+        if (edge < 1.25) {
+          const t = 1 - edge / 1.25;
+          const c = lerpRgb(dimAccent, t > 0.6 ? hot : accent, Math.min(1, t * 1.4));
+          setPx(x, y, { r: c.r * 0.45, g: c.g * 0.45, b: c.b * 0.45 }, c, 40, 120);
+        }
+      }
+    }
+  } else if (resolvedBiome === 'REACTOR_CORE') {
+    // Coil rungs + weaving twin plasma filaments
+    for (let y = 0; y < height; y += 16) {
+      for (let x = 3; x < width - 3; x++) {
+        for (let dy = 0; dy < 2; dy++) {
+          setPx(x, y + 8 + dy, { r: 92, g: 96, b: 116 }, null, 228, 140);
+        }
+      }
+    }
+    for (let y = 0; y < height; y++) {
+      const fx = width * 0.5 + Math.sin((y / height) * Math.PI * 2 * 2) * 6.5;
+      const fx2 = width * 0.5 + Math.sin((y / height) * Math.PI * 2 * 2 + Math.PI) * 6.5;
+      const x1 = Math.round(fx);
+      const x2 = Math.round(fx2);
+      setPx(x1, y, { r: hot.r * 0.5, g: hot.g * 0.5, b: hot.b * 0.5 }, hot, 40, 110);
+      setPx(x1 + 1, y, { r: accent.r * 0.4, g: accent.g * 0.4, b: accent.b * 0.4 }, accent, 46, 116);
+      setPx(x2, y, { r: dimAccent.r, g: dimAccent.g, b: dimAccent.b }, lerpRgb(dimAccent, accent, 0.55), 52, 120);
+    }
+  } else if (resolvedBiome === 'DATA_VAULT') {
+    // Twin 1px data lines + dashed bright data packets
+    for (let y = 0; y < height; y++) {
+      for (const lx of [10, 21]) {
+        setPx(lx, y, { r: dimAccent.r, g: dimAccent.g, b: dimAccent.b }, lerpRgb(dimAccent, accent, 0.55), 60, 130);
+      }
+      const packetA = (y + 5) % 24 < 3;
+      const packetB = (y + 17) % 24 < 3;
+      if (packetA) setPx(10, y, { r: hot.r * 0.5, g: hot.g * 0.5, b: hot.b * 0.5 }, hot, 52, 118);
+      if (packetB) setPx(21, y, { r: hot.r * 0.5, g: hot.g * 0.5, b: hot.b * 0.5 }, hot, 52, 118);
+    }
+  } else {
+    for (let y = 0; y < height; y++) {
+      setPx(15, y, { r: accent.r * 0.4, g: accent.g * 0.4, b: accent.b * 0.4 }, accent, 50, 120);
+      setPx(16, y, { r: hot.r * 0.4, g: hot.g * 0.4, b: hot.b * 0.4 }, hot, 44, 116);
+    }
+  }
+
+  putPixelBuffer(ctx, width, height, diff);
+  putPixelBuffer(ectx, width, height, em);
+  putPixelBuffer(bctx, width, height, bump);
+  putPixelBuffer(rctx, width, height, rough);
+
+  return {
+    map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
+    emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: configurePixelTexture(bumpCanvas, repeatX, repeatY, false),
+    roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
+  };
+}
+
+/**
+ * Generates textured industrial light-fixture / holo-server panel textures (32 x 64 px):
+ * a dark framed housing with horizontal louver blades, dim diffuser slots between blades and
+ * short 1px LED status strips, so wall lights and server bays read as detailed fixtures
+ * instead of solid glowing rectangles (`emissiveIntensity ~0.6–0.9`).
+ */
+export function createLightPanelTextures(accentHex = '#24c8ff', repeatX = 1, repeatY = 1, biomeId = null) {
+  const resolvedBiome = inferBiomeId(biomeId, '', accentHex);
+  const width = 32;
+  const height = 64;
+  const { canvas: diffCanvas, ctx } = createCanvasPair(width, height);
+  const { canvas: emCanvas, ctx: ectx } = createCanvasPair(width, height);
+  const { canvas: bumpCanvas, ctx: bctx } = createCanvasPair(width, height);
+  const { canvas: roughCanvas, ctx: rctx } = createCanvasPair(width, height);
+
+  const accent = hexToRgb(accentHex);
+  const frameHex = resolvedBiome === 'SLAG_FOUNDRY' ? '#2a1f1a' : resolvedBiome === 'REACTOR_CORE' ? '#262236' : '#1c2633';
+
+  ctx.fillStyle = frameHex;
+  ctx.fillRect(0, 0, width, height);
+  ectx.fillStyle = '#000000';
+  ectx.fillRect(0, 0, width, height);
+  bctx.fillStyle = grayStr(210);
+  bctx.fillRect(0, 0, width, height);
+  rctx.fillStyle = grayStr(180);
+  rctx.fillRect(0, 0, width, height);
+
+  const diffuser = rgbStr(accent.r * 0.28, accent.g * 0.28, accent.b * 0.28);
+  const diffuserEm = rgbStr(accent.r * 0.42, accent.g * 0.42, accent.b * 0.42);
+  const led = rgbStr(
+    accent.r + (255 - accent.r) * 0.35,
+    accent.g + (255 - accent.g) * 0.35,
+    accent.b + (255 - accent.b) * 0.35
+  );
+
+  for (let y = 2; y < height - 2; y += 8) {
+    // Diffuser slot (dim glow) between louver blades
+    ctx.fillStyle = diffuser;
+    ctx.fillRect(3, y + 2, width - 6, 3);
+    ectx.fillStyle = diffuserEm;
+    ectx.fillRect(3, y + 2, width - 6, 3);
+    bctx.fillStyle = grayStr(70);
+    bctx.fillRect(3, y + 2, width - 6, 3);
+    rctx.fillStyle = grayStr(120);
+    rctx.fillRect(3, y + 2, width - 6, 3);
+
+    // Louver blade shadow lines crossing the slot
+    for (let lx = 5; lx < width - 4; lx += 4) {
+      ctx.fillStyle = frameHex;
+      ctx.fillRect(lx, y + 2, 1, 3);
+      ectx.fillStyle = '#000000';
+      ectx.fillRect(lx, y + 2, 1, 3);
+    }
+
+    // Short bright LED status strip (varying lengths per row)
+    const ledLen = 4 + (hash2D(y, 3, 151) % 10);
+    const ledX = 4 + (hash2D(y, 9, 157) % Math.max(1, width - 8 - ledLen));
+    ctx.fillStyle = led;
+    ctx.fillRect(ledX, y + 6, ledLen, 1);
+    ectx.fillStyle = led;
+    ectx.fillRect(ledX, y + 6, ledLen, 1);
+  }
+
+  // Outer beveled frame
+  ctx.fillStyle = adjustHex(frameHex, 1.5, 6);
+  ctx.fillRect(0, 0, width, 1);
+  ctx.fillRect(0, 0, 1, height);
+  ctx.fillStyle = adjustHex(frameHex, 0.6, -2);
+  ctx.fillRect(0, height - 1, width, 1);
+  ctx.fillRect(width - 1, 0, 1, height);
+
+  return {
+    map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
+    emissiveMap: configurePixelTexture(emCanvas, repeatX, repeatY, true),
+    bumpMap: configurePixelTexture(bumpCanvas, repeatX, repeatY, false),
+    roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
+  };
+}
+
+/**
+ * Generates dark riveted iron band 3-map PBR textures with weathered soot gradients and rust
+ * streaks (64 x 32 px) for SLAG_FOUNDRY pillar rings, piston collars, crane blocks and upper
+ * walls, replacing repetitive hazard stripes outside low cover barricades & pit edge bumpers.
+ */
+export function createRivetedIronBandTextures(baseHex = '#2e2420', repeatX = 1, repeatY = 1) {
+  const width = 64;
+  const height = 32;
+  const { canvas: diffCanvas, ctx } = createCanvasPair(width, height);
+  const { canvas: bumpCanvas, ctx: bctx } = createCanvasPair(width, height);
+  const { canvas: roughCanvas, ctx: rctx } = createCanvasPair(width, height);
+
+  const base = hexToRgb(baseHex);
+  const rust = hexToRgb('#5a3320');
+  const count = width * height;
+  const diff = new Float32Array(count * 3);
+  const bump = new Float32Array(count * 3);
+  const rough = new Float32Array(count * 3);
+
+  for (let y = 0; y < height; y++) {
+    // Soot gradient: darker toward the top edge (smoke rising), slightly warmer at the bottom
+    const soot = 0.62 + (y / (height - 1)) * 0.46;
+    for (let x = 0; x < width; x++) {
+      const p = (y * width + x) * 3;
+      const grain = (hash2D(x, y, 271) / 255 - 0.5) * 0.2;
+      const streakN = tileableValueNoise(x, y * 0.25, width, 8, 283);
+      const rustT = streakN > 0.68 ? (streakN - 0.68) * 1.6 : 0;
+      const isBevelTop = y < 2;
+      const isBevelBot = y > height - 3;
+      const k = (isBevelTop ? 1.35 : isBevelBot ? 0.62 : 1.0) * soot + grain;
+      const c = lerpRgb(base, rust, Math.min(0.55, rustT));
+      diff[p] = c.r * k;
+      diff[p + 1] = c.g * k;
+      diff[p + 2] = c.b * k;
+      const b = isBevelTop ? 230 : isBevelBot ? 60 : 168 + grain * 90;
+      bump[p] = bump[p + 1] = bump[p + 2] = b;
+      const r = 212 + grain * 60 + rustT * 30;
+      rough[p] = rough[p + 1] = rough[p + 2] = r;
+    }
+  }
+
+  // Row of domed rivets
+  for (let rx = 4; rx < width; rx += 10) {
+    for (const ry of [6, height - 8]) {
+      for (let dy = 0; dy < 2; dy++) {
+        for (let dx = 0; dx < 2; dx++) {
+          const p = ((ry + dy) * width + rx + dx) * 3;
+          const hi = dx === 0 && dy === 0 ? 1.9 : 1.35;
+          diff[p] = base.r * hi;
+          diff[p + 1] = base.g * hi;
+          diff[p + 2] = base.b * hi;
+          bump[p] = bump[p + 1] = bump[p + 2] = 250;
+          rough[p] = rough[p + 1] = rough[p + 2] = 150;
+        }
+      }
+    }
+  }
+
+  putPixelBuffer(ctx, width, height, diff);
+  putPixelBuffer(bctx, width, height, bump);
+  putPixelBuffer(rctx, width, height, rough);
+
+  return {
+    map: configurePixelTexture(diffCanvas, repeatX, repeatY, true),
     bumpMap: configurePixelTexture(bumpCanvas, repeatX, repeatY, false),
     roughnessMap: configurePixelTexture(roughCanvas, repeatX, repeatY, false),
   };

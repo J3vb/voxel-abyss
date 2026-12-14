@@ -27,7 +27,7 @@
 ### D. Strict Three.js Disposal & Render-Loop Safety
 - Always track and `.dispose()` Three.js `BufferGeometry`, `Material`, and `CanvasTexture` objects—and remove dynamic meshes/lights from parent groups—during room transitions (`VoxelWorld.clearEnvironment()` in `src/world.js`), wave resets (`EnemyManager.clearAll()`), FX cleanup (`CombatController.clearActiveEffects()`), loot clears (`LootManager.clearGroundDrops()`), and remote peer disconnects.
 - In `src/main.js`, always keep `requestAnimationFrame` scheduled at the top of `_loop()` so a transient error can never permanently freeze rendering, and defer mid-iteration state resets (such as `_pendingPlayerDefeat`) until entity update loops finish.
-- Preserve the calibrated HDR bloom & lighting sweet spot in `src/world.js` (`UnrealBloomPass` `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`; dark slate masonry `emissiveIntensity <= 1.05` so only true neon elements bloom).
+- Preserve the calibrated HDR bloom & lighting sweet spot in `src/world.js` (`toneMappingExposure = 1.0`; `UnrealBloomPass` `threshold = 0.94`, `strength = 0.32`, `radius = 0.35`; walls/stone `emissiveIntensity <= 0.6`; sunken channels as "dark housing/crust + thin emissive veins/cracks" at `~1.1`; first-person gun albedo `#181c22`/`#2b313a` with `envMapIntensity <= 0.45`) so only true white-hot cores, visors, projectiles, portals and loot beams bloom.
 
 ### E. State-Machine & Multiplayer Readiness Discipline
 - Respect `GAME_STATES` (`TITLE`, `HUB`, `COMBAT`, `DRAFT`, `SUMMARY`) in `src/config.js` and `src/main.js`, including clean PointerLock release/re-acquisition around modals.
