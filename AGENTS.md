@@ -25,7 +25,7 @@
 
 4. **Leak-Free Three.js Disposal & Lighting Sweet Spot**
    - Register and `.dispose()` all dynamic `BufferGeometry`, `Material`, and `CanvasTexture` instances—and detach lights/groups—on every room transition (`VoxelWorld.clearEnvironment()` in `src/world.js`), wave clear/reset (`EnemyManager.clearAll()`), combat FX clear (`CombatController.clearActiveEffects()`), loot clear (`LootManager.clearGroundDrops()`), and remote peer disconnect.
-   - Preserve the HDR post-processing & lighting calibration (`UnrealBloomPass` `threshold = 0.92`, `strength = 0.36`, `radius = 0.38`; dark slate masonry `emissiveIntensity <= 1.05` so bloom highlights only neon conduits, visors, projectiles, portals, and loot beams).
+   - Preserve the HDR post-processing & lighting calibration (`toneMappingExposure = 1.0`; `UnrealBloomPass` `threshold = 0.94`, `strength = 0.32`, `radius = 0.35`; walls/stone `emissiveIntensity <= 0.6`; sunken channels as "dark housing/crust + thin emissive veins/cracks" at `~1.1`; first-person gun albedo `#181c22`/`#2b313a` with `envMapIntensity <= 0.45`) so bloom highlights only white-hot crack cores, neon veins, visors, projectiles, portals, and loot beams.
 
 5. **State-Machine & Phase 5 Multiplayer Discipline**
    - Follow the `GAME_STATES` state machine (`TITLE`, `HUB`, `COMBAT`, `DRAFT`, `SUMMARY`), clean PointerLock/modal transitions, and deferred mid-loop transitions (`_pendingPlayerDefeat`) in `src/main.js`.

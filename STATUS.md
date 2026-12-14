@@ -157,6 +157,27 @@
 - **Files**: `src/config.js`, `src/textures.js`, `src/world.js`, `ARCHITECTURE.md`, `STATUS.md`.
 - **Verified headless (Chrome WebGL)**: zero console/page errors; `node --check` passes across all `src/*.js`; full 5-biome `B`-key `cycleBiome()` loop cleanly swaps and disposes dynamic textures/geometries/materials (`renderer.info.memory.textures: 59 -> 59`, zero leaks); Depth 10 Boss Citadel (`OBSIDIAN OVERLORD`) and room clear compile 0 new shader programs mid-combat.
 
+### Lighting Calibration, Bloom Taming & Surface Crust Pass
+- **Tamed Exposure, Bloom & Smoky Atmosphere (`src/world.js`, `src/config.js`)**:
+  - `toneMappingExposure 1.35 -> 1.0` (`SCENE_TONE_EXPOSURE`), `scene.environmentIntensity 0.85 -> 0.55` (`SCENE_ENV_INTENSITY`), `UnrealBloomPass` re-tuned to `threshold 0.94 / strength 0.32 / radius 0.35` (`BLOOM_CALIBRATION`).
+  - `BIOME_ATMOS_PALETTE` re-calibrated: `HemisphereLight 0.84–0.88`, main skylight `DirectionalLight 1.25–1.35`, ambient `0.36`, fill `0.48`, rim `0.46–0.52`, darker bounce tints (Foundry `#7a3412`), dark smoky `FogExp2` (Foundry `#160d09`, Sanctum `#0a1511`, Data Vault `#0c131d`, Reactor `#120b1c`, Hub `#0c1219`). `_applyBiomeAtmosphere()` now treats the palette as the source of truth (config `BIOMES` fog/sky/bounce hexes synced as fallbacks).
+  - Room `PointLight`s scaled ~0.6x (same count, `baseIntensity` matched — e.g. Foundry under-bridge lava `7.8 -> 4.6`, Reactor column `7.6/5.8 -> 4.6/3.5`), Hub workstation spots `5.4/3.2 -> 3.3/2.0`, IBL panel emissive cap `2.35 -> 1.6`, scenery prop/pulse-ring/beacon glows `1.55/1.65/1.75 -> 1.0/1.1/1.2`.
+  - Biome material emissives lowered: walls/pillars/stone `<= 0.6`, floors (Sanctum) `0.42–0.45`, trims `0.75`, skylights `0.7–0.8`, conduits `0.95`, neon `1.15`, hot cores `1.5`, gold trim `0.3`.
+- **"Cooling Crust + Glowing Cracks" Channels (`src/textures.js`, `src/world.js`)**:
+  - New tileable Voronoi helpers (`computeTileableVoronoi`, `tileableValueNoise`). `createMoltenLavaTextures` rebuilt: ~70% non-emissive `#1a110e` basalt crust, ~28% jagged `#d93800 -> #ff9922` cracks + ~6% hairlines, tiny yellow-white cores only at crack junctions. Foundry rivers use `repeat (1, 3)` (square cells along Z) with a slow `0.035/s` V-scroll; the cross feeder uses its own `repeat (6, 1)` texture scrolling across; `emissiveIntensity 2.05 -> 1.1`, `roughness 0.85`.
+  - New `createConduitVeinTextures` ("dark housing + thin crisp veins": Data Vault twin data lines + packets, Sanctum Voronoi jade veins, Reactor weaving plasma filaments) replaces the solid `neonPureMat`/`hotCoreMat` channel strips (`mats.channelVeinMat`, guarded slow flow scroll).
+  - New `createLightPanelTextures` (louvered fixture, dim diffuser + thin LED strips) now drives `holoGlassMat` (`1.45 -> 0.75`, opacity `0.46`); `createEmissiveTrimTextures` emissive reduced to a thin filament.
+  - Foundry shrine furnace mouth now uses the crust lava `mats.furnaceMat` instead of a solid `hotCoreMat` sheet.
+- **Hazard Stripe Reduction (~80%) & Riveted Iron Bands**:
+  - The `SLAG_FOUNDRY` branch of `createCyberWallTextures` no longer paints a hazard baseboard on every wall/pillar tile; it now uses a dark riveted iron band + soot gradient.
+  - New non-emissive `createRivetedIronBandTextures` (`mats.ironBandMat`, soot gradient + rivets + rust streaks) replaces hazard stripes on Foundry piston-pillar base rings, piston collars, the gantry crane block, shrine plinths, and N-S bridge edge strips. Hazard stripes remain ONLY on low cover barricade coping (`_addCoverBlock`) and pit-edge curb bumpers.
+- **First-Person Gun Protection (`src/models.js`)**:
+  - `createCarbonMaterial(hex, envIntensity = 0.35)` / `createGunmetalMaterial(hex, envIntensity = 1.0)` gained an optional env-intensity param (backward compatible). `createViewmodelMaterials()` now uses `carbon #1f242c`, `carbonDark #181c22`, `gunmetal #2b313a`, `steelDark #232830` at `envMapIntensity 0.40–0.45` (roughness >= 0.42), and the trim env drops `0.8 -> 0.45`. `src/combat.js` rarity collar tint now applies at 50% albedo (Common `#8fa3bf -> #5d6a7c`) — it was the pale-gray rail that read as a "bleached" gun.
+- **Unchanged**: all multi-tier room geometry, catwalks, staircases, colliders, light counts, `userData` hooks, interactable IDs, and exports.
+- **Files**: `src/config.js`, `src/textures.js`, `src/world.js`, `src/models.js`, `src/combat.js`, `ARCHITECTURE.md`, `STATUS.md`, `CLAUDE.md`, `AGENTS.md`, `.agents/rules/project-rules.md`.
+- **Verified headless (Chrome WebGL)**: zero console/page errors; `node --check` passes for all `src/*.js`; all 5 biomes confirm exposure `1.0`, env `0.55`, bloom `0.94/0.32/0.35` and the new fog hexes; blown-out (>240 luma) pixels only `0.02–0.34%` of the frame (only cores/visors/portals); Foundry lava close-up shows dark crust with glowing orange crack networks (no white sheets); the viewmodel renders deep gunmetal in every biome; 10x `B`-key `cycleBiome()` loop keeps `renderer.info.memory.textures` flat (`64 -> 64`); Depth 10 Boss Citadel room clear compiles 0 new shader programs.
+- **Watch-items**: frames are now intentionally moody (avg luma ~16–28 in combat biomes vs ~41 in the Hub). If a biome reads too dark on real GPUs, raise that biome's `hemiIntensity` in `BIOME_ATMOS_PALETTE` (stay <= 0.90) before touching exposure/bloom. Frames were captured in headless Chrome; a small white hotspot remains near the overhead skylight well in each biome and is worth checking on real hardware.
+
 ---
 
 ## Known Quirks, Watch-Items & Handoff Notes
@@ -178,3 +199,4 @@
 8. **Loadout vs. stash weapons**: weapons outside `profile.loadout` are only in the stash. Code that needs "the player's guns" should use `getEquippedWeaponsList()`, not filter the inventory. `isItemEquipped()` treats all 4 loadout weapons as equipped (they can't be sold).
 9. **Equip lock lives in memory**: `GearManager._equipLocked` isn't saved. A reload mid-run boots into the Main Menu/Hub (unlocked), or via `?depth=N` straight into a run (locked again by `startOrAdvanceDungeon`).
 10. **Difficulty and Overclock stack**: an ABYSSAL room with the Overclock Pylon on gives `2.1x` HP and `1.65x * 1.35x` damage. Watch balance at deep ABYSSAL starts.
+11. **Lighting calibration lives in `BIOME_ATMOS_PALETTE`**: per-biome fog/hemi/dir values in `src/world.js` override `BIOMES` fog/sky/bounce hexes. Keep bloom at `0.94 / 0.32 / 0.35` and broad surfaces below `emissiveIntensity ~1.1`; new glowing surfaces should be thin veins/cracks over a dark base, not solid emissive sheets.

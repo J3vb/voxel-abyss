@@ -211,15 +211,15 @@ export function initRigEnvironment(renderer) {
 // Material tier factories
 // ---------------------------------------------------------------------------
 
-export function createCarbonMaterial(hex = 0x1d2431) {
+export function createCarbonMaterial(hex = 0x1d2431, envIntensity = 0.35) {
   const m = new THREE.MeshStandardMaterial({ color: hex, ...MATERIAL_TIERS.CARBON });
-  applyEnv(m, 0.35);
+  applyEnv(m, envIntensity);
   return m;
 }
 
-export function createGunmetalMaterial(hex = 0x7a869c) {
+export function createGunmetalMaterial(hex = 0x7a869c, envIntensity = 1.0) {
   const m = new THREE.MeshStandardMaterial({ color: hex, ...MATERIAL_TIERS.GUNMETAL });
-  applyEnv(m, 1.0);
+  applyEnv(m, envIntensity);
   return m;
 }
 
@@ -284,18 +284,26 @@ export function createRigMaterials({
 
 /**
  * First-person weapon palette (element-tinted core is shared across all 3 weapon rigs).
+ * Body tiers use deep charcoal / gunmetal albedo (`#181c22`, `#2b313a`) with moderated
+ * `envMapIntensity` (<= 0.45) so bright floor channels & skylights never bleach the gun white.
  */
 export function createViewmodelMaterials() {
   const glove = new THREE.MeshStandardMaterial({ color: 0x141821, ...MATERIAL_TIERS.CARBON });
-  applyEnv(glove, 0.32);
+  applyEnv(glove, 0.28);
   const skin = new THREE.MeshStandardMaterial({ color: 0x1d2330, roughness: 0.72, metalness: 0.28 });
-  applyEnv(skin, 0.3);
+  applyEnv(skin, 0.26);
+  const gunmetal = createGunmetalMaterial(0x2b313a, 0.45);
+  gunmetal.roughness = Math.max(gunmetal.roughness, 0.42);
+  const steelDark = createGunmetalMaterial(0x232830, 0.45);
+  steelDark.roughness = Math.max(steelDark.roughness, 0.46);
+  const trim = createTrimMaterial(0xc9933b, 0.24, 0xc9933b);
+  trim.envMapIntensity = 0.45;
   return {
-    carbon: createCarbonMaterial(0x1e2533),
-    carbonDark: createCarbonMaterial(0x11151e),
-    gunmetal: createGunmetalMaterial(0x909eb6),
-    steelDark: createGunmetalMaterial(0x505b70),
-    trim: createTrimMaterial(0xc9933b, 0.24, 0xc9933b),
+    carbon: createCarbonMaterial(0x1f242c, 0.4),
+    carbonDark: createCarbonMaterial(0x181c22, 0.4),
+    gunmetal,
+    steelDark,
+    trim,
     glove,
     skin,
     core: createCoreMaterial('#00f2ff', 1.18),
